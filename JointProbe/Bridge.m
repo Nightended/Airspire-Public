@@ -44,6 +44,10 @@ API int64_t airspire_footprint(void) {
     return (int64_t)info.phys_footprint;
 }
 
+API int64_t airspire_available_memory(void) {
+    return (int64_t)os_proc_available_memory();
+}
+
 // Sample outside the Godot frame loop: a stalled frame must not hide a spike.
 // One run per process, no callbacks into either managed runtime.
 API void airspire_sample_boot_memory(void) {

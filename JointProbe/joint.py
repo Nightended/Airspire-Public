@@ -71,7 +71,7 @@ def stage_sdk(work, editor):
 
 def identity():
     version, label = runpy.run_path(str(PROBE / "generate-build-identity.py"))["choose"](os.environ)
-    return version, label.replace("M2.4", "M2.9")
+    return version, label.replace("M2.4", "M2.10")
 
 
 def pck(key):
@@ -161,7 +161,7 @@ def samples(work, generated, offline=False):
 
 
 def stage_host(work, ios):
-    for name in ("Sample.cs", "Host.cs", "MonoEntry.cs", "Unified.cs", "FirstBoot.cs", "ModelOrder.cs", "CodeProbe.cs", "GameCheck.cs", "BindCheck.cs"):
+    for name in ("Sample.cs", "Host.cs", "MonoEntry.cs", "Unified.cs", "FirstBoot.cs", "ModelOrder.cs", "PreloadTrace.cs", "CodeProbe.cs", "GameCheck.cs", "BindCheck.cs"):
         shutil.copyfile(HERE / name, ios / ("Program.cs" if name == "Host.cs" else name))
     shutil.copyfile(work / "Lab.cs", ios / "Lab.cs")
     shutil.copyfile(HERE / "BindingCheck.cs", ios / "BindingCheck.cs")
@@ -223,7 +223,7 @@ def stage_godot(work, src):
     if settings.is_file():
         with settings.open("a", encoding="utf8") as cfg:
             cfg.write("\n[Fmod]\nGeneral/is_live_update_enabled=false\n")
-    for name in ("ManagedProbe.cs", "MenuOverlay.cs", "ParticlePlan.cs", "MenuWarmup.cs", "BootLogger.cs", "ResourceTrace.cs", "RoundNode.cs", "RoundTrip.cs", "InputCheck.cs", "NativeLab.gd", "PackCheck.gd", "AssetLab.gd", "HostCheck.gd"):
+    for name in ("ManagedProbe.cs", "MenuOverlay.cs", "OverlayCache.cs", "ParticlePlan.cs", "MenuWarmup.cs", "BootLogger.cs", "ResourceTrace.cs", "RoundNode.cs", "RoundTrip.cs", "InputCheck.cs", "NativeLab.gd", "PackCheck.gd", "AssetLab.gd", "HostCheck.gd"):
         shutil.copyfile(HERE / name, src / name)
     shutil.copyfile(work / "Lab.cs", src / "Lab.cs")
     project = src / "AirspireManagedProbe.csproj"

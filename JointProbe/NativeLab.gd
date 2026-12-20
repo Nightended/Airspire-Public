@@ -45,7 +45,7 @@ func _ready():
     add_child(status)
     for mode in ["Spine", "FMOD", "Both"]:
         var button = Button.new()
-        button.position = Vector2(32 + buttons.size() * 150, 319)
+        button.position = Vector2(32 + buttons.size() * 150, 408)
         button.size = Vector2(142, 40)
         button.text = mode
         button.pressed.connect(run.bind(mode))

@@ -52,15 +52,15 @@ if (args.Length == 2 && args[0] == "--jit-plan")
     }
     byte[] queue=QueueCode(source);
     if (!queue.AsSpan(11,7).SequenceEqual(Convert.FromHexString("20800000002F4E"))) throw new Exception("Queue cap");
-    queue[12]=1;
-    CodeProbe.SerialRequests(warmupImage);
+    queue[12]=2;
+    CodeProbe.LimitRequests(warmupImage);
     if (!QueueCode(warmupImage).AsSpan().SequenceEqual(queue)) throw new Exception("Queue patch");
     foreach (byte[] invalid in new[]{source,warmupImage})
     {
-        try { CodeProbe.SerialRequests(invalid); throw new Exception("Unexpected queue input"); }
+        try { CodeProbe.LimitRequests(invalid); throw new Exception("Unexpected queue input"); }
         catch (InvalidDataException e) when (e.Message=="QUEUE SOURCE") { }
     }
-    Console.WriteLine("AssetLoadingSession ordinary request limit 128 -> 1 verified");
+    Console.WriteLine("AssetLoadingSession ordinary request limit 128 -> 2 verified");
     Console.WriteLine("ExecuteDeferred IL_0060 verified, corrupt and repeated inputs rejected, source unchanged");
     return;
 }
@@ -153,6 +153,9 @@ if (args.Length == 2 && args[0] == "--menu-plan")
         bool full = MenuTexturePlan.FullSize(entry.Resource);
         int x = full ? w : MenuTexturePlan.BlockSide(w), y = full ? h : MenuTexturePlan.BlockSide(h);
         MenuTexturePlan.SetSurface(header,x,y,35);
+        if (entry.Resource=="res://images/atlases/compressed_atlas.png" &&
+            (BitConverter.ToUInt16(header,40)!=w || BitConverter.ToUInt16(header,42)!=h))
+            throw new InvalidDataException("Ancient portrait mask requires original atlas dimensions");
         if (!priorHeader.AsSpan(0,36).SequenceEqual(header.AsSpan(0,36)) ||
             x%4!=0 || y%4!=0 || x<w/2 || y<h/2 || (!full && (x-w/2>3 || y-h/2>3)) ||
             BitConverter.ToInt32(header,48)!=35) throw new Exception("ASTC layout");
@@ -163,6 +166,7 @@ if (args.Length == 2 && args[0] == "--menu-plan")
     return;
 }
 InputTests.Run();
+PreloadCacheTests.Run();
 CodeProbe.CheckGuard();
 CodeProbe.CheckSceneGuard();
 if (args.Length == 1 && args[0] == "--bridge-guard")

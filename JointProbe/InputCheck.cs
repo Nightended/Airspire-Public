@@ -7,12 +7,13 @@ using System.Security.Cryptography;
 internal static class InputCheck
 {
     internal const string Profile = "Windows v0.115.0";
+    internal const string PackDigest = "ece1c4fc499c23d9cec69daa54d91be70392bdb3508aaebdb4585e1a8b2d6b8c";
     internal const string Data = "data_sts2_windows_x86_64";
     internal static readonly string[] Names = { "release_info.json", Data + "/sts2.dll", "SlayTheSpire2.pck" };
     private static readonly (long Size, string Digest)[] Windows = {
         (149, "6f51c48db6707250fccc0f7021dbd9b8175e2a4e80f298cb21b98f6549f08cf9"),
         (10914816, "395dc11003ea6abed934d9ce13cec62c151715b30399a0d7805978a4e3bdbbf0"),
-        (2163073192L, "ece1c4fc499c23d9cec69daa54d91be70392bdb3508aaebdb4585e1a8b2d6b8c")
+        (2163073192L, PackDigest)
     };
 
     internal static IEnumerator<string> Start(string documents) => Scan(documents, Windows).GetEnumerator();
@@ -154,17 +155,19 @@ internal static class LabProfile
     }
 }
 
-// Menu experiment only. Resolve exact paths from the verified PCK directory.
-// The cache may replace only these 15 imported textures, never scripts or settings.
+// Resolve exact texture paths from the verified PCK directory.
 internal static class MenuTexturePlan
 {
     internal const int Total = 291;
     internal const long SourcePixels = 1070608014;
-    internal const long AstcBytes = 268363728;
+    internal const long AstcBytes = 269878864;
 
     // Keep small interface graphics sharp. The six character selection pages
     // use the existing half-size plan while retaining logical dimensions.
+    // Ancient card masks calculate UVs from pixel coordinates and the physical
+    // size of compressed_atlas. That atlas must retain its original surface.
     internal static bool FullSize(string path) => path is
+        "res://images/atlases/compressed_atlas.png" or
         "res://images/atlases/controller_atlas.png" or "res://images/atlases/era_atlas.png" or
         "res://images/atlases/stats_screen_atlas.png";
     internal static IEnumerable<(string Name,long Offset,int Size,string Resource)> Read(Stream pack)

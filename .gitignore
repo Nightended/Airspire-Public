@@ -73,6 +73,9 @@
 !/JointProbe/Unified.cs
 !/JointProbe/FirstBoot.cs
 !/JointProbe/ModelOrder.cs
+!/JointProbe/PreloadTrace.cs
+!/JointProbe/OverlayCache.cs
+!/JointProbe/PreloadCacheTests.cs
 !/JointProbe/BootLogger.cs
 !/JointProbe/MenuOverlay.cs
 !/JointProbe/build_astc.py

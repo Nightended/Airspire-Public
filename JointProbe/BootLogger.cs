@@ -16,6 +16,12 @@ public partial class BootLogger : Logger
     private readonly object _gate = new();
 
     private int _playLines;
+    private int _preloadLines;
+    public void Preload(string line)
+    {
+        if (Interlocked.Increment(ref _preloadLines)<=4096) Append(line,false,true);
+    }
+
     public void Play(string line)
     {
         if (Interlocked.Increment(ref _playLines)<=4096) Append(line,false,true);
@@ -52,7 +58,12 @@ public partial class BootLogger : Logger
             Interlocked.Exchange(ref _saveError,1);
         if (message.Contains("Encountered error on game startup!", System.StringComparison.Ordinal))
             Interlocked.Exchange(ref _startupFailed,1);
-        if (message.Contains("Preloading") || error || message.Contains("[ERROR]"))
+        if (message.Contains("Preloading"))
+        {
+            Preload(message);
+            return;
+        }
+        if (error || message.Contains("[ERROR]"))
         {
             Play(message);
             return;

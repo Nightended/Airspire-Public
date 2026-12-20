@@ -2,6 +2,7 @@ using System;
 using System.IO;
 
 InputTests.Run();
+PreloadCacheTests.Run();
 int[] schedule = ModelOrder.Schedule();
 if (schedule.Length != 1868 || new System.Collections.Generic.HashSet<int>(schedule).Count != 1868 ||
     Array.IndexOf(schedule,805) >= Array.IndexOf(schedule,26) ||

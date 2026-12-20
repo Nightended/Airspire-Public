@@ -6,7 +6,7 @@ cp JointProbe/{Bindings,RuntimeChecks}.cs "$work/Entry/"
 pwsh -NoProfile -File "$work/Prepare-Fixtures.ps1" -FixtureTarget net9.0
 python3 -B JointProbe/joint.py samples "$work" "$work/Generated"
 mkdir "$work/Smoke"
-cp JointProbe/{Smoke.csproj,Smoke.cs,ModelOrder.cs,CodeProbe.cs,GameCheck.cs,BindCheck.cs,BindingCheck.cs,InputCheck.cs,InputTests.cs} "$work/Smoke/"
+cp JointProbe/{Smoke.csproj,Smoke.cs,ModelOrder.cs,PreloadTrace.cs,OverlayCache.cs,PreloadCacheTests.cs,CodeProbe.cs,GameCheck.cs,BindCheck.cs,BindingCheck.cs,InputCheck.cs,InputTests.cs} "$work/Smoke/"
 cp "$work/Lab.cs" "$work/Generated/PinnedLoader.cs" "$work/Smoke/"
 (
     cd "$work"

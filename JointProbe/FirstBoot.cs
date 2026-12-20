@@ -120,7 +120,7 @@ internal static partial class CodeProbe
             throw new InvalidDataException("PACK OR PLUGINS");
         log("BOOT verifying dependencies");
         bool interpreterBoot = OS.HasFeature("ios");
-        var game = Identity(docs,sdk,log,interpreterBoot,interpreterBoot && parent.SerialPreload).Assembly;
+        var game = Identity(docs,sdk,log,interpreterBoot).Assembly;
         GD.Print("Airspire startup: PrewarmJit " + (interpreterBoot ? "skipped (verified)" : "unchanged"));
         var steamActive = CheckOffline(game,log);
         var checkModels = ModelOrder.Prepare(game,log);
@@ -128,6 +128,16 @@ internal static partial class CodeProbe
             .GetProperty("Enabled",BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
         if (preload == null || preload.PropertyType != typeof(bool) || !preload.CanWrite || !preload.CanRead)
             throw new InvalidDataException("PRELOAD SWITCH");
+        if (interpreterBoot)
+        {
+            try
+            {
+                var trace = PreloadTrace.Bind(game,parent.LogPreload,parent.BootFootprint,parent.BootAvailable);
+                parent.WatchPreload = trace.Sample;
+                parent.LogPreload("PRELOAD QUEUE observer ready");
+            }
+            catch (Exception e) { parent.LogPreload("PRELOAD QUEUE unavailable " + e.GetType().Name); }
+        }
         bool limited = false;
         RestoreSettings(docs,log);
         StageScripts(game,log);
@@ -214,14 +224,14 @@ internal static partial class CodeProbe
             if (main is CanvasItem canvas && !canvas.IsVisibleInTree()) return false;
             if (steamActive.GetValue(null) is not false) throw new InvalidDataException("STEAM ACTIVE AT MENU");
             if (!limited) log("PRELOAD unchanged: essential completion signal missing");
-            if (limited && interpreterBoot && parent.SerialPreload && !parent.BootMemoryWarning)
+            if (limited && interpreterBoot && parent.StagedPreload && !parent.BootMemoryWarning)
             {
                 preload.SetValue(null,true);
                 if (preload.GetValue(null) is not true) throw new InvalidDataException("PRELOAD RESTORE");
                 parent.StopPreload = () => preload.SetValue(null,false);
-                parent.BootTrace("PRELOAD run/act/room enabled ordinaryLimit=1");
+                parent.LogPreload($"PRELOAD run/act/room enabled ordinaryLimit={OrdinaryRequestLimit}");
             }
-            else parent.BootTrace($"PRELOAD policy enabled={preload.GetValue(null)} warning={parent.BootMemoryWarning}");
+            else parent.LogPreload($"PRELOAD policy enabled={preload.GetValue(null)} warning={parent.BootMemoryWarning}");
             if (interpreterBoot) parent.PlayState = () => ReadPlayState(game);
             log("PLATFORM Steam inactive at menu");
             if (interpreterBoot) parent.CheckMenuEffects(main);

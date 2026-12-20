@@ -1,0 +1,165 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Reflection;
+
+// Read the pinned game's loader from the main thread. Never create the loader,
+// advance a session, wait for a resource, or access its loaded resource objects.
+internal sealed class PreloadTrace
+{
+    private sealed class Session
+    {
+        internal readonly int Id;
+        internal readonly string Name;
+        internal readonly long FirstSeen;
+        internal long ActiveSince = -1, LastReport = -1;
+        internal bool Queued, Finished;
+        internal Session(int id, string name, long firstSeen)
+        {
+            Id = id;
+            Name = name;
+            FirstSeen = firstSeen;
+        }
+    }
+
+    private readonly FieldInfo _instance, _sessions, _current, _name, _pending, _loading, _finalizing,
+        _vfx, _vfxLoading, _loaded;
+    private readonly PropertyInfo _completed;
+    private readonly Action<string> _log;
+    private readonly Func<long> _clock, _footprint, _available;
+    private readonly Dictionary<object,Session> _observed = new(ReferenceEqualityComparer.Instance);
+    private object? _active;
+    private long _nextSample;
+    private int _nextId, _lastWaiting = -1;
+
+    private static FieldInfo Field(Type owner, string name, bool isStatic = false) =>
+        owner.GetField(name, BindingFlags.NonPublic | (isStatic ? BindingFlags.Static : BindingFlags.Instance))
+        ?? throw new MissingFieldException(owner.Name,name);
+
+    private PreloadTrace(Type loader, Type session, Action<string> log, Func<long> footprint,
+        Func<long> available, Func<long> clock)
+    {
+        _instance=Field(loader,"_instance",true);
+        _sessions=Field(loader,"_sessions");
+        _current=Field(loader,"_currentSession");
+        _name=Field(session,"_name");
+        _pending=Field(session,"_toLoad");
+        _loading=Field(session,"_loading");
+        _finalizing=Field(session,"_finalizing");
+        _vfx=Field(session,"_vfxScenes");
+        _vfxLoading=Field(session,"_vfxLoading");
+        _loaded=Field(session,"_totalLoaded");
+        _completed=session.GetProperty("IsCompleted") ?? throw new MissingMemberException(session.Name,"IsCompleted");
+        if (_current.FieldType!=session || _name.FieldType!=typeof(string) ||
+            _vfxLoading.FieldType!=typeof(bool) || _loaded.FieldType!=typeof(int) ||
+            _completed.PropertyType!=typeof(bool))
+            throw new InvalidOperationException("Unexpected preload session layout");
+        _log=log;
+        _footprint=footprint;
+        _available=available;
+        _clock=clock;
+    }
+
+    internal static PreloadTrace Bind(Assembly game, Action<string> log, Func<long> footprint,
+        Func<long> available, Func<long>? clock = null) =>
+        new(game.GetType("MegaCrit.Sts2.Core.Nodes.NAssetLoader",true)!,
+            game.GetType("MegaCrit.Sts2.Core.Assets.AssetLoadingSession",true)!,
+            log,footprint,available,clock ?? (()=>Environment.TickCount64));
+
+    private static int Count(FieldInfo field, object owner) =>
+        field.GetValue(owner) is ICollection collection ? collection.Count :
+            throw new InvalidOperationException("Unexpected queue " + field.Name);
+
+    private Session Observe(object value, long now)
+    {
+        if (_observed.TryGetValue(value,out Session? known)) return known;
+        string name = (string?)_name.GetValue(value) ?? "?";
+        name=name.Replace('\n',' ').Replace('\r',' ').Replace('"','_');
+        if (name.Length>100) name=name.Substring(0,100);
+        var session = new Session(++_nextId,name,now);
+        _observed.Add(value,session);
+        return session;
+    }
+
+    private bool Completed(object value) => (bool)_completed.GetValue(value)!;
+
+    private void Report(string phase, object value, Session session, long now, int waiting)
+    {
+        long activeMs=session.ActiveSince<0 ? -1 : now-session.ActiveSince;
+        long observedWait=session.Queued ? (session.ActiveSince<0 ? now:session.ActiveSince)-session.FirstSeen : -1;
+        _log($"PRELOAD QUEUE {phase} id={session.Id} name=\"{session.Name}\" waiting={waiting} " +
+            $"pending={Count(_pending,value)} inFlight={Count(_loading,value)} finalizing={Count(_finalizing,value)} " +
+            $"vfxPending={Count(_vfx,value)} vfxActive={_vfxLoading.GetValue(value)} loaded={_loaded.GetValue(value)} " +
+            $"activeObservedMs={activeMs} waitObservedMs={observedWait} completed={Completed(value)} " +
+            $"footprintBytes={_footprint()} availableBytes={_available()}");
+        session.LastReport=now;
+    }
+
+    internal void Sample()
+    {
+        long now=_clock();
+        if (now<_nextSample) return;
+        _nextSample=now+100;
+        object? loader=_instance.GetValue(null);
+        if (loader==null) return;
+        var waiting = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        var ordered = new List<object>();
+        foreach (object value in (IEnumerable)_sessions.GetValue(loader)!)
+            if (waiting.Add(value)) ordered.Add(value);
+        object? active=_current.GetValue(loader);
+        bool waitingChanged=waiting.Count!=_lastWaiting;
+        foreach (object value in ordered)
+        {
+            if (_observed.ContainsKey(value)) continue;
+            Session session=Observe(value,now);
+            session.Queued=true;
+            Report("queued",value,session,now,waiting.Count);
+        }
+
+        if (!ReferenceEquals(active,_active))
+        {
+            if (_active!=null && _observed.TryGetValue(_active,out Session? prior))
+            {
+                if (!prior.Finished)
+                    Report(Completed(_active)?"finished":"left-active",_active,prior,now,waiting.Count);
+                _observed.Remove(_active);
+            }
+            _active=active;
+            if (active!=null)
+            {
+                Session started=Observe(active,now);
+                started.ActiveSince=now;
+                Report("active",active,started,now,waiting.Count);
+            }
+            else _log($"PRELOAD QUEUE idle waiting={waiting.Count}");
+        }
+
+        if (active!=null)
+        {
+            Session current=Observe(active,now);
+            if (!current.Finished)
+            {
+                if (Completed(active))
+                {
+                    Report("finished",active,current,now,waiting.Count);
+                    current.Finished=true;
+                }
+                else if (now-current.LastReport>=1000 || (waitingChanged && current.LastReport!=now))
+                    Report("progress",active,current,now,waiting.Count);
+            }
+        }
+
+        // A very short session can finish between samples. Say what we observed
+        // instead of assigning it an artificial start time.
+        List<object>? departed = null;
+        foreach (var item in _observed)
+        {
+            if (ReferenceEquals(item.Key,active) || waiting.Contains(item.Key)) continue;
+            Report(Completed(item.Key)?"finished-between-samples":"left-queue",item.Key,item.Value,now,waiting.Count);
+            (departed ??= new()).Add(item.Key);
+        }
+        if (departed!=null)
+            foreach (object value in departed) _observed.Remove(value);
+        _lastWaiting=waiting.Count;
+    }
+}

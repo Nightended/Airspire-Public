@@ -92,8 +92,8 @@ public partial class ManagedProbe : Control
         _noParticles=Option("Menu particles off",330,217);
         _noBackground=Option("Animated backdrop off",32,266);
         _warm=Option("Warm all effects",330,266);
-        _serial=Option("Serial preload",32,314);
-        _serial.ButtonPressed=true;
+        _preload=Option("Staged preload (2)",32,314);
+        _preload.ButtonPressed=true;
         _warm.ButtonPressed=true;
         _noParticles.ButtonPressed=true;
         _delayDraw.ButtonPressed=true;
@@ -129,6 +129,7 @@ public partial class ManagedProbe : Control
                 AddChild(lab);
                 var engine = NativeLibrary.Load("@executable_path/Frameworks/AirspireEngine.framework/AirspireEngine");
                 _footprint = NativeLibrary.GetExport(engine, "airspire_footprint");
+                NativeLibrary.TryGetExport(engine, "airspire_available_memory", out _available);
                 _sampleBoot = NativeLibrary.GetExport(engine, "airspire_sample_boot_memory");
                 var check = (delegate* unmanaged<IntPtr>)NativeLibrary.GetExport(engine, "airspire_audio_missing");
                 var missing = Marshal.PtrToStringAnsi(check()) ?? "";
@@ -138,7 +139,7 @@ public partial class ManagedProbe : Control
     }
 
     private Node _nativeLab;
-    private IntPtr _footprint, _sampleBoot;
+    private IntPtr _footprint, _available, _sampleBoot;
     private unsafe long ReadFootprint() => ((delegate* unmanaged<long>)_footprint)();
 
     private void EnableAssets()
@@ -239,7 +240,7 @@ public partial class ManagedProbe : Control
             if (child is CanvasItem item) item.Hide();
         if (_sampleBoot != IntPtr.Zero) ((delegate* unmanaged<void>)_sampleBoot)();
         _bootLog.Write("Before textures footprint bytes=" + ReadFootprint());
-        _bootLog.Write($"OPTIONS early={_delayDraw.ButtonPressed} particlesOff={_noParticles.ButtonPressed} backgroundOff={_noBackground.ButtonPressed} warm={_warm.ButtonPressed} serial={SerialPreload}");
+        _bootLog.Write($"OPTIONS early={_delayDraw.ButtonPressed} particlesOff={_noParticles.ButtonPressed} backgroundOff={_noBackground.ButtonPressed} warm={_warm.ButtonPressed} stagedPreload={StagedPreload}");
         _textures = PrepareEffects().GetEnumerator();
     }
 
@@ -374,12 +375,13 @@ public partial class ManagedProbe : Control
             _bootLog.Write($"OS {(what == NotificationOsMemoryWarning ? "memory warning" : what.ToString())} footprint bytes={ReadFootprint()}");
     }
 
-    public bool SerialPreload => _serial.ButtonPressed;
+    public bool StagedPreload => _preload.ButtonPressed;
     public Action StopPreload;
+    public Action WatchPreload;
     public Func<string> PlayState;
     private ulong _nextPlaySample, _lastPlayTick;
     private string _lastPlayState;
-    private CheckButton _serial, _delayDraw, _noParticles, _noBackground, _warm;
+    private CheckButton _preload, _delayDraw, _noParticles, _noBackground, _warm;
     private ResourceTrace _resources;
     private bool _held, _drawingTrace;
     private ulong _resumeAt, _traceEnd;
@@ -484,7 +486,9 @@ public partial class ManagedProbe : Control
 
     public bool BootMemoryWarning { get; private set; }
     public long BootFootprint() => _footprint == IntPtr.Zero ? 0 : ReadFootprint();
+    public unsafe long BootAvailable() => _available == IntPtr.Zero ? -1 : ((delegate* unmanaged<long>)_available)();
     public void BootTrace(string message) => _bootLog.Write(message);
+    public void LogPreload(string message) => _bootLog.Preload(message);
     public Func<string> MenuCounters;
 
     // A blocked frame cannot run ObserveMenu. Capture only managed data and
@@ -566,9 +570,18 @@ public partial class ManagedProbe : Control
     {
         if (StopPreload!=null && BootMemoryWarning)
         {
-            try { StopPreload(); _bootLog.Play("PRELOAD memory warning: future sessions on demand"); }
-            catch (Exception e) { _bootLog.Play("PRELOAD fallback failed "+e.GetType().Name); }
+            try { StopPreload(); LogPreload("PRELOAD memory warning: future sessions on demand"); }
+            catch (Exception e) { LogPreload("PRELOAD fallback failed "+e.GetType().Name); }
             StopPreload=null;
+        }
+        if (WatchPreload!=null)
+        {
+            try { WatchPreload(); }
+            catch (Exception e)
+            {
+                WatchPreload=null;
+                LogPreload("PRELOAD QUEUE unavailable "+e.GetType().Name);
+            }
         }
         if (PlayState!=null)
         {
@@ -647,7 +660,7 @@ public partial class ManagedProbe : Control
                     }
                     _bootStatus.Text = "First boot   " + seconds + "s" +
                         (_bootLog.MissingApi == null ? "" : "\nMissing runtime API / Airspire-Boot.txt");
-                    if (seconds >= (SerialPreload ? 300UL : 120UL)) throw new TimeoutException($"No menu after {seconds}s");
+                    if (seconds >= (StagedPreload ? 300UL : 120UL)) throw new TimeoutException($"No menu after {seconds}s");
                 }
             }
             catch (Exception e) { BootError(e); }

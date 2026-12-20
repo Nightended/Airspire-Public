@@ -61,16 +61,17 @@ internal static partial class CodeProbe
 
     // ProcessLoadingQueue compares _loading.Count with ldc.i4 128. Preserve
     // instruction width and branch offsets. Input is the verified in-memory copy.
-    internal static void SerialRequests(byte[] image)
+    internal const int OrdinaryRequestLimit = 2;
+    internal static void LimitRequests(byte[] image)
     {
         const int operand=0x167974;
         if (!SHA256.HashData(image).AsSpan().SequenceEqual(Convert.FromHexString(
             "6a982b7b27f0a7199d9ff5924e1c588e71cf7e88a158f9790d1f779faa43e3b3")) ||
             !image.AsSpan(operand-1,7).SequenceEqual(Convert.FromHexString("20800000002F4E")))
             throw new InvalidDataException("QUEUE SOURCE");
-        image[operand]=1;
+        image[operand]=OrdinaryRequestLimit;
         if (!SHA256.HashData(image).AsSpan().SequenceEqual(Convert.FromHexString(
-            "480365e2e3b5d08eac04585e8376c62af6ab34fbaa824930fdf5468b5c9982e1")))
+            "9e7084de94745a574b648c63b9b9d382038d0a5be044b197b36720a714eeea2d")))
             throw new InvalidDataException("QUEUE RESULT");
     }
 

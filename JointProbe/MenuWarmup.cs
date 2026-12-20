@@ -94,6 +94,7 @@ internal static class MenuWarmup
         string root = ProjectSettings.GlobalizePath("user://");
         string key = Stamp;
         if (Cache(root,key,false)) { log("WARM cache verified"); yield break; }
+        ulong began=Time.GetTicksMsec();
         var view = new SubViewport { Size=new Vector2I(64,64), Disable3D=true,
             RenderTargetUpdateMode=SubViewport.UpdateMode.Always };
         host.GetTree().Root.AddChild(view);
@@ -112,7 +113,9 @@ internal static class MenuWarmup
             {
                 if (pressure()) { log("WARM stopped memory warning"); yield break; }
                 yield return $"Preparing effects {i+1}/{total}";
-                log($"WARM start batch={i}");
+                ulong started=Time.GetTicksMsec();
+                string kind=i<particles?"particles":i==total-1?"builtin":"shaders";
+                log($"WARM start batch={i} kind={kind}");
                 var batch=new Node2D();
                 view.AddChild(batch);
                 if (i<particles)
@@ -129,6 +132,7 @@ internal static class MenuWarmup
                 else
                 {
                     int first=(i-particles)*ShaderBatch;
+                    log($"WARM shaders batch={i} paths={string.Join(",",Shaders.Skip(first).Take(ShaderBatch))}");
                     for (int j=first;j<Math.Min(first+ShaderBatch,Shaders.Length);j++)
                     {
                         var shader=ResourceLoader.Load<Shader>(Shaders[j]);
@@ -145,10 +149,11 @@ internal static class MenuWarmup
                 batch.QueueFree();
                 yield return "Releasing effects";
                 if (System.Threading.Volatile.Read(ref draws)==start) { log("WARM no draw"); yield break; }
-                log($"WARM complete batch={i}");
+                log($"WARM complete batch={i} ms={Time.GetTicksMsec()-started} draws={System.Threading.Volatile.Read(ref draws)-start}");
             }
             if (pressure()) { log("WARM stopped memory warning"); yield break; }
             log(Cache(root,key,true) ? "WARM recorded" : "WARM done without marker");
+            log($"WARM total ms={Time.GetTicksMsec()-began} batches={total}");
         }
         finally
         {
