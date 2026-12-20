@@ -1,0 +1,150 @@
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#include <string.h>
+#include <dlfcn.h>
+#include <mach/mach.h>
+#include <os/proc.h>
+#include <dispatch/dispatch.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+// Godot owns UIApplicationMain. No other app delegate, thread or second event loop.
+extern int main(int, char **);
+#define API __attribute__((visibility("default"), used))
+// The synthetic tone has no additional DSP plugins. FMOD owns the returned array.
+API uint32_t *load_all_fmod_plugins(void *interface, uint32_t *count) {
+    (void)interface;
+    if (!count) return NULL;
+    *count = 0;
+    return calloc(1, sizeof(uint32_t));
+}
+
+// Return a stable symbol name, or NULL when every flat lookup is available.
+API const char *airspire_audio_missing(void) {
+    static const char *const symbols[] = {
+#include "FmodSymbols.inc"
+    };
+    for (size_t i = 0; i < sizeof(symbols) / sizeof(symbols[0]); ++i) {
+        void *address = dlsym(RTLD_DEFAULT, symbols[i]);
+        if (!address || (!strcmp(symbols[i], "load_all_fmod_plugins") &&
+                         address != (void *)&load_all_fmod_plugins))
+            return symbols[i];
+    }
+    return NULL;
+}
+
+// Physical footprint is sampled at stage boundaries, not a peak measurement.
+API int64_t airspire_footprint(void) {
+    task_vm_info_data_t info = {0};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS ||
+        count < TASK_VM_INFO_REV1_COUNT) return 0;
+    return (int64_t)info.phys_footprint;
+}
+
+// Sample outside the Godot frame loop: a stalled frame must not hide a spike.
+// One run per process, no callbacks into either managed runtime.
+API void airspire_sample_boot_memory(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSURL *docs = [[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory
+                                                            inDomains:NSUserDomainMask].firstObject;
+        if (!docs) return;
+        NSURL *file = [docs URLByAppendingPathComponent:@"Airspire-Memory.txt"];
+        int fd = open(file.fileSystemRepresentation, O_WRONLY | O_NOFOLLOW | O_APPEND | O_CREAT, 0600);
+        if (fd < 0) return;
+        dprintf(fd, "\nBOOT unix_seconds footprint_bytes available_bytes\n");
+        static dispatch_source_t timer;
+        timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+                                       dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+        if (!timer) { close(fd); return; }
+        // Read only driver counters. No callbacks into Godot or either managed runtime.
+        id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+        typedef int (*MemoryStats)(int *, int *, int);
+        MemoryStats stats = (MemoryStats)dlsym(RTLD_DEFAULT, "FMOD_Memory_GetStats");
+        void *audioHandle = NULL;
+        if (!stats) {
+            // The extension may have been opened with local symbol visibility.
+            // Never initialize another copy of the audio engine for profiling.
+            NSString *binary = [NSBundle.mainBundle.privateFrameworksPath
+                                stringByAppendingPathComponent:@"AirspireFmod.framework/AirspireFmod"];
+            if (binary) audioHandle = dlopen(binary.fileSystemRepresentation, RTLD_NOLOAD | RTLD_LAZY);
+            if (audioHandle) stats = (MemoryStats)dlsym(audioHandle, "FMOD_Memory_GetStats");
+        }
+        // Keep 5 Hz for startup, then 1 Hz for another 56 minutes of combat.
+        __block int samples = 0;
+        dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC, 20 * NSEC_PER_MSEC);
+        dispatch_source_set_event_handler(timer, ^{
+            @autoreleasepool {
+                double stamp = [NSDate date].timeIntervalSince1970;
+                int n = dprintf(fd, "%.3f %lld %llu\n", stamp,
+                                (long long)airspire_footprint(), (unsigned long long)os_proc_available_memory());
+                // Missing counters stay unknown. The driver and audio figures can
+                // overlap physical footprint and must not be added to it.
+                long long metal = device ? (long long)device.currentAllocatedSize : -1;
+                int audio = -1, high = -1;
+                if (!stats || stats(&audio, &high, 0) != 0) audio = high = -1;
+                if (n >= 0) n = dprintf(fd, "ENGINE %.3f %lld %d %d\n", stamp, metal, audio, high);
+                if (n < 0 || ++samples == 4560) dispatch_source_cancel(timer);
+                else if (samples == 1200)
+                    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC),
+                                              NSEC_PER_SEC, 100 * NSEC_PER_MSEC);
+            }
+        });
+        dispatch_source_set_cancel_handler(timer, ^{
+            if (audioHandle) dlclose(audioHandle);
+            close(fd);
+            timer = nil;
+        });
+        dispatch_resume(timer);
+    });
+}
+
+API int airspire_start(void) {
+    // Resolve the current app container on each launch, before starting Godot.
+    NSURL *documents = [[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory
+                                                            inDomains:NSUserDomainMask].firstObject;
+    if (documents.fileSystemRepresentation)
+        setenv("AIRSPIRE_DOCUMENTS", documents.fileSystemRepresentation, 1);
+    // Promote the already loaded engine so the FMOD dynamic lookup can see its callback.
+    Dl_info image;
+    if (dladdr((void *)&airspire_start, &image))
+        dlopen(image.dli_fname, RTLD_NOW | RTLD_GLOBAL);
+    char *argv[] = {strdup(NSBundle.mainBundle.executablePath.fileSystemRepresentation),
+                    strdup("--force-steam=off"), strdup("--nomods"), NULL};
+    int code = main(3, argv);
+    for (int i = 0; i < 3; ++i) free(argv[i]);
+    return code;
+}
+
+// Synchronous request on the UI thread. No managed references or delegates cross runtimes.
+typedef int (*SceneMove)(int);
+static SceneMove activeMove;
+API int airspire_move(int x) {
+    if (!NSThread.isMainThread || !activeMove || (x != 32 && x != 96)) return -1;
+    SceneMove move = activeMove;
+    activeMove = NULL;
+    return move(x);
+}
+
+API int airspire_request(int input, int mode, char *output, int capacity, SceneMove move) {
+    if (!NSThread.isMainThread || !output || capacity < 2 ||
+        (input != 8 && input != 9) || (mode < 0 || mode > 10 || (mode >= 2 && input != 8))) return -1;
+    @autoreleasepool {
+        if (mode == 10) airspire_sample_boot_memory();
+        NSMutableDictionary *request = [@{@"input": @(input), @"mode": @(mode)} mutableCopy];
+        if (activeMove) return -4;
+        activeMove = mode == 1 ? move : NULL;
+        @try {
+            [NSNotificationCenter.defaultCenter postNotificationName:@"Airspire.Probe.Request" object:request];
+        } @finally {
+            activeMove = NULL;
+        }
+        NSString *text = request[@"text"];
+        if (!text || !request[@"value"]) return -2;
+        if (strlcpy(output, text.UTF8String, (size_t)capacity) >= (size_t)capacity) return -3;
+        return [request[@"value"] intValue];
+    }
+}

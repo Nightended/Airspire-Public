@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net7.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System.Reflection.MetadataLoadContext" HintPath="$(MSBuildToolsPath)/System.Reflection.MetadataLoadContext.dll" />
+    <Compile Include="Test.cs;ParticlePlan.cs;ModelOrder.cs;CodeProbe.cs;GameCheck.cs;BindCheck.cs;InputCheck.cs;InputTests.cs;BindingCheck.cs;RuntimeChecks.cs;Sample.cs;../InterpreterProbe/Generated/PinnedLoader.cs;../InterpreterProbe/Generated/Lab.cs" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,263 @@
+using System;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.Loader;
+using System.Security.Cryptography;
+internal static partial class PinnedLoader {
+    public const string FileName = "AirspirePair.zip";
+    private const string Digest = "__DIGEST__";
+    private const string EntryName = "AirspireSyntheticEntry";
+    private const string DependencyName = "AirspireSyntheticDependency";
+    private const string AssemblySuffix = ", Version=1.0.0.0, Culture=neutral, PublicKeyToken=null";
+    private static readonly object Gate = new();
+    private static Assembly? entry;
+    private static Assembly? dependency;
+    internal static string Check(string documents) {
+        if (string.IsNullOrWhiteSpace(documents) || !Path.IsPathFullyQualified(documents))
+            return "BLOCKED: DOCUMENTS NOT RESOLVED";
+        try {
+            if ((File.GetAttributes(documents) & FileAttributes.Directory) == 0)
+                return "BLOCKED: DOCUMENTS NOT A DIRECTORY";
+        }
+        catch (FileNotFoundException) { return "BLOCKED: DOCUMENTS MISSING"; }
+        catch (DirectoryNotFoundException) { return "BLOCKED: DOCUMENTS MISSING"; }
+        catch (UnauthorizedAccessException) { return "BLOCKED: DOCUMENTS ACCESS"; }
+        catch (IOException) { return "BLOCKED: DOCUMENTS I/O"; }
+
+        return CheckFile(Path.Combine(documents, FileName));
+    }
+
+    internal static bool IsExactLocalSelection(string? documents, string? selected) {
+        if (string.IsNullOrWhiteSpace(documents) || string.IsNullOrWhiteSpace(selected) ||
+            !Path.IsPathFullyQualified(documents) || !Path.IsPathFullyQualified(selected)) return false;
+        return string.Equals(Path.GetFileName(selected), FileName, StringComparison.Ordinal) &&
+            string.Equals(Path.TrimEndingDirectorySeparator(documents), Path.GetDirectoryName(selected), StringComparison.Ordinal);
+    }
+
+    internal static bool IsExactFixturePath(string? path) =>
+        !string.IsNullOrWhiteSpace(path) && Path.IsPathFullyQualified(path) &&
+        string.Equals(Path.GetFileName(path), FileName, StringComparison.Ordinal);
+
+    internal static string CheckFile(string path) {
+        if (!IsExactFixturePath(path))
+            return "REJECTED: FIXTURE NAME OR PATH";
+
+        byte[] blob;
+        try {
+            using var stream = File.OpenRead(path);
+            var buf = new byte[64 * 1024 + 1];
+            int count = 0;
+            while (count < buf.Length) {
+                int n = stream.Read(buf, count, buf.Length - count);
+                if (n == 0) break;
+                count += n;
+            }
+            if (count < 1 || count == buf.Length) return "REJECTED: SIZE";
+            blob = buf.AsSpan(0, count).ToArray();
+        } catch (FileNotFoundException) { return "ABSENT: NO EXTERNAL IL EXECUTED"; }
+        catch (DirectoryNotFoundException) { return "BLOCKED: DOCUMENTS MISSING"; }
+        catch (UnauthorizedAccessException) { return "BLOCKED: FIXTURE ACCESS"; }
+        catch (IOException) { return "BLOCKED: FIXTURE I/O"; }
+        catch (Exception) { return "BLOCKED: FILE READ"; }
+        return CheckPair(blob, 8, out _);
+    }
+
+    internal static string CheckPair(byte[] blob, int input, out int verified) {
+        verified = 0;
+        if (input != 8 && input != 9) return "REJECTED: INPUT";
+        if (blob.Length < 1 || blob.Length > 64 * 1024 ||
+            !CryptographicOperations.FixedTimeEquals(SHA256.HashData(blob), Convert.FromHexString(Digest)))
+            return "REJECTED: SHA256";
+        // Validate on every selection, including after a successful load in this process.
+        lock (Gate) return RunPair(blob, input, ref verified);
+    }
+
+    private static byte[] ReadMember(ZipArchive zip, string name) {
+        var item = zip.GetEntry(name + ".dll");
+        if (item == null || item.Length < 3 || item.Length > 65536)
+            throw new InvalidDataException();
+        using var input = item.Open();
+        var bytes = new byte[(int)item.Length];
+        input.ReadExactly(bytes);
+        if (input.ReadByte() != -1 || bytes[0] != 'M' || bytes[1] != 'Z')
+            throw new InvalidDataException();
+        return bytes;
+    }
+
+    private static string RunPair(byte[] blob, int input, ref int verified) {
+        var stage = RuntimeStage.Archive;
+        try {
+            using var zip = new ZipArchive(new MemoryStream(blob, false), ZipArchiveMode.Read);
+            if (zip.Entries.Count != 2) return "REJECTED: PAIR MEMBERS";
+            byte[] first = ReadMember(zip, EntryName);
+            byte[] second = ReadMember(zip, DependencyName);
+            stage = RuntimeStage.Dependency;
+            var dep = dependency ??= Assembly.Load(second);
+            if (dep.FullName != DependencyName + AssemblySuffix) return "REJECTED: DEPENDENCY ID";
+            stage = RuntimeStage.Load;
+            var dll = entry ??= Assembly.Load(first);
+            if (dll.FullName != EntryName + AssemblySuffix) return "REJECTED: ENTRY ID";
+            stage = RuntimeStage.Resolve;
+            var context = AssemblyLoadContext.GetLoadContext(dll);
+            if (context == null) return RuntimeDiagnostic(stage, "NO LOAD CONTEXT");
+            Assembly? Resolve(AssemblyLoadContext _, AssemblyName name) =>
+                name.FullName == dep.FullName ? dep : null;
+            context.Resolving += Resolve;
+            try {
+                return InvokePair(dll, dep, ref stage, input, ref verified);
+            } finally {
+                context.Resolving -= Resolve;
+            }
+        } catch (Exception ex) {
+            return RuntimeException(stage, ex);
+        }
+    }
+
+    private static string InvokePair(Assembly dll, Assembly dep, ref RuntimeStage stage, int input, ref int verified) {
+        stage = RuntimeStage.Type;
+        var type = dll.GetType(ProbeTypeName, throwOnError: false);
+        if (type is null) return RuntimeDiagnostic(stage, "NOT FOUND");
+
+        stage = RuntimeStage.Method;
+        var method = type.GetMethod(ProbeMethodName, BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly,
+            null, new[] { typeof(int), typeof(Func<int, Type, int>) }, null);
+        if (method is null) return RuntimeDiagnostic(stage, "NOT FOUND");
+        stage = RuntimeStage.Signature;
+        if (method.ReturnType != typeof(int) || method.IsGenericMethod)
+            return RuntimeDiagnostic(stage, "SIGNATURE MISMATCH");
+
+        stage = RuntimeStage.Invoke;
+        int calls = 0, intermediate = 0;
+        bool exact = false;
+        Func<int, Type, int> callback = (number, source) => {
+            calls++;
+            intermediate = number;
+            exact = ReferenceEquals(source.Assembly, dep) && source.FullName == DependencyName + ".ProbeMath";
+            return checked(number * 2 + 3);
+        };
+        var value = method.Invoke(null, new object[] { input, callback });
+        if (calls != 1) return $"FAIL: CALLBACK COUNT {calls}";
+        if (!exact) return "FAIL: WRONG DEPENDENCY INSTANCE";
+        if (intermediate != (input == 8 ? 55 : 61)) return $"FAIL: DEPENDENCY RESULT {intermediate}";
+        if (value is not int result || result != (input == 8 ? 113 : 125)) return "FAIL: RESULT";
+        verified = result;
+        return $"PINNED PAIR: {result} | DEP: {intermediate} | CALLBACK: {calls}";
+    }
+
+    private const string ProbeTypeName = EntryName + ".Pair";
+    private const string ProbeMethodName = "Run";
+
+    private static string RuntimeDiagnostic(RuntimeStage stage, string bucket) =>
+        RuntimeStatus(stage, bucket) + "\nCall: " + (stage switch {
+            RuntimeStage.Archive => "Read pinned pair",
+            RuntimeStage.Dependency => "Assembly.Load(dependency)",
+            RuntimeStage.Load => "Assembly.Load(entry)",
+            RuntimeStage.Resolve => "AssemblyLoadContext.Resolving",
+            RuntimeStage.Type => $"Assembly.GetType(\"{ProbeTypeName}\", throwOnError: false)",
+            RuntimeStage.Method => $"Type.GetMethod(\"{ProbeMethodName}\", Int32, Func<Int32,Type,Int32>)",
+            RuntimeStage.Signature => "MethodInfo.ReturnType / MethodInfo.IsGenericMethod",
+            RuntimeStage.Invoke => "MethodInfo.Invoke(null, [input, callback])",
+            _ => "Unspecified"
+        });
+
+    internal static string RuntimeException(RuntimeStage stage, Exception ex) {
+        var info = RuntimeDiagnostic(stage, RuntimeBucket(ex));
+        info += "\nException: " + SafeExceptionType(ex) + $" (HRESULT 0x{unchecked((uint)ex.HResult):X8})";
+        var reported = DiagnosticIdentity(ex);
+        if (reported is not null) info += "\nException-reported identity: " + reported;
+        if (ex.InnerException is Exception inner) {
+            info += "\nInner: " + SafeExceptionType(inner) + $" (HRESULT 0x{unchecked((uint)inner.HResult):X8})";
+            info += " / " + RuntimeBucket(inner);
+            var innerReported = DiagnosticIdentity(inner);
+            if (innerReported is not null) info += "\nInner exception-reported identity: " + innerReported;
+            if (inner.InnerException is not null) info += "\nAdditional inner cause not shown.";
+        }
+        return info;
+    }
+
+    // Only allow explicitly known framework exception type names, never user-defined type/message/stack text.
+    private static string SafeExceptionType(Exception ex) => ex switch {
+        InvalidDataException => nameof(InvalidDataException),
+        PlatformNotSupportedException => nameof(PlatformNotSupportedException),
+        NotSupportedException => nameof(NotSupportedException),
+        NotImplementedException => nameof(NotImplementedException),
+        BadImageFormatException => nameof(BadImageFormatException),
+        FileNotFoundException => nameof(FileNotFoundException),
+        FileLoadException => nameof(FileLoadException),
+        UnauthorizedAccessException => nameof(UnauthorizedAccessException),
+        TypeLoadException => nameof(TypeLoadException),
+        MissingMethodException => nameof(MissingMethodException),
+        TargetInvocationException => nameof(TargetInvocationException),
+        ReflectionTypeLoadException => nameof(ReflectionTypeLoadException),
+        AmbiguousMatchException => nameof(AmbiguousMatchException),
+        MemberAccessException => nameof(MemberAccessException),
+        InvalidOperationException => nameof(InvalidOperationException),
+        System.Security.SecurityException => "SecurityException",
+        _ => "Unclassified exception"
+    };
+
+    private static string? DiagnosticIdentity(Exception ex) {
+        if (ex is FileNotFoundException notFound) return SafeAssemblyIdentity(notFound.FileName);
+        if (ex is FileLoadException notLoaded) return SafeAssemblyIdentity(notLoaded.FileName);
+        if (ex is BadImageFormatException badImage) return SafeAssemblyIdentity(badImage.FileName);
+        return null;
+    }
+
+    internal static string SafeAssemblyIdentity(string? raw) {
+        if (string.IsNullOrWhiteSpace(raw)) return "(not supplied)";
+        if (raw.Length > 220 || raw.Any(c => !(AsciiWord(c) || c is '.' or ',' or ' ' or '=' or '-')))
+            return "(omitted: not a safe assembly identity)";
+        string[] parts = raw.Split(',');
+        string name = parts[0].Trim();
+        if (name.Length is < 1 or > 100 || !AsciiWord(name[0]) ||
+            name.Any(c => !(AsciiWord(c) || c is '.' or '-')))
+            return "(omitted: not a safe assembly identity)";
+        if (parts.Length == 1) return name;
+        if (parts.Length > 4) return "(omitted: not a safe assembly identity)";
+        string? version = null, culture = null, token = null;
+        foreach (string part in parts.Skip(1)) {
+            string[] pair = part.Split('=');
+            if (pair.Length != 2) return "(omitted: not a safe assembly identity)";
+            string key = pair[0].Trim();
+            string val = pair[1].Trim();
+            if (key.Equals("Version", StringComparison.OrdinalIgnoreCase) && version is null &&
+                Version.TryParse(val, out var parsed)) version = parsed.ToString();
+            else if (key.Equals("Culture", StringComparison.OrdinalIgnoreCase) && culture is null &&
+                val.Length is >= 1 and <= 20 && val.All(c => AsciiWord(c) || c == '-')) culture = val;
+            else if (key.Equals("PublicKeyToken", StringComparison.OrdinalIgnoreCase) && token is null &&
+                (val == "null" || (val.Length == 16 && val.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f' or >= 'A' and <= 'F')))) token = val.ToLowerInvariant();
+            else return "(omitted: not a safe assembly identity)";
+        }
+        return name + (version is null ? "" : ", Version=" + version) +
+            (culture is null ? "" : ", Culture=" + culture) + (token is null ? "" : ", PublicKeyToken=" + token);
+    }
+
+    private static bool AsciiWord(char c) => c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '_';
+
+
+    internal enum RuntimeStage { Archive, Dependency, Load, Resolve, Type, Method, Signature, Invoke }
+
+    internal static string RuntimeStatus(RuntimeStage stage, string bucket) =>
+        $"BLOCKED: IL {stage switch { RuntimeStage.Archive => "ARCHIVE", RuntimeStage.Dependency => "DEPENDENCY",
+            RuntimeStage.Load => "ENTRY", RuntimeStage.Resolve => "RESOLVE", RuntimeStage.Type => "TYPE",
+            RuntimeStage.Method => "METHOD", RuntimeStage.Signature => "SIGNATURE", RuntimeStage.Invoke => "INVOKE", _ => "UNKNOWN" }} / {bucket}";
+
+    internal static string RuntimeBucket(Exception? ex) => ex switch {
+        InvalidDataException => "INVALID PAIR ARCHIVE",
+        PlatformNotSupportedException => "PLATFORM UNSUPPORTED",
+        NotSupportedException => "NOT SUPPORTED",
+        NotImplementedException => "NOT IMPLEMENTED",
+        BadImageFormatException => "BAD IMAGE",
+        FileNotFoundException => "ASSEMBLY OR DEPENDENCY NOT FOUND",
+        FileLoadException => "ASSEMBLY LOAD ERROR",
+        UnauthorizedAccessException => "ACCESS DENIED",
+        TypeLoadException => "TYPE LOAD ERROR",
+        MissingMethodException => "METHOD NOT FOUND",
+        MemberAccessException => "MEMBER ACCESS ERROR",
+        InvalidOperationException => "INVALID OPERATION",
+        System.Security.SecurityException => "SECURITY ERROR",
+        _ => "OTHER"
+    };
+}

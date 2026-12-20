@@ -1,0 +1,10 @@
+{
+  "spine": {
+    "url": "https://spine-godot.s3.eu-central-1.amazonaws.com/4.2/4.5.1-stable/spine-godot-extension-4.2-4.5.1-stable.zip",
+    "sha256": "47c823a47373374530443c71e6d827df1dd6d441390d95c7cea31c54bc64ee57"
+  },
+  "fmod": {
+    "url": "https://github.com/utopia-rise/fmod-gdextension/releases/download/6.1.0-4.5.0/addons.zip",
+    "sha256": "8796f6cd1cb38bf7ff4da2648f8af2695244ffdb80a7ac4ab8a171ca44895713"
+  }
+}

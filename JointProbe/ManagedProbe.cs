@@ -1,0 +1,947 @@
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using Godot;
+
+public partial class ManagedProbe : Control
+{
+    [Signal] public delegate void VerifiedEventHandler(int value);
+    private Label _status, _output;
+    private Control _scene;
+    private int _calls, _received;
+    private readonly bool[] _mounted = new bool[2];
+    private IntPtr _request;
+    private static ManagedProbe _active;
+    private int _moves;
+    private readonly RoundTrip _round = new();
+    private string _proxy = "SKIP";
+
+    // Godot generates managed dispatch for compatible script methods. Native-only
+    // entry points must live on a non-Godot type to avoid direct calls (CS8901).
+    private static class NativeCallbacks
+    {
+        [UnmanagedCallersOnly]
+        internal static int MoveLabel(int x)
+        {
+            try
+            {
+                var host = _active;
+                if (host == null || host._output == null || !host._output.IsInsideTree() ||
+                    ++host._moves != 1 || (x != 32 && x != 96)) return -1;
+                // The DLL chooses x. Only the host owns the scene and its script.
+                try
+                {
+                    host._round.Run(host, x, typeof(ManagedProbe).Assembly);
+                    host._proxy = "OK";
+                    host.RecordRound(x, "ERX OK id=" + host._round.LastId);
+                }
+                catch (Exception ex)
+                {
+                    host._proxy = "FAIL " + host._round.Stage;
+                    host.RecordRound(x, host._proxy + " " + ex);
+                }
+                var label = host._output;
+                label.Position = new Vector2(x, label.Position.Y);
+                return label.Position.X == x ? x : -2;
+            }
+            catch { return -3; }
+        }
+    }
+
+    private void RecordRound(int x, string result)
+    {
+        string line = $"{Lab.Label} HOST PROXY X={x} {result}";
+        GD.Print(line);
+        try
+        {
+            var folder = System.Environment.GetFolderPath(System.Environment.SpecialFolder.MyDocuments);
+            if (string.IsNullOrEmpty(folder)) throw new IOException("Documents unavailable");
+            System.IO.File.AppendAllText(Path.Combine(folder, "Airspire-Round.txt"), line + "\n");
+        }
+        catch (Exception e) { GD.Print("Round log unavailable " + e.Message); }
+    }
+
+    public override unsafe void _Ready()
+    {
+        _status = GetNode<Label>("Status");
+        _status.Position = new Vector2(32, 142);
+        _status.Size = new Vector2(576, 174);
+        _status.AddThemeFontSizeOverride("font_size", 14);
+        _status.AddThemeConstantOverride("line_spacing", 0);
+        _status.Text = "Boot resumes the current save. Select a backup to restore.";
+        var title = new Label { Position = new Vector2(32, 24), Text = Lab.Label };
+        title.AddThemeFontSizeOverride("font_size", 16);
+        AddChild(title);
+        AddRun("A", 32, 8);
+        AddRun("B", 80, 9);
+        AddCode("PE", 128, 2);
+        AddCode("Types", 208, 3);
+        AddCode("Mono", 288, 4);
+        AddCode("Steam", 368, 5);
+        AddCode("Map", 448, 6);
+        var boot = new Button { Text = "Boot", Position = new Vector2(528,72), Size = new Vector2(80,50) };
+        boot.Pressed += BeginBoot;
+        AddChild(boot);
+        CheckButton Option(string text,int x,int y)
+        {
+            var box = new CheckButton {Text=text, Position=new Vector2(x,y), Size=new Vector2(274,42)};
+            AddChild(box);
+            return box;
+        }
+        _delayDraw=Option("Pause before menu",32,217);
+        _noParticles=Option("Menu particles off",330,217);
+        _noBackground=Option("Animated backdrop off",32,266);
+        _warm=Option("Warm all effects",330,266);
+        _serial=Option("Serial preload",32,314);
+        _serial.ButtonPressed=true;
+        _warm.ButtonPressed=true;
+        _noParticles.ButtonPressed=true;
+        _delayDraw.ButtonPressed=true;
+        _profiles=new OptionButton { Position=new Vector2(332,169),Size=new Vector2(274,41) };
+        _profiles.AddItem("Current save");
+        string saveRoot=ProjectSettings.GlobalizePath("user://");
+        if (Directory.Exists(saveRoot))
+            foreach (var dir in LabProfile.Backups(saveRoot))
+            {
+                _profiles.AddItem("Backup "+dir.LastWriteTime.ToString("MM-dd HH:mm")+" "+dir.Name.Substring(16,6));
+                _profiles.SetItemMetadata(_profiles.ItemCount-1,dir.Name);
+            }
+        _profiles.Selected=0;
+        AddChild(_profiles);
+        AddCode("Unified", 378, 9);
+        _check = new Button { Text = "Check files", Position = new Vector2(482, 319), Size = new Vector2(126, 40) };
+        _check.Pressed += ToggleScan;
+        AddChild(_check);
+        _packButton = new Button { Text = "Mount PCK", Position = new Vector2(482, 16), Size = new Vector2(126, 42) };
+        _packButton.Pressed += () =>
+        {
+            if (_packAttempted) _nativeLab?.Call("toggle_assets");
+            else BeginScan(true);
+        };
+        AddChild(_packButton);
+        Verified += Receive;
+        if (System.IO.File.Exists(Path.Combine(Path.GetDirectoryName(OS.GetExecutablePath())!, "Native.pck")))
+        {
+            var lab = GD.Load<GDScript>("res://NativeLab.gd").Call("new").AsGodotObject() as Node;
+            if (lab != null)
+            {
+                _nativeLab = lab;
+                AddChild(lab);
+                var engine = NativeLibrary.Load("@executable_path/Frameworks/AirspireEngine.framework/AirspireEngine");
+                _footprint = NativeLibrary.GetExport(engine, "airspire_footprint");
+                _sampleBoot = NativeLibrary.GetExport(engine, "airspire_sample_boot_memory");
+                var check = (delegate* unmanaged<IntPtr>)NativeLibrary.GetExport(engine, "airspire_audio_missing");
+                var missing = Marshal.PtrToStringAnsi(check()) ?? "";
+                lab.Call("configure", Lab.Label, missing);
+            }
+        }
+    }
+
+    private Node _nativeLab;
+    private IntPtr _footprint, _sampleBoot;
+    private unsafe long ReadFootprint() => ((delegate* unmanaged<long>)_footprint)();
+
+    private void EnableAssets()
+    {
+        if (_nativeLab == null)
+        {
+            _status.Text += "\nResources require native_plugins";
+            return;
+        }
+        _nativeLab.Call("enable_assets", Callable.From<long>(ReadFootprint));
+        _packButton.Text = "Resources";
+        _packButton.Disabled = false;
+    }
+
+    public Func<bool> WatchStartup;
+    public bool BootVerified { get; private set; }
+    private bool _bootScan;
+    private ulong _bootStart, _nextSample;
+    private BootLogger _bootLog;
+    public bool EssentialsLoaded => _bootLog?.EssentialsLoaded == true;
+    private ulong _menuStart, _nextMenuSample;
+    private long _sampleHigh;
+    private Label _bootStatus;
+    private System.Collections.Generic.IEnumerator<string> _textures;
+
+    private void BeginBoot()
+    {
+        if (_scan != null || _gpuProbe != null || _bootLog != null) return;
+        if (_nativeLab == null || !_nativeLab.Call("hide_assets_if_idle").AsBool() || _packAttempted)
+        {
+            _status.Text = "Boot needs native plugins and a clean launch. Restart app.";
+            return;
+        }
+        _bootScan = true;
+        BeginScan(true);
+    }
+
+    // Also used by the desktop integration check after the same hash scan.
+    public void PrepareBoot(string docs, Node lab)
+    {
+        string path = Path.Combine(docs, "Airspire-Boot.txt");
+        System.IO.File.AppendAllText(path, $"\n{DateTime.UtcNow:O} {Lab.Label} START\n");
+        _bootLog = new BootLogger { LogFile = path };
+        OS.AddLogger(_bootLog);
+        var data = ProjectSettings.GlobalizePath("user://");
+        _bootLog.Write(LabProfile.HasDefault(data) ? "PROFILE resume default" : "PROFILE new default");
+        string plugins = lab.Call("boot_plugins").AsString();
+        if (plugins != "OK") throw new InvalidDataException("PLUGINS " + plugins);
+        _bootLog.Write("PLUGINS registered");
+        if (Godot.FileAccess.FileExists("res://scenes/game.tscn") ||
+            !ProjectSettings.LoadResourcePack(Path.Combine(docs,"Game",InputCheck.Names[2]),false))
+            throw new InvalidDataException("GAME MOUNT");
+        _bootLog.Write("PACK mounted after file verification");
+        BootVerified = true;
+    }
+
+    private OptionButton _profiles;
+
+    private void ConfirmProfileAndLaunch()
+    {
+        string root=ProjectSettings.GlobalizePath("user://");
+        if (_profiles.Selected<=0) { LaunchVerified(); return; }
+        string name=_profiles.GetItemMetadata(_profiles.Selected).AsString();
+        var prompt=new ConfirmationDialog {
+            Title="Restore "+_profiles.GetItemText(_profiles.Selected)+"?",
+            DialogText="Keep the current save as a backup and play a copy of the selected save.",
+            OkButtonText="Restore & Boot", CancelButtonText="Cancel"
+        };
+        prompt.Canceled += () => { prompt.QueueFree(); _profiles.Selected=0; _status.Text="Current save unchanged."; };
+        prompt.Confirmed += () => {
+            prompt.QueueFree();
+            try { LabProfile.Restore(root,name); _profiles.Selected=0; LaunchVerified(); }
+            catch (Exception ex) { BootError(ex); }
+        };
+        AddChild(prompt);
+        prompt.PopupCentered();
+    }
+
+    private unsafe void LaunchVerified()
+    {
+        _delayDraw.Hide();
+        _packAttempted = true;
+        _packButton.Disabled = true;
+        PrepareBoot(_documents, _nativeLab);
+        // Keep diagnostics independent of the hidden probe and the game's fade.
+        ProcessMode = ProcessModeEnum.Always;
+        var layer = new CanvasLayer { Layer = 127, Name = "AirspireBootStatus" };
+        GetTree().Root.AddChild(layer);
+        _bootStatus = new Label { Position = new Vector2(8,4) };
+        _bootStatus.AddThemeFontSizeOverride("font_size", 26);
+        _bootStatus.AddThemeColorOverride("font_outline_color", Colors.Black);
+        _bootStatus.AddThemeConstantOverride("outline_size", 6);
+        _bootStatus.Text = Lab.Label + "   Loading NGame";
+        _bootStatus.MouseFilter = MouseFilterEnum.Ignore;
+        layer.AddChild(_bootStatus);
+        Hide();
+        foreach (Node child in _nativeLab.GetChildren())
+            if (child is CanvasItem item) item.Hide();
+        if (_sampleBoot != IntPtr.Zero) ((delegate* unmanaged<void>)_sampleBoot)();
+        _bootLog.Write("Before textures footprint bytes=" + ReadFootprint());
+        _bootLog.Write($"OPTIONS early={_delayDraw.ButtonPressed} particlesOff={_noParticles.ButtonPressed} backgroundOff={_noBackground.ButtonPressed} warm={_warm.ButtonPressed} serial={SerialPreload}");
+        _textures = PrepareEffects().GetEnumerator();
+    }
+
+    private System.Collections.Generic.IEnumerable<string> PrepareEffects()
+    {
+        using (var work=MenuOverlay.Build(_documents,_bootLog.Write,_noParticles.ButtonPressed,_noBackground.ButtonPressed,_warm.ButtonPressed))
+            while (work.MoveNext()) yield return work.Current;
+        if (!_warm.ButtonPressed) yield break;
+        using var warm=MenuWarmup.Run(this,()=>BootMemoryWarning,_bootLog.Write).GetEnumerator();
+        while (true)
+        {
+            bool more;
+            try { more=warm.MoveNext(); }
+            catch (Exception e) { _bootLog.Write("WARM fallback "+e.GetType().Name); break; }
+            if (!more) break;
+            yield return warm.Current;
+        }
+    }
+
+    private void StartGame()
+    {
+        _bootStart = Time.GetTicksMsec();
+        _bootLog.Write("Before NGame footprint bytes=" + ReadFootprint());
+        int result = Request(8,10,out string report);
+        _bootStatus.Text = report;
+        _bootLog.Write(report);
+        if (result != 1 || WatchStartup == null) throw new InvalidDataException(report);
+        _bootLog.Write("Observation started, task callback installed");
+    }
+
+    private void BootError(Exception error)
+    {
+        EndTrace();
+        WatchStartup = null;
+        _bootLog?.Write(error.ToString());
+        string message = "BOOT STOP   " + error.Message + "\nAirspire-Boot.txt / Airspire-Code.txt";
+        if (_bootStatus != null) _bootStatus.Text = message;
+        _status.Text = message;
+    }
+
+    private Button _check, _packButton;
+    private bool _wantPack, _packAttempted;
+    private Node _gpuProbe;
+    private ulong _gpuStarted;
+    private string _documents;
+    private System.Collections.Generic.IEnumerator<string> _scan;
+    private const string ScanHeader = "Read-only check   /   " + InputCheck.Profile + "\nAirspire Lab / Game\n";
+
+    private void ToggleScan()
+    {
+        if (_scan != null) { EndScan("CANCELLED"); return; }
+        BeginScan(false);
+    }
+
+    private void BeginScan(bool mount)
+    {
+        if (_bootLog != null || _scan != null || (mount && _packAttempted)) return;
+        _profiles.Hide();
+        _wantPack = mount;
+        _packButton.Disabled = true;
+        _documents = OS.GetEnvironment("AIRSPIRE_DOCUMENTS");
+        _scan = InputCheck.Start(_documents);
+        _check.Text = "Cancel";
+        _status.Text = ScanHeader + "Checking folder...";
+    }
+
+    private void EndScan(string result)
+    {
+        _scan?.Dispose();
+        _scan = null;
+        _check.Text = "Check files";
+        _check.Disabled = _gpuProbe != null;
+        _packButton.Disabled = _packAttempted && _packButton.Text != "Resources";
+        _profiles.Show();
+        _wantPack = false;
+        _bootScan = false;
+        _status.Text = ScanHeader + result;
+        GD.Print(_status.Text);
+        LogInput(result);
+    }
+
+    private void LogInput(string result)
+    {
+        try
+        {
+            string docs = OS.GetEnvironment("AIRSPIRE_DOCUMENTS");
+            if (!Path.IsPathFullyQualified(docs)) return;
+            System.IO.File.AppendAllText(Path.Combine(docs, "Airspire-Input.txt"),
+                $"{DateTime.UtcNow:O} {Lab.Label} {InputCheck.Profile} {result}\n");
+        }
+        catch (Exception ex) { _status.Text += "\nLog unavailable   " + ex.GetType().Name; }
+    }
+
+    private string MountVerifiedPack()
+    {
+        // Godot has no per-pack unload. Do not mount a second copy into the same process.
+        _packAttempted = true;
+        _packButton.Text = "Mount used";
+        string path = Path.Combine(_documents, "Game", InputCheck.Names[2]);
+        LogInput("MATCH 3/3   starting PCK mount");
+        var script = GD.Load<GDScript>("res://PackCheck.gd");
+        if (script == null) return "PACK SCRIPT MISSING";
+        using var instance = script.Call("new");
+        if (instance.AsGodotObject() is not Node probe) return "PACK SCRIPT INIT FAILED";
+        AddChild(probe);
+        try
+        {
+            using var report = probe.Call("check", path);
+            if (report.VariantType != Variant.Type.String) return "PACK SCRIPT ERROR";
+            string detail = report.AsString();
+            using var ready = probe.Call("can_render");
+            if (ready.AsBool())
+            {
+                probe.CallDeferred("render_checks");
+                _gpuStarted = Time.GetTicksMsec();
+                _gpuProbe = probe;
+            }
+            return detail;
+        }
+        finally
+        {
+            if (_gpuProbe == null) probe.QueueFree();
+        }
+    }
+
+    public override void _Notification(int what)
+    {
+        if (_bootLog == null || _footprint == IntPtr.Zero) return;
+        if (what == NotificationOsMemoryWarning) BootMemoryWarning = true;
+        if (what == NotificationOsMemoryWarning || what == NotificationApplicationPaused ||
+            what == NotificationApplicationResumed)
+            _bootLog.Write($"OS {(what == NotificationOsMemoryWarning ? "memory warning" : what.ToString())} footprint bytes={ReadFootprint()}");
+    }
+
+    public bool SerialPreload => _serial.ButtonPressed;
+    public Action StopPreload;
+    public Func<string> PlayState;
+    private ulong _nextPlaySample, _lastPlayTick;
+    private string _lastPlayState;
+    private CheckButton _serial, _delayDraw, _noParticles, _noBackground, _warm;
+    private ResourceTrace _resources;
+    private bool _held, _drawingTrace;
+    private ulong _resumeAt, _traceEnd;
+    private int _beforeDraw, _afterDraw, _ticks;
+    private SceneTree _traceTree;
+
+    public void CheckMenuEffects(Node menu)
+    {
+        try
+        {
+            int count=0, steps=0;
+            foreach (string name in new[]{"stars","clouds","clouds2"})
+            {
+                var item=menu.GetNodeOrNull<GpuParticles2D>("MainMenuBg/BgContainer/"+name);
+                if (item==null) continue;
+                int rate=item.FixedFps>0 ? item.FixedFps : 30;
+                int cost=item.Emitting ? (int)(rate*item.Preprocess) : 0;
+                count++;
+                steps+=cost;
+                _bootLog.Write($"PARTICLE live {name} hz={rate} seconds={item.Preprocess} steps={cost} emitting={item.Emitting}");
+            }
+            _bootLog.Write($"PARTICLE live count={count} total={steps}");
+        }
+        catch (Exception ex) { _bootLog.Write("PARTICLE live unavailable "+ex.GetType().Name); }
+    }
+
+    public void TraceResources()
+    {
+        if (_resources != null || _bootLog == null) return;
+        // MainMenuEssentials has finished but the startup task still awaits the logo.
+        if (_delayDraw?.ButtonPressed==true && RenderingServer.RenderLoopEnabled)
+        {
+            _resumeAt=Time.GetTicksMsec()+16000;
+            _held=true;
+            RenderingServer.RenderLoopEnabled=false;
+            _bootLog.Write($"DRAW early hold bytes={BootFootprint()}");
+        }
+        try
+        {
+            var observer = new ResourceTrace { Log = _bootLog, Footprint = BootFootprint };
+            ResourceLoader.AddResourceFormatLoader(observer,true);
+            _resources = observer;
+            _bootLog.Write("RESOURCE observer registered");
+        }
+        catch (Exception e) { _bootLog.Write("RESOURCE unavailable " + e.GetType().Name); }
+    }
+
+    private long _firstDrawStamp;
+    private void BeforeDraw()
+    {
+        if (System.Threading.Interlocked.Increment(ref _beforeDraw)==1)
+            System.Threading.Interlocked.Exchange(ref _firstDrawStamp,System.Diagnostics.Stopwatch.GetTimestamp());
+    }
+    private void AfterDraw()
+    {
+        if (System.Threading.Interlocked.Increment(ref _afterDraw)!=1) return;
+        long start=System.Threading.Interlocked.Read(ref _firstDrawStamp);
+        if (start==0) return;
+        long elapsed=System.Diagnostics.Stopwatch.GetTimestamp()-start;
+        _bootLog.Write($"DRAW first complete us={elapsed*1000000/System.Diagnostics.Stopwatch.Frequency}");
+    }
+    private void FrameTick() { System.Threading.Interlocked.Increment(ref _ticks); }
+
+    private void ResumeDrawing()
+    {
+        if (!_held) return;
+        RenderingServer.RenderLoopEnabled = true;
+        _held = false;
+        _bootLog.Write($"DRAW resume bytes={BootFootprint()}");
+    }
+
+    private void EndTrace()
+    {
+        ResumeDrawing();
+        if (_drawingTrace)
+        {
+            RenderingServer.FramePreDraw -= BeforeDraw;
+            RenderingServer.FramePostDraw -= AfterDraw;
+            _traceTree.ProcessFrame -= FrameTick;
+            _drawingTrace = false;
+        }
+        if (_resources != null)
+        {
+            ResourceLoader.RemoveResourceFormatLoader(_resources);
+            _resources = null;
+        }
+        _traceEnd = 0;
+    }
+
+    private void BeginDrawTrace()
+    {
+        _traceEnd = _menuStart + 8500;
+        if (_resources != null) _resources.Menu = true;
+        _traceTree = GetTree();
+        _traceTree.ProcessFrame += FrameTick;
+        RenderingServer.FramePreDraw += BeforeDraw;
+        RenderingServer.FramePostDraw += AfterDraw;
+        _drawingTrace = true;
+        if (_held) _resumeAt = Math.Min(_resumeAt,_menuStart+3000);
+        _bootLog.Write($"DRAW mode={(_held ? "hold" : "normal")} bytes={BootFootprint()}");
+    }
+
+    public bool BootMemoryWarning { get; private set; }
+    public long BootFootprint() => _footprint == IntPtr.Zero ? 0 : ReadFootprint();
+    public void BootTrace(string message) => _bootLog.Write(message);
+    public Func<string> MenuCounters;
+
+    // A blocked frame cannot run ObserveMenu. Capture only managed data and
+    // the native memory function pointer here, never call Godot on the worker.
+    private void StartMenuTrace()
+    {
+        var counters = MenuCounters;
+        MenuCounters = null;
+        if (counters == null) return;
+        var logger = _bootLog;
+        var footprint = _footprint;
+        var observer = _resources;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        void Sample()
+        {
+            string detail;
+            try { detail = counters(); }
+            catch (Exception ex) { detail = "unavailable=" + ex.GetType().Name; }
+            long bytes;
+            unsafe { bytes = ((delegate* unmanaged<long>)footprint)(); }
+            int count = observer == null ? -1 : System.Threading.Volatile.Read(ref observer.Requests);
+            string path = observer == null ? "-" : System.Threading.Volatile.Read(ref observer.Last);
+            logger.Write($"FRAME tick={System.Threading.Volatile.Read(ref _ticks)} pre={System.Threading.Volatile.Read(ref _beforeDraw)} post={System.Threading.Volatile.Read(ref _afterDraw)} requests={count} last={path}");
+            logger.Write($"MENU TRACE +{clock.ElapsedMilliseconds}ms footprint bytes={bytes} managedBytes={GC.GetTotalMemory(false)} {detail}");
+        }
+        try
+        {
+            Sample();
+            var worker = new System.Threading.Thread(() => {
+                try
+                {
+                    for (int i = 0; i < 80 && clock.ElapsedMilliseconds < 8000; i++)
+                    {
+                        System.Threading.Thread.Sleep(100);
+                        Sample();
+                    }
+                }
+                catch (Exception ex) { logger.Write("MENU TRACE stopped " + ex.GetType().Name); }
+            }) { IsBackground = true };
+            worker.Start();
+        }
+        catch (Exception ex) { logger.Write("MENU TRACE unavailable " + ex.GetType().Name); }
+    }
+
+    private void ObserveMenu()
+    {
+        ulong now = Time.GetTicksMsec();
+        if (now < _nextMenuSample) return;
+        ulong elapsed = now - _menuStart;
+        long bytes = ReadFootprint();
+        _sampleHigh = Math.Max(_sampleHigh,bytes);
+        _bootLog.Write($"POST MENU +{elapsed}ms footprint bytes={bytes} sampledHigh={_sampleHigh} managedBytes={GC.GetTotalMemory(false)} saveError={_bootLog.SaveError}");
+        if (elapsed < 8000)
+            _bootLog.Write($"ENGINE SAMPLE texture={RenderingServer.GetRenderingInfo(RenderingServer.RenderingInfo.TextureMemUsed)} buffer={RenderingServer.GetRenderingInfo(RenderingServer.RenderingInfo.BufferMemUsed)} static={OS.GetStaticMemoryUsage()} resources={Performance.GetMonitor(Performance.Monitor.ObjectResourceCount)}");
+        if (_nextMenuSample == 0 || elapsed >= 60000)
+        {
+            var root = GetTree().Root;
+            // Game graphics settings can override the launcher's cap during startup.
+            if (_nextMenuSample == 0 && (Engine.MaxFps == 0 || Engine.MaxFps > 30))
+            {
+                _bootLog.Write($"MENU fpsLimit={Engine.MaxFps} restoring 30");
+                Engine.MaxFps = 30;
+            }
+            _bootLog.Write($"RENDER mode={root.ContentScaleMode} size={root.ContentScaleSize} window={root.Size} fpsLimit={Engine.MaxFps} msaa={root.Msaa2D}/{root.Msaa3D} hdr={root.UseHdr2D} textureBytes={RenderingServer.GetRenderingInfo(RenderingServer.RenderingInfo.TextureMemUsed)} bufferBytes={RenderingServer.GetRenderingInfo(RenderingServer.RenderingInfo.BufferMemUsed)}");
+            MenuOverlay.Report(_bootLog.Write);
+        }
+        _bootStatus.Text = $"MENU READY   +{elapsed/1000}s   {bytes/1048576} MiB" +
+            (_bootLog.SaveError ? "   SAVE ERROR" : "");
+        _nextMenuSample = now + (elapsed < 2500 ? 100UL : elapsed < 10000 ? 500UL : 2000UL);
+        if (elapsed >= 60000)
+        {
+            _menuStart = 0;
+            _bootLog.Write("POST MENU observation complete");
+            if (!_bootLog.SaveError) _bootStatus.Hide();
+        }
+    }
+
+    public override void _Process(double delta)
+    {
+        if (StopPreload!=null && BootMemoryWarning)
+        {
+            try { StopPreload(); _bootLog.Play("PRELOAD memory warning: future sessions on demand"); }
+            catch (Exception e) { _bootLog.Play("PRELOAD fallback failed "+e.GetType().Name); }
+            StopPreload=null;
+        }
+        if (PlayState!=null)
+        {
+            ulong now=Time.GetTicksMsec();
+            bool slow=_lastPlayTick!=0 && now-_lastPlayTick>=700;
+            if (now>=_nextPlaySample || slow)
+            {
+                _nextPlaySample=now+500;
+                try
+                {
+                    string state=PlayState();
+                    if (state!=_lastPlayState || slow)
+                        _bootLog.Play($"PLAY gapMs={(_lastPlayTick==0?0:now-_lastPlayTick)} bytes={BootFootprint()} {state}");
+                    _lastPlayState=state;
+                }
+                catch (Exception e)
+                {
+                    if (_lastPlayState!="unavailable") _bootLog.Play("PLAY unavailable "+e.GetType().Name);
+                    _lastPlayState="unavailable";
+                    _nextPlaySample=now+5000;
+                }
+            }
+            _lastPlayTick=now;
+        }
+        if (_held && Time.GetTicksMsec() >= _resumeAt) ResumeDrawing();
+        if (_traceEnd != 0 && Time.GetTicksMsec() >= _traceEnd) EndTrace();
+        if (_textures != null)
+        {
+            try
+            {
+                if (_textures.MoveNext()) { _bootStatus.Text = _textures.Current; return; }
+                _textures.Dispose();
+                _textures = null;
+                StartGame();
+            }
+            catch (Exception ex)
+            {
+                _textures?.Dispose();
+                _textures = null;
+                BootError(ex);
+            }
+            return;
+        }
+        if (_menuStart != 0) { ObserveMenu(); return; }
+        if (WatchStartup != null)
+        {
+            try
+            {
+                bool ready = WatchStartup();
+                if (_bootLog.StartupFailed)
+                {
+                    WatchStartup = null;
+                    _bootStatus.Text = "Startup failed / Airspire-Boot.txt";
+                    EndTrace();
+                    _bootLog.Write("Observation stopped: game reported startup failure");
+                    return;
+                }
+                if (ready)
+                {
+                    WatchStartup = null;
+                    _bootStatus.Text = Lab.Label + "   MENU READY";
+                    _bootLog.Write("MENU READY footprint bytes=" + ReadFootprint());
+                    _menuStart = Time.GetTicksMsec();
+                    if (MenuCounters != null) BeginDrawTrace();
+                    StartMenuTrace();
+                    ObserveMenu();
+                    _bootLog.Write("MENU first observation returned");
+                }
+                else
+                {
+                    var seconds = (Time.GetTicksMsec() - _bootStart) / 1000;
+                    if (seconds >= _nextSample)
+                    {
+                        _bootLog.Write($"Waiting {seconds}s footprint bytes={ReadFootprint()}");
+                        _nextSample = seconds + 1;
+                    }
+                    _bootStatus.Text = "First boot   " + seconds + "s" +
+                        (_bootLog.MissingApi == null ? "" : "\nMissing runtime API / Airspire-Boot.txt");
+                    if (seconds >= (SerialPreload ? 300UL : 120UL)) throw new TimeoutException($"No menu after {seconds}s");
+                }
+            }
+            catch (Exception e) { BootError(e); }
+            return;
+        }
+        if (_gpuProbe != null)
+        {
+            string result;
+            try
+            {
+                using var state = _gpuProbe.Get("gpu_result");
+                result = state.AsString();
+                if (string.IsNullOrEmpty(result))
+                {
+                    if (Time.GetTicksMsec() - _gpuStarted < 15000) return;
+                    result = "GPU TIMEOUT";
+                }
+            }
+            catch (Exception ex) { result = "GPU ERROR   " + Diagnose(ex); }
+            _gpuProbe.QueueFree();
+            _gpuProbe = null;
+            _check.Disabled = false;
+            _status.Text += "\n" + result;
+            LogInput(result);
+            EnableAssets();
+            return;
+        }
+        if (_scan == null) return;
+        try
+        {
+            ulong start = Time.GetTicksUsec();
+            do
+            {
+                if (!_scan.MoveNext())
+                {
+                    if (_bootScan)
+                    {
+                        EndScan("MATCH 3/3   Starting...");
+                        try { ConfirmProfileAndLaunch(); }
+                        catch (Exception ex) { BootError(ex); }
+                        return;
+                    }
+                    string detail = _wantPack ? MountVerifiedPack() : "No files installed or executed.";
+                    EndScan("MATCH   3/3   SHA-256 OK\n" + detail);
+                    return;
+                }
+            } while (Time.GetTicksUsec() - start < 4000);
+            _status.Text = ScanHeader + _scan.Current;
+        }
+        catch (Exception ex)
+        {
+            EndScan((_wantPack && _packAttempted ? "PACK ERROR   " : "REJECTED   ") + Diagnose(ex));
+        }
+    }
+
+    public override void _ExitTree()
+    {
+        _textures?.Dispose();
+        EndTrace();
+        if (_bootLog != null) OS.RemoveLogger(_bootLog);
+        _scan?.Dispose();
+        _scan = null;
+    }
+
+    private void AddRun(string text, int x, int input)
+    {
+        var button = new Button { Text = text, Position = new Vector2(x, 72), Size = new Vector2(42, 50) };
+        button.Pressed += () => Run(input);
+        AddChild(button);
+    }
+
+    private void AddCode(string label, int x, int mode)
+    {
+        var button = new Button { Text = label, Position = new Vector2(x, mode >= 8 ? 16 : 72),
+            Size = mode >= 8 ? new Vector2(96, 42) : new Vector2(74, 50) };
+        button.Pressed += () =>
+        {
+            if (_scan != null || _gpuProbe != null) return;
+            if (_nativeLab != null && !_nativeLab.Call("hide_assets_if_idle").AsBool()) return;
+            try
+            {
+                Request(8, mode, out string text);
+                if (mode == 8 && text.StartsWith("LOCAL 680/680 x2\n", StringComparison.Ordinal))
+                {
+                    string[] payload = text.Split('|');
+                    if (payload.Length != 2) throw new InvalidDataException("BATCH PAYLOAD");
+                    bool visible = Array.Exists(AppDomain.CurrentDomain.GetAssemblies(),
+                        a => a.GetName().Name == "sts2");
+                    string boundary = visible ? "Host sees sts2" : "Host isolated";
+                    string host = CheckHostNodes(payload[1].Split('\n')[0], boundary);
+                    text = payload[0] + "\n" + host + "\n" + boundary + " / game nodes NOT attached" +
+                        (text.EndsWith("\nLOG FAILED", StringComparison.Ordinal) ? "\nLOG FAILED" : "");
+                }
+                if (mode == 7 && text.StartsWith("GAME LOAD OK", StringComparison.Ordinal))
+                {
+                    bool visible = Array.Exists(AppDomain.CurrentDomain.GetAssemblies(),
+                        a => a.GetName().Name == "sts2");
+                    string boundary = visible ? "Host sees sts2" : "Host isolated";
+                    GD.Print(boundary);
+                    text += "\n" + boundary;
+                }
+                _status.Text = label + "   /   Airspire-Code.txt\n" + text;
+            }
+            catch (Exception error) { _status.Text = Diagnose(error); }
+        };
+        AddChild(button);
+    }
+
+    // Exercise a compiled C# child on each live native base. The original game's
+    // constructors remain in Mono and are never called by this adapter.
+    private static bool CheckCompiledChild(Node parent, int marker)
+    {
+        var child = new RoundNode { Marker = marker };
+        long identity = (long)child.GetInstanceId();
+        long challenge = (long)parent.GetInstanceId();
+        int hits = 0;
+        long source = 0, reply = 0;
+        try
+        {
+            child.SetMeta("challenge", challenge);
+            child.RoundProof += (id, value) => { hits++; source = id; reply = value; };
+            parent.AddChild(child);
+            if (!child.IsInsideTree() || child.GetMeta("round_order").AsString() != "ER") return false;
+            parent.RemoveChild(child);
+            return hits == 1 && source == identity && reply == (challenge ^ marker ^ identity) &&
+                child.GetMeta("round_order").AsString() == "ERX";
+        }
+        finally { child.Free(); }
+    }
+
+    private string CheckHostNodes(string bases, string boundary)
+    {
+        var script = GD.Load<GDScript>("res://HostCheck.gd");
+        if (script == null) return "HOST SCRIPT MISSING";
+        using var instance = script.Call("new");
+        if (instance.AsGodotObject() is not Node probe) return "HOST INIT FAILED";
+        try
+        {
+            AddChild(probe);
+            using var reply = probe.Call("verify", bases, Callable.From<Node, int, bool>(CheckCompiledChild));
+            string result = reply.VariantType == Variant.Type.String ? reply.AsString() : "HOST SCRIPT ERROR";
+            GD.Print(result);
+            try
+            {
+                string docs = OS.GetEnvironment("AIRSPIRE_DOCUMENTS");
+                if (!Path.IsPathFullyQualified(docs)) return result + " LOG PATH";
+                System.IO.File.AppendAllText(Path.Combine(docs, "Airspire-Code.txt"),
+                    $"{DateTime.UtcNow:O} {Lab.Label} {result} {boundary} (host proxy only, no game nodes)\n");
+            }
+            catch (Exception) { return result + " LOG FAILED"; }
+            return result;
+        }
+        finally { probe.Free(); }
+    }
+
+    private unsafe int Request(int input, int mode, out string text)
+    {
+        if (_request == IntPtr.Zero)
+        {
+            var engine = NativeLibrary.Load("@executable_path/Frameworks/AirspireEngine.framework/AirspireEngine");
+            _request = NativeLibrary.GetExport(engine, "airspire_request");
+        }
+        byte* buffer = stackalloc byte[2048];
+        buffer[0] = 0;
+        int value;
+        if (_active != null) throw new InvalidOperationException();
+        _active = this;
+        try
+        {
+            delegate* unmanaged<int,int> handler = &NativeCallbacks.MoveLabel;
+            value = ((delegate* unmanaged<int, int, byte*, int, IntPtr, int>)_request)(
+                input, mode, buffer, 2048, (IntPtr)handler);
+        }
+        finally { _active = null; }
+        text = value < 0 ? "BRIDGE " + value : Marshal.PtrToStringUTF8((IntPtr)buffer) ?? "EMPTY";
+        return value;
+    }
+
+    private void Receive(int value)
+    {
+        _calls++;
+        _received = value;
+        if (_output != null) _output.Text = "Signal received   /   " + value;
+    }
+
+    private int Mount(string id, int input, string path)
+    {
+        string resource = "res://airspire_lab/" + id + ".tscn";
+        if (!_mounted[input - 8])
+        {
+            if (ResourceLoader.Exists(resource)) throw new InvalidDataException("PATH ALREADY PRESENT");
+            if (!ProjectSettings.LoadResourcePack(path, false)) throw new InvalidDataException("MOUNT");
+            _mounted[input - 8] = true;
+        }
+        var packed = ResourceLoader.Load<PackedScene>(resource, "", ResourceLoader.CacheMode.Ignore);
+        if (packed == null) throw new InvalidDataException("SCENE");
+        var instance = packed.Instantiate<Control>();
+        try
+        {
+            var image = instance.GetNodeOrNull<TextureRect>("Swatch");
+            var output = instance.GetNodeOrNull<Label>("Result");
+            if (instance.Name.ToString() != "Sample" + id || image?.Texture is not GradientTexture2D ||
+                output == null || !int.TryParse(output.Text, out int sceneInput) || sceneInput != input)
+                throw new InvalidDataException("SCENE CONTENT");
+            instance.Position = new Vector2(32, 390);
+            AddChild(instance);
+            _scene = instance;
+            _output = output;
+            _output.Text = "PCK " + id + "   /   waiting for DLL";
+            return sceneInput;
+        }
+        catch { instance.QueueFree(); throw; }
+    }
+
+    private ulong _lastId;
+
+    // The host owns this node. ExternalNode is checked separately in Mono.
+    private string CheckLife()
+    {
+        var node = new Node();
+        ulong id = node.GetInstanceId();
+        string events = "";
+        node.TreeEntered += () => events += "E";
+        node.Ready += () => events += "R";
+        node.TreeExited += () => events += "X";
+        try
+        {
+            AddChild(node);
+            if (!node.IsInsideTree() || events != "ER") return "LIFE FAIL " + events;
+            RemoveChild(node);
+        }
+        finally
+        {
+            if (node.GetParent() != null) RemoveChild(node);
+            node.Free();
+        }
+        GD.Print($"HOST NODE {id} {events}");
+        bool ok = events == "ERX" && id != 0 && id != _lastId && !GodotObject.IsInstanceValid(node);
+        _lastId = id;
+        return ok ? "LIFE OK" : "LIFE FAIL " + events;
+    }
+
+    private static string Registry()
+    {
+        string[] classes = ClassDB.GetClassList();
+        string[] services = Engine.GetSingletonList();
+        int Count(string prefix) =>
+            Array.FindAll(classes, n => n.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).Length +
+            Array.FindAll(services, n => n.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).Length;
+        return $"FMOD {Count("FMOD")}  Spine {Count("Spine")}  Sentry {Count("Sentry")}";
+    }
+
+    private void Run(int input)
+    {
+        if (_gpuProbe != null) return;
+        if (_nativeLab != null && _nativeLab.Call("hide_assets_if_idle").AsBool() == false) return;
+        if (_scan != null) EndScan("CANCELLED");
+        string id = input == 8 ? "A" : "B";
+        if (_scene != null) { RemoveChild(_scene); _scene.QueueFree(); }
+        _scene = null;
+        _output = null;
+        _calls = _received = _moves = 0;
+        _proxy = "SKIP";
+        string pck, dll, life, registry;
+        try { life = CheckLife(); }
+        catch (Exception ex) { GD.Print(ex.ToString()); life = "LIFE FAIL"; }
+        try { registry = Registry(); }
+        catch (Exception ex) { GD.Print(ex.ToString()); registry = "REGISTRY FAIL"; }
+        // Keep the DLL diagnostic usable if resource mounting fails. PASS still requires both.
+        int operand = input;
+        try
+        {
+            if (Request(input, 0, out string path) != 1) pck = path;
+            else { operand = Mount(id, input, path); pck = "SCENE + TEXTURE OK"; }
+        }
+        catch (Exception ex) { pck = Diagnose(ex); }
+
+        int value = 0;
+        try
+        {
+            value = Request(operand, 1, out dll);
+            if (value > 0) EmitSignal(SignalName.Verified, value);
+        }
+        catch (Exception ex) { dll = Diagnose(ex); value = 0; }
+
+        bool signal = _calls == 1 && _received == value && value == (input == 8 ? 32 : 96);
+        bool baseline = life == "LIFE OK" && registry != "REGISTRY FAIL" &&
+            dll.Contains("TEXT OK   TYPE OK   GUARD 4/4") && !dll.Contains("LOG WRITE FAILED") &&
+            signal && _moves == 1 && _output != null && _output.Position.X == value && _output.Text == "Signal received   /   " + value;
+        bool ok = baseline && _proxy == "OK";
+        _status.Text = $"{id}    /    {(ok ? "PASS" : "INCOMPLETE")}\nPCK   {pck}\nM2.8b.3   {dll}\nGODOT SIGNAL   {_received}    COUNT   {_calls}    MOVE   {_moves}\n{life}   {registry}\nBASE {(baseline ? "OK" : "FAIL")}   HOST PROXY {_proxy}";
+        GD.Print(_status.Text);
+    }
+
+    private static string Diagnose(Exception e) => e is InvalidDataException
+        ? e.Message : $"{e.GetType().Name} 0x{e.HResult:X8}";
+}

@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net9.0-ios</TargetFramework><RuntimeIdentifier>ios-arm64</RuntimeIdentifier><PublishAot>false</PublishAot><UseInterpreter>true</UseInterpreter><SupportedOSPlatformVersion>16.0</SupportedOSPlatformVersion><Nullable>enable</Nullable></PropertyGroup><ItemGroup><Compile Include="../Generated/PinnedLoader.cs" Link="PinnedLoader.cs" /></ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'net9.0-ios' And '$(RuntimeIdentifier)' == 'ios-arm64'">
+    <!-- Keep the official runtime-pack facade referenced by the original pinned netstandard2.1 fixture. -->
+    <TrimmerRootAssembly Include="netstandard" />
+  </ItemGroup>
+  <Import Project="Airspire.LinkInventory.targets" Condition="'$(AirspireLinkInventory)' == 'true'" /></Project>

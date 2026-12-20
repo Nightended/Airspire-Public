@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+work=$1
+python3 -B JointProbe/joint.py sdk "$work" "$2"
+cp JointProbe/{Bindings,RuntimeChecks}.cs "$work/Entry/"
+pwsh -NoProfile -File "$work/Prepare-Fixtures.ps1" -FixtureTarget net9.0
+python3 -B JointProbe/joint.py samples "$work" "$work/Generated"
+mkdir "$work/Smoke"
+cp JointProbe/{Smoke.csproj,Smoke.cs,ModelOrder.cs,CodeProbe.cs,GameCheck.cs,BindCheck.cs,BindingCheck.cs,InputCheck.cs,InputTests.cs} "$work/Smoke/"
+cp "$work/Lab.cs" "$work/Generated/PinnedLoader.cs" "$work/Smoke/"
+(
+    cd "$work"
+    dotnet build Smoke/Smoke.csproj -c Release --configfile NuGet.Config
+    dotnet Smoke/bin/Release/net9.0/Smoke.dll "$work"
+)

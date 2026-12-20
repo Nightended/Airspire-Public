@@ -1,0 +1,254 @@
+using System;
+using System.IO;
+using System.Reflection;
+using System.Threading.Tasks;
+using Godot;
+
+// Only entered after the host has verified and mounted the pinned Windows pack.
+internal static partial class CodeProbe
+{
+    const string ScenePath = "res://scenes/game.tscn";
+    const string GameType = "MegaCrit.Sts2.Core.Nodes.NGame";
+
+    static void RestoreSettings(string docs, Action<string> log)
+    {
+        // The host already has a project.binary. Read the pinned Windows pack's
+        // settings directly, without replacing the host project or its autoloads.
+        using var file = File.OpenRead(Path.Combine(docs,"Game","SlayTheSpire2.pck"));
+        file.Position = 2161684275L;
+        byte[] data = new byte[24693];
+        file.ReadExactly(data);
+        if (Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data)) !=
+            "4E156AB5ED4C7B3F2E7CA2E3164D6118EE259980643B8DF6D727380F1353C0A3")
+            throw new InvalidDataException("SETTINGS HASH");
+        using var r = new BinaryReader(new MemoryStream(data));
+        if (r.ReadInt32() != 0x47464345) throw new InvalidDataException("SETTINGS HEADER");
+        int total = r.ReadInt32(), count = 0;
+        for (int i = 0; i < total; i++)
+        {
+            string key = System.Text.Encoding.UTF8.GetString(r.ReadBytes(r.ReadInt32()));
+            byte[] bytes = r.ReadBytes(r.ReadInt32());
+            if (!key.StartsWith("input/",StringComparison.Ordinal)) continue;
+            using var value = GD.BytesToVarWithObjects(bytes);
+            if (value.VariantType != Variant.Type.Dictionary) throw new InvalidDataException(key);
+            ProjectSettings.SetSetting(key,value);
+            count++;
+        }
+        if (count != 118) throw new InvalidDataException("INPUT COUNT " + count);
+        InputMap.LoadFromProjectSettings();
+        AudioServer.SetBusLayout(ResourceLoader.Load<AudioBusLayout>("res://default_bus_layout.tres")
+            ?? throw new InvalidDataException("BUS LAYOUT"));
+        if (!InputMap.HasAction("controller_d_pad_right") || AudioServer.GetBusIndex("SFX") < 0)
+            throw new InvalidDataException("INPUT OR SFX");
+        log("INPUT 118 / SFX OK");
+    }
+
+    static void StageScripts(Assembly game, Action<string> log)
+    {
+        var scripts = game.GetCustomAttribute<AssemblyHasScriptsAttribute>()?.ScriptTypes;
+        if (scripts == null || scripts.Length != 745) throw new InvalidDataException("SCRIPT COUNT");
+        var paths = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+        foreach (var t in scripts)
+        {
+            var path = t.GetCustomAttribute<ScriptPathAttribute>(false)?.Path;
+            if (t.Assembly != game || path == null || !path.StartsWith("res://", StringComparison.Ordinal) ||
+                !path.EndsWith(".cs", StringComparison.Ordinal) || path.Contains("..") || path.Contains('\\') ||
+                !paths.Add(path) || Godot.FileAccess.FileExists(path))
+                throw new InvalidDataException("SCRIPT CONFLICT " + path);
+        }
+        if (!paths.Contains("res://src/Core/Nodes/NGame.cs")) throw new InvalidDataException("NO ROOT SCRIPT");
+        string dir = Directory.CreateTempSubdirectory("AirspireBoot").FullName;
+        string stub = Path.Combine(dir, "binding.txt"), pack = Path.Combine(dir, "bindings.pck");
+        File.WriteAllText(stub, "// External script resource. Code lives in the verified assembly.\n");
+        using (var writer = new PckPacker())
+        {
+            if (writer.PckStart(pack) != Error.Ok) throw new IOException("SCRIPT PACK START");
+            foreach (var path in paths)
+                if (writer.AddFile(path, stub) != Error.Ok) throw new IOException("SCRIPT PACK " + path);
+            if (writer.Flush() != Error.Ok) throw new IOException("SCRIPT PACK WRITE");
+        }
+        File.Delete(stub);
+        if (!ProjectSettings.LoadResourcePack(pack, false)) throw new IOException("SCRIPT MOUNT");
+        log("SCRIPT PATHS " + paths.Count);
+    }
+
+    static PropertyInfo CheckOffline(Assembly game, Action<string> log)
+    {
+        var args = game.GetType("MegaCrit.Sts2.Core.Helpers.CommandLineHelper",true)!;
+        const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
+        object? ReadArg(string method, string key) =>
+            args.GetMethod(method,flags)!.Invoke(null,new object[] { key });
+        if (!Equals(ReadArg("GetValue","force-steam"),"off") ||
+            !Equals(ReadArg("HasArg","nomods"),true) || !Equals(ReadArg("HasArg","force-sentry"),false) ||
+            !string.IsNullOrEmpty(ProjectSettings.GetSetting("sentry/config/dsn","").AsString()))
+            throw new InvalidDataException("OFFLINE OPTIONS");
+        var steam = game.GetType("MegaCrit.Sts2.Core.Platform.Steam.SteamInitializer",true)!;
+        var initialized = steam.GetProperty("Initialized", flags);
+        if (initialized == null || initialized.GetValue(null) is not false)
+            throw new InvalidDataException("STEAM ACTIVE");
+        log("PLATFORM offline arguments verified / Steam inactive / nomods / no Sentry DSN");
+        return initialized;
+    }
+
+    // Read only existing cache references. Never invoke lazy model getters or
+    // touch scene objects from the sampler. Cache presence is not a completion flag.
+    static string MenuCounters(Assembly game)
+    {
+        object Read(string type, string field) =>
+            (game.GetType("MegaCrit.Sts2.Core." + type, true)!
+                .GetField(field, BindingFlags.Static | BindingFlags.NonPublic)
+                ?? throw new MissingFieldException(type, field)).GetValue(null);
+        var loaded = (System.Collections.ICollection)Read("Assets.AtlasManager", "_atlases");
+        var known = (string[])Read("Assets.AtlasManager", "_knownAtlases");
+        int state = Convert.ToInt32(Read("Helpers.OneTimeInitialization", "_state"));
+        int mask = 0;
+        if (Read("Models.ModelDb", "_allCards") != null) mask |= 1;
+        if (Read("Models.ModelDb", "_allRelics") != null) mask |= 2;
+        if (Read("Models.ModelDb", "_allPowers") != null) mask |= 4;
+        return $"state={state} atlases={loaded.Count}/{known.Length} modelMask={mask}";
+    }
+
+    internal static string FirstBoot(string docs, string sdk, Action<string> log)
+    {
+        if (!MonoEntry.Ready || !Attempts.Add(10) || Attempts.Contains(9))
+            throw new InvalidOperationException("Restart before Boot");
+        var parent = ((SceneTree)Engine.GetMainLoop()).CurrentScene as ManagedProbe;
+        if (parent == null || !parent.BootVerified) throw new InvalidDataException("UNVERIFIED HOST");
+        var root = parent.GetTree().Root;
+        if (!Godot.FileAccess.FileExists(ScenePath) || !Engine.HasSingleton("FmodServer") ||
+            !ClassDB.ClassExists("SpineSprite") || !ClassDB.ClassExists("FmodBankLoader"))
+            throw new InvalidDataException("PACK OR PLUGINS");
+        log("BOOT verifying dependencies");
+        bool interpreterBoot = OS.HasFeature("ios");
+        var game = Identity(docs,sdk,log,interpreterBoot,interpreterBoot && parent.SerialPreload).Assembly;
+        GD.Print("Airspire startup: PrewarmJit " + (interpreterBoot ? "skipped (verified)" : "unchanged"));
+        var steamActive = CheckOffline(game,log);
+        var checkModels = ModelOrder.Prepare(game,log);
+        var preload = game.GetType("MegaCrit.Sts2.Core.Assets.PreloadManager",true)!
+            .GetProperty("Enabled",BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        if (preload == null || preload.PropertyType != typeof(bool) || !preload.CanWrite || !preload.CanRead)
+            throw new InvalidDataException("PRELOAD SWITCH");
+        bool limited = false;
+        RestoreSettings(docs,log);
+        StageScripts(game,log);
+        Godot.Bridge.ScriptManagerBridge.LookupScriptsInAssembly(game);
+        log("BOOT scripts registered");
+        var type = game.GetType(GameType,true)!;
+        var startup = type.GetProperty("GameStartupComplete") ?? throw new MissingMemberException(GameType,"GameStartupComplete");
+        var menu = type.GetProperty("MainMenu") ?? throw new MissingMemberException(GameType,"MainMenu");
+        root.ContentScaleSize = new Vector2I(1920,1080);
+        root.ContentScaleMode = Window.ContentScaleModeEnum.Viewport;
+        root.Msaa2D = Viewport.Msaa.Disabled;
+        root.Msaa3D = Viewport.Msaa.Disabled;
+        root.UseHdr2D = false;
+        Engine.MaxFps = 30;
+        root.ContentScaleAspect = Window.ContentScaleAspectEnum.Expand;
+        log("BOOT loading " + ScenePath);
+        using var scene = ResourceLoader.Load<PackedScene>(ScenePath) ?? throw new InvalidDataException("GAME SCENE");
+        log("BOOT instantiating");
+        var gameNode = scene.Instantiate<Node>();
+        try
+        {
+            if (gameNode.GetType() != type) throw new InvalidDataException("GAME TYPE " + gameNode.GetType());
+            VerifyScript(gameNode,type,"res://src/Core/Nodes/NGame.cs",log);
+            log("BOOT NGame id=" + gameNode.GetInstanceId() + " children=" + gameNode.GetChildCount());
+            log("BOOT entering tree");
+            root.AddChild(gameNode);
+        }
+        finally { if (gameNode.GetParent() == null) gameNode.Free(); }
+        if (!gameNode.IsInsideTree() || !gameNode.IsNodeReady()) throw new InvalidDataException("GAME NOT READY");
+        var task = startup.GetValue(gameNode) as Task ?? throw new InvalidDataException("STARTUP TASK");
+        log("BOOT ready / watching GameStartupComplete");
+        if (interpreterBoot) parent.MenuCounters = () => MenuCounters(game);
+        AtlasStage? stage = null;
+        bool staging = interpreterBoot;
+        parent.WatchStartup = () => {
+            if (!GodotObject.IsInstanceValid(gameNode) || !gameNode.IsInsideTree())
+                throw new InvalidDataException("GAME EXITED");
+            // The pinned startup loads logo and menu essentials before the deferred
+            // all-atlas and Common pass. Retain essentials, then use on-demand loads.
+            if (!limited && parent.EssentialsLoaded)
+            {
+                preload.SetValue(null,false);
+                limited = preload.GetValue(null) is false;
+                if (!limited) throw new InvalidDataException("PRELOAD STILL ENABLED");
+                log("PRELOAD on demand after MainMenuEssentials");
+                GD.Print("Airspire startup: on-demand preload policy active");
+                if (interpreterBoot && !task.IsCompleted) parent.TraceResources();
+            }
+            checkModels(false);
+            if (limited && staging && !task.IsCompleted)
+            {
+                if (parent.BootMemoryWarning)
+                {
+                    staging = false;
+                    parent.BootTrace("ATLAS STAGE stopped on memory warning");
+                }
+                else
+                {
+                    try
+                    {
+                        stage ??= AtlasStage.Bind(game);
+                        long before = parent.BootFootprint();
+                        ulong start = Time.GetTicksMsec();
+                        string? name = stage.Step();
+                        if (name == null)
+                        {
+                            staging = false;
+                            parent.BootTrace("ATLAS STAGE complete");
+                        }
+                        else parent.BootTrace($"ATLAS STAGE {name} ms={Time.GetTicksMsec()-start} before={before} after={parent.BootFootprint()} managedBytes={GC.GetTotalMemory(false)}");
+                    }
+                    catch (Exception ex)
+                    {
+                        staging = false;
+                        parent.BootTrace("ATLAS STAGE fallback " + ex.GetType().Name);
+                    }
+                }
+            }
+            if (!task.IsCompleted) return false;
+            task.GetAwaiter().GetResult();
+            checkModels(true);
+            var main = menu.GetValue(gameNode) as Node;
+            if (main == null || !main.IsInsideTree() || !main.IsNodeReady()) return false;
+            if (main is CanvasItem canvas && !canvas.IsVisibleInTree()) return false;
+            if (steamActive.GetValue(null) is not false) throw new InvalidDataException("STEAM ACTIVE AT MENU");
+            if (!limited) log("PRELOAD unchanged: essential completion signal missing");
+            if (limited && interpreterBoot && parent.SerialPreload && !parent.BootMemoryWarning)
+            {
+                preload.SetValue(null,true);
+                if (preload.GetValue(null) is not true) throw new InvalidDataException("PRELOAD RESTORE");
+                parent.StopPreload = () => preload.SetValue(null,false);
+                parent.BootTrace("PRELOAD run/act/room enabled ordinaryLimit=1");
+            }
+            else parent.BootTrace($"PRELOAD policy enabled={preload.GetValue(null)} warning={parent.BootMemoryWarning}");
+            if (interpreterBoot) parent.PlayState = () => ReadPlayState(game);
+            log("PLATFORM Steam inactive at menu");
+            if (interpreterBoot) parent.CheckMenuEffects(main);
+            log("MENU READY " + main.GetType().FullName + " id=" + main.GetInstanceId());
+            return true;
+        };
+        return "NGame ready / waiting for menu";
+    }
+
+    // Read state and type names only. Never advance a turn or retry a draw.
+    static string ReadPlayState(Assembly game)
+    {
+        object? Instance(string type) => game.GetType("MegaCrit.Sts2.Core."+type)?
+            .GetProperty("Instance",BindingFlags.Static|BindingFlags.Public)?.GetValue(null);
+        static object? Get(object? obj,string name) => obj?.GetType()
+            .GetProperty(name,BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic)?.GetValue(obj);
+        var run=Instance("Runs.RunManager");
+        var room=Get(Get(run,"State"),"CurrentRoom");
+        var combat=Instance("Combat.CombatManager");
+        var queue=Get(run,"ActionExecutor");
+        var model=Get(room,"Encounter") ?? Get(room,"CanonicalEvent");
+        string state=$"room={room?.GetType().Name} model={model?.GetType().Name} changing={Get(run,"IsChangingRooms")} combat={Get(combat,"IsInProgress")}";
+        if (Get(combat,"IsInProgress") is not true && Get(combat,"IsStarting") is not true) return state;
+        var hand=Instance("Nodes.Combat.NPlayerHand");
+        int count=Get(hand,"CardHolderContainer") is Node holder && GodotObject.IsInstanceValid(holder) ? holder.GetChildCount() : -1;
+        return state+$" start={Get(combat,"IsStarting")} enemy={Get(combat,"IsEnemyTurnStarted")} handNodes={count}"+
+            $" mode={Get(hand,"CurrentMode")} paused={Get(combat,"IsPaused")} disabled={Get(combat,"PlayerActionsDisabled")}"+
+            $" queuePaused={Get(queue,"IsPaused")} running={Get(queue,"IsRunning")} action={Get(queue,"CurrentlyRunningAction")?.GetType().Name}";
+    }
+}

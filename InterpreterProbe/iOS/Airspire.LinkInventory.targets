@@ -1,0 +1,53 @@
+<Project>
+  <!-- Draft observational hooks for Microsoft.NET.ILLink.Tasks 9.0.15. Opt in only. -->
+  <Target Name="AirspireInspectBeforeILLink" BeforeTargets="_RunILLink"
+          Condition="'$(AirspireLinkInventory)' == 'true' And '$(RuntimeIdentifier)' == 'ios-arm64' And '$(TargetFrameworkIdentifier)' == '.NETCoreApp' And '$(PublishTrimmed)' == 'true' And '$(RunILLink)' != 'false'">
+    <ItemGroup>
+      <_AspRuntime Include="@(RuntimePackAsset)" Condition="'%(RuntimePackAsset.Filename)%(RuntimePackAsset.Extension)' == 'netstandard.dll'" />
+      <_AspPre Include="@(ManagedAssemblyToLink)" Condition="'%(ManagedAssemblyToLink.Filename)%(ManagedAssemblyToLink.Extension)' == 'netstandard.dll'" />
+    </ItemGroup>
+    <GetAssemblyIdentity AssemblyFiles="@(_AspRuntime)" Condition="'@(_AspRuntime)' != ''">
+      <Output TaskParameter="Assemblies" ItemName="_AspRuntimeIdentity" />
+    </GetAssemblyIdentity>
+    <GetAssemblyIdentity AssemblyFiles="@(_AspPre)" Condition="'@(_AspPre)' != ''">
+      <Output TaskParameter="Assemblies" ItemName="_AspPreIdentity" />
+    </GetAssemblyIdentity>
+    <PropertyGroup>
+      <_AspRuntimeCount>@(_AspRuntime->Count())</_AspRuntimeCount>
+      <_AspPreCount>@(_AspPre->Count())</_AspPreCount>
+      <_AspRuntimeExact>false</_AspRuntimeExact>
+      <_AspPreExact>false</_AspPreExact>
+      <_AspRuntimeExact Condition="'$(_AspRuntimeCount)' == '1' And '@(_AspRuntimeIdentity)' == 'netstandard, Version=2.1.0.0, Culture=neutral, PublicKeyToken=cc7b13ffcd2ddd51'">true</_AspRuntimeExact>
+      <_AspPreExact Condition="'$(_AspPreCount)' == '1' And '@(_AspPreIdentity)' == 'netstandard, Version=2.1.0.0, Culture=neutral, PublicKeyToken=cc7b13ffcd2ddd51'">true</_AspPreExact>
+    </PropertyGroup>
+    <Message Importance="high" Text="M24-LINK PRE runtimeCandidates=$(_AspRuntimeCount) runtimeExact=$(_AspRuntimeExact) inputCandidates=$(_AspPreCount) inputExact=$(_AspPreExact)" />
+  </Target>
+  <Target Name="AirspireInspectAfterILLink" AfterTargets="ILLink"
+          Condition="'$(AirspireLinkInventory)' == 'true' And '$(RuntimeIdentifier)' == 'ios-arm64' And '$(TargetFrameworkIdentifier)' == '.NETCoreApp' And '$(PublishTrimmed)' == 'true' And '$(RunILLink)' != 'false'">
+    <ItemGroup>
+      <_AspPost Include="@(ResolvedFileToPublish)" Condition="'%(ResolvedFileToPublish.Filename)%(ResolvedFileToPublish.Extension)' == 'netstandard.dll'" />
+    </ItemGroup>
+    <GetAssemblyIdentity AssemblyFiles="@(_AspPost)" Condition="'@(_AspPost)' != ''">
+      <Output TaskParameter="Assemblies" ItemName="_AspPostIdentity" />
+    </GetAssemblyIdentity>
+    <PropertyGroup>
+      <_AspPostCount>@(_AspPost->Count())</_AspPostCount>
+      <_AspPostExact>false</_AspPostExact>
+      <_AspPostExact Condition="'$(_AspPostCount)' == '1' And '@(_AspPostIdentity)' == 'netstandard, Version=2.1.0.0, Culture=neutral, PublicKeyToken=cc7b13ffcd2ddd51'">true</_AspPostExact>
+      <_AspLinkedFile>false</_AspLinkedFile>
+      <_AspLinkedFile Condition="'$(IntermediateLinkDir)' != '' And Exists('$(IntermediateLinkDir)netstandard.dll')">true</_AspLinkedFile>
+    </PropertyGroup>
+    <GetAssemblyIdentity AssemblyFiles="$(IntermediateLinkDir)netstandard.dll" Condition="'$(_AspLinkedFile)' == 'true'">
+      <Output TaskParameter="Assemblies" ItemName="_AspLinkedIdentity" />
+    </GetAssemblyIdentity>
+    <PropertyGroup>
+      <_AspLinkedSha256>none</_AspLinkedSha256>
+      <_AspLinkedExact>false</_AspLinkedExact>
+      <_AspLinkedExact Condition="'@(_AspLinkedIdentity)' == 'netstandard, Version=2.1.0.0, Culture=neutral, PublicKeyToken=cc7b13ffcd2ddd51'">true</_AspLinkedExact>
+    </PropertyGroup>
+    <GetFileHash Files="$(IntermediateLinkDir)netstandard.dll" Algorithm="SHA256" Condition="'$(_AspLinkedExact)' == 'true'">
+      <Output TaskParameter="Hash" PropertyName="_AspLinkedSha256" />
+    </GetFileHash>
+    <Message Importance="high" Text="M24-LINK POST outputCandidates=$(_AspPostCount) outputExact=$(_AspPostExact) intermediateLinkedFile=$(_AspLinkedFile) linkedExact=$(_AspLinkedExact) linkedSha256=$(_AspLinkedSha256)" />
+  </Target>
+</Project>

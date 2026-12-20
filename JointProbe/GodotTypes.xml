@@ -1,0 +1,47 @@
+<linker>
+  <assembly fullname="System.Private.CoreLib">
+    <type fullname="System.CodeDom.Compiler.GeneratedCodeAttribute" preserve="all" />
+    <type fullname="System.Runtime.CompilerServices.ExtensionAttribute" preserve="all" />
+    <type fullname="System.Action`5" preserve="all" />
+    <type fullname="System.Action`7" preserve="all" />
+    <type fullname="System.Action`8" preserve="all" />
+    <type fullname="System.Action`9" preserve="all" />
+    <type fullname="System.ComponentModel.EditorBrowsableAttribute" preserve="all" />
+    <type fullname="System.ComponentModel.EditorBrowsableState" preserve="all" />
+    <type fullname="System.Diagnostics.CodeAnalysis.MemberNotNullWhenAttribute" preserve="all" />
+    <type fullname="System.Diagnostics.CodeAnalysis.NotNullIfNotNullAttribute" preserve="all" />
+    <type fullname="System.Diagnostics.CodeAnalysis.NotNullWhenAttribute" preserve="all" />
+    <type fullname="System.Diagnostics.DebuggerBrowsableAttribute" preserve="all" />
+    <type fullname="System.Diagnostics.DebuggerBrowsableState" preserve="all" />
+    <type fullname="System.Diagnostics.DebuggerDisplayAttribute" preserve="all" />
+    <type fullname="System.Diagnostics.DebuggerHiddenAttribute" preserve="all" />
+    <type fullname="System.Diagnostics.DebuggerTypeProxyAttribute" preserve="all" />
+    <type fullname="System.Func`10" preserve="all" />
+    <type fullname="System.Func`6" preserve="all" />
+    <type fullname="System.Func`7" preserve="all" />
+    <type fullname="System.Func`8" preserve="all" />
+    <type fullname="System.Func`9" preserve="all" />
+    <type fullname="System.Reflection.AssemblyCopyrightAttribute" preserve="all" />
+    <type fullname="System.Reflection.AssemblyDescriptionAttribute" preserve="all" />
+    <type fullname="System.Runtime.CompilerServices.CallerArgumentExpressionAttribute" preserve="all" />
+    <type fullname="System.Runtime.CompilerServices.CompilerFeatureRequiredAttribute" preserve="all" />
+    <type fullname="System.Runtime.CompilerServices.INotifyCompletion" preserve="all" />
+    <type fullname="System.Runtime.CompilerServices.IsReadOnlyAttribute" preserve="all" />
+    <type fullname="System.Runtime.CompilerServices.ScopedRefAttribute" preserve="all" />
+    <type fullname="System.Runtime.CompilerServices.SkipLocalsInitAttribute" preserve="all" />
+    <type fullname="System.Runtime.CompilerServices.TupleElementNamesAttribute" preserve="all" />
+    <type fullname="System.Runtime.InteropServices.OSPlatform" preserve="all" />
+    <type fullname="System.Runtime.InteropServices.RuntimeInformation" preserve="all" />
+    <type fullname="System.Security.Permissions.SecurityAction" preserve="all" />
+    <type fullname="System.Security.Permissions.SecurityPermissionAttribute" preserve="all" />
+    <type fullname="System.Security.SecurityElement" preserve="all" />
+    <type fullname="System.Security.UnverifiableCodeAttribute" preserve="all" />
+    <type fullname="System.UnhandledExceptionEventArgs" preserve="all" />
+    <type fullname="System.UnhandledExceptionEventHandler" preserve="all" />
+    <type fullname="System.ValueTuple`7" preserve="all" />
+    <type fullname="System.ValueTuple`8" preserve="all" />
+  </assembly>
+  <assembly fullname="System.Collections.Concurrent">
+    <type fullname="System.Collections.Concurrent.BlockingCollection`1" preserve="all" />
+  </assembly>
+</linker>

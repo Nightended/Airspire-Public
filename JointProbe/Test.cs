@@ -1,0 +1,275 @@
+using System;
+using System.IO;
+using System.Collections.Generic;
+using AirspireSyntheticEntry;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
+
+if (args.Length == 2 && args[0] == "--jit-plan")
+{
+    byte[] source = File.ReadAllBytes(args[1]);
+    byte[] warmupImage = (byte[])source.Clone();
+    static void Reject(byte[] bytes)
+    {
+        try { CodeProbe.SkipDesktopJitWarmup(bytes); }
+        catch (InvalidDataException e) when (e.Message == "JIT WARMUP SOURCE") { return; }
+        throw new Exception("Unverified image accepted");
+    }
+    Reject(Array.Empty<byte>());
+    warmupImage[0] ^= 1;
+    Reject(warmupImage);
+    warmupImage[0] ^= 1;
+    CodeProbe.SkipDesktopJitWarmup(warmupImage);
+    Reject(warmupImage);
+    static byte[] Deferred(byte[] bytes)
+    {
+        using var pe = new PEReader(new MemoryStream(bytes,false));
+        var md = pe.GetMetadataReader();
+        var target = md.GetMethodDefinition(System.Reflection.Metadata.Ecma335.MetadataTokens.MethodDefinitionHandle(0x553d));
+        var caller = md.GetMethodDefinition(System.Reflection.Metadata.Ecma335.MetadataTokens.MethodDefinitionHandle(0x553c));
+        if (md.GetString(target.Name)!="PrewarmJit" || md.GetString(caller.Name)!="ExecuteDeferred" ||
+            target.GetDeclaringType()!=caller.GetDeclaringType() ||
+            md.GetString(md.GetTypeDefinition(target.GetDeclaringType()).Name)!="OneTimeInitialization" ||
+            !md.GetBlobBytes(target.Signature).AsSpan().SequenceEqual(new byte[]{0,0,1}))
+            throw new Exception("Unexpected warmup signature");
+        return pe.GetMethodBody(caller.RelativeVirtualAddress).GetILBytes()!;
+    }
+    var expected = Deferred(source);
+    if (!expected.AsSpan(0x60,5).SequenceEqual(Convert.FromHexString("283D550006")))
+        throw new Exception("Unexpected call");
+    expected.AsSpan(0x60,5).Clear();
+    if (!Deferred(warmupImage).AsSpan().SequenceEqual(expected) || !File.ReadAllBytes(args[1]).AsSpan().SequenceEqual(source))
+        throw new Exception("Unexpected warmup changes");
+    static byte[] QueueCode(byte[] bytes)
+    {
+        using var pe = new PEReader(new MemoryStream(bytes,false));
+        var md = pe.GetMetadataReader();
+        var method=md.GetMethodDefinition(System.Reflection.Metadata.Ecma335.MetadataTokens.MethodDefinitionHandle(0x64b3));
+        if (md.GetString(method.Name)!="ProcessLoadingQueue" ||
+            md.GetString(md.GetTypeDefinition(method.GetDeclaringType()).Name)!="AssetLoadingSession")
+            throw new Exception("Queue method");
+        return pe.GetMethodBody(method.RelativeVirtualAddress).GetILBytes()!;
+    }
+    byte[] queue=QueueCode(source);
+    if (!queue.AsSpan(11,7).SequenceEqual(Convert.FromHexString("20800000002F4E"))) throw new Exception("Queue cap");
+    queue[12]=1;
+    CodeProbe.SerialRequests(warmupImage);
+    if (!QueueCode(warmupImage).AsSpan().SequenceEqual(queue)) throw new Exception("Queue patch");
+    foreach (byte[] invalid in new[]{source,warmupImage})
+    {
+        try { CodeProbe.SerialRequests(invalid); throw new Exception("Unexpected queue input"); }
+        catch (InvalidDataException e) when (e.Message=="QUEUE SOURCE") { }
+    }
+    Console.WriteLine("AssetLoadingSession ordinary request limit 128 -> 1 verified");
+    Console.WriteLine("ExecuteDeferred IL_0060 verified, corrupt and repeated inputs rejected, source unchanged");
+    return;
+}
+
+if (args.Length == 3 && args[0] == "--model-order")
+{
+    string[] names = File.ReadAllLines(args[1]);
+    int[] plan = ModelOrder.Plan(names);
+    var seen = new HashSet<int>(plan);
+    if (seen.Count != names.Length || plan.Length != names.Length ||
+        Array.Exists(plan,i => i < 0 || i >= names.Length)) throw new Exception("Invalid permutation");
+    var edges = new HashSet<(int,int)>();
+    foreach (string row in File.ReadLines(args[2]))
+    {
+        var parts = row.Split(' ');
+        int owner = int.Parse(parts[0]), required = int.Parse(parts[1]);
+        if (!seen.Contains(owner) || !seen.Contains(required) ||
+            Array.IndexOf(plan,required) >= Array.IndexOf(plan,owner))
+            throw new InvalidDataException("Unresolved dependency "+row);
+        edges.Add((owner,required));
+    }
+    if (edges.Count != 62) throw new InvalidDataException("Incomplete dependency audit");
+    Array.Reverse(names);
+    try { ModelOrder.Plan(names); }
+    catch (InvalidDataException ex) when (ex.Message=="MODEL MANIFEST")
+    {
+        Console.WriteLine("MODEL ORDER 1868/1868 dependencies 62/62 wrong manifest rejected");
+        return;
+    }
+    throw new Exception("Manifest guard failed");
+}
+if (args.Length == 1 && args[0] == "--atlas-stage")
+{
+    var resident = new HashSet<string>{"essential"};
+    int loads = 0;
+    var stage = new AtlasStage(new[]{"essential","first","second","last"}, resident.Contains,
+        name => { loads++; if (!resident.Add(name)) throw new Exception("Duplicate"); });
+    if (stage.Step()!="first" || loads!=1) throw new Exception("Frame budget");
+    resident.Add("second");
+    if (stage.Step()!="last" || loads!=2 || stage.Step()!=null || stage.Step()!=null)
+        throw new Exception("Concurrent cache update");
+    var failed = new AtlasStage(new[]{"missing"}, _=>false, _=>{});
+    try { failed.Step(); throw new Exception("Uncached atlas accepted"); }
+    catch (InvalidDataException ex) when (ex.Message=="ATLAS NOT CACHED") {}
+    Console.WriteLine("Atlas staging OK: cached, single step, interleaving, exhaustion, missing");
+    return;
+}
+if (args.Length == 2 && args[0] == "--menu-plan")
+{
+    using var packStream = File.OpenRead(args[1]);
+    var effects = new List<string>(ParticlePlan.EffectScenes(packStream));
+    if (ParticlePlan.ShaderPaths(packStream).Length!=102 || effects.Count!=571 || effects.Exists(x=>!x.StartsWith("[gd_scene format=3]\n",StringComparison.Ordinal) || x.Contains("ExtResource(") || x.Contains("script =") ||
+        !x.Contains("amount = 1\n") || x.Contains("preprocess ="))) throw new Exception("Unsafe effect batch");
+    Console.WriteLine("Effect material variants verified: 571 / 102 shaders");
+    foreach (bool off in new[]{false,true})
+    foreach (bool bg in new[]{false,true})
+    {
+        var scenes = ParticlePlan.Build(packStream,off,bg);
+        string rocks = scenes[ParticlePlan.Rocks];
+        if (scenes.Count!=40 || rocks.Contains("GDScript") || !rocks.Contains("NDecimillipedeRocksVfx.cs") ||
+            rocks.Split("type=\"SpineSprite\"").Length!=6 ||
+            Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(rocks))) !=
+                "299A9D57AAB06A6C419AFBB043ADF9009EC9193CAC1C3A200B0CD988282F3FAB")
+            throw new Exception("Combat rocks scene");
+        string menu = scenes[ParticlePlan.Menu];
+        if (menu.Split("fixed_fps = 1\n").Length != 3 ||
+            menu.Split("visible = false").Length != 1+(off?4:0)+(bg?2:0) ||
+            menu.Contains("preprocess = 400.0")==off) throw new Exception("Menu scene controls");
+        var batches = new List<string>(ParticlePlan.WarmScenes(menu));
+        if (batches.Count != 3 || batches.Exists(x=>x.Contains("preprocess") || x.Contains("script =")))
+            throw new Exception("Warm scenes");
+    }
+    Console.WriteLine("Particle scenes verified 39/39, 314 rates, four combinations, three warm scenes");
+    int count = 0;
+    long pixels = 0, blocks = 0;
+    foreach (var entry in MenuTexturePlan.Read(packStream))
+    {
+        Console.WriteLine($"MAP {entry.Resource}|{entry.Name}");
+        packStream.Position = entry.Offset;
+        var header = new byte[52];
+        packStream.ReadExactly(header);
+        var (w,h,_) = MenuTexturePlan.Check(header,entry.Size);
+        var priorHeader = (byte[])header.Clone();
+        MenuTexturePlan.HalfHeader(header,w,h);
+        if (!priorHeader.AsSpan(0,36).SequenceEqual(header.AsSpan(0,36)) || BitConverter.ToInt32(header,36)!=0 ||
+            BitConverter.ToUInt16(header,40)!=w/2 || BitConverter.ToUInt16(header,42)!=h/2 ||
+            BitConverter.ToInt32(header,48)!=5) throw new Exception("Logical size or format");
+        count++;
+        pixels += w*h;
+        bool full = MenuTexturePlan.FullSize(entry.Resource);
+        int x = full ? w : MenuTexturePlan.BlockSide(w), y = full ? h : MenuTexturePlan.BlockSide(h);
+        MenuTexturePlan.SetSurface(header,x,y,35);
+        if (!priorHeader.AsSpan(0,36).SequenceEqual(header.AsSpan(0,36)) ||
+            x%4!=0 || y%4!=0 || x<w/2 || y<h/2 || (!full && (x-w/2>3 || y-h/2>3)) ||
+            BitConverter.ToInt32(header,48)!=35) throw new Exception("ASTC layout");
+        blocks += x*y;
+    }
+    if (count != MenuTexturePlan.Total || pixels != MenuTexturePlan.SourcePixels || blocks != MenuTexturePlan.AstcBytes) throw new InvalidDataException("Texture inventory");
+    Console.WriteLine($"Game headers {count} RGBA bytes {pixels*4} -> {pixels} ASTC bytes {blocks}");
+    return;
+}
+InputTests.Run();
+CodeProbe.CheckGuard();
+CodeProbe.CheckSceneGuard();
+if (args.Length == 1 && args[0] == "--bridge-guard")
+{
+    Environment.SetEnvironmentVariable("SENTRY_GODOT_LIB_PATH", "test-only");
+    try { CodeProbe.CheckBridge(); }
+    catch (InvalidDataException ex) when (ex.Message=="SENTRY NATIVE PRESENT")
+    {
+        Console.WriteLine("Native bridge guard passed");
+        return;
+    }
+    throw new Exception("Expected native bridge guard");
+}
+if (args.Length == 3 && (args[0] == "--bind" || args[0] == "--map" || args[0] == "--game" || args[0] == "--metadata" || args[0] == "--steam" || args[0] == "--types" || args[0] == "--mono"))
+{
+    var result = CodeProbe.Run(args[1], args[2], Environment.GetEnvironmentVariable("AIRSPIRE_TEST_RUNTIME") ?? Path.GetDirectoryName(typeof(object).Assembly.Location)!, args[0] == "--bind" ? 8 : args[0] == "--map" ? 6 : args[0] == "--game" ? 7 : args[0] == "--types" ? 3 : args[0] == "--mono" ? 4 : args[0] == "--steam" ? 5 : 2, Console.WriteLine);
+    Console.WriteLine(result);
+    if (args[0]=="--bind")
+    {
+        if (!result.StartsWith("LOCAL 680/680 x2\nMono paths 745/745  Ctor sig 680/680  Menu 7/7\nManaged members 203/203\nSteam exports ",StringComparison.Ordinal) ||
+            !result.EndsWith("/963   Auth untested|Label,RichTextLabel,Node,Control,Control,Control,Control",StringComparison.Ordinal))
+            throw new InvalidDataException("BATCH PROFILE");
+        if (CodeProbe.Run(args[1],args[2],"",8,Console.WriteLine)!="Already attempted. Restart app.")
+            throw new Exception("Expected repeat guard");
+    }
+    return;
+}
+if (args.Length == 3 && args[0] == "--prepare-game")
+{
+    InputTests.Prepare(args[1], args[2]);
+    return;
+}
+string dir = args[0];
+string file = Path.Combine(dir, Sample.Name);
+byte[] original = File.ReadAllBytes(file);
+void Check(int input, int expected)
+{
+    Sample.CheckGuards(dir, input);
+    Console.WriteLine("GUARD 4/4 + recovery");
+    int step = 0;
+    AirspireSyntheticEntry.RuntimeChecks.Check(input, i => {
+        if (i != ++step) throw new Exception("BCL order");
+    }, Console.WriteLine);
+    if (step != 13) throw new Exception("BCL coverage");
+    Console.WriteLine("Desktop BCL 12/12");
+    byte[] pack = Sample.Read(dir, input, false);
+    if (!pack.AsSpan(0, 4).SequenceEqual("GDPC"u8)) throw new Exception("PCK");
+    string status = PinnedLoader.CheckPair(Sample.Read(dir, input, true), input, out int value);
+    if (value != expected) throw new Exception(status);
+    Console.WriteLine(status);
+}
+Check(8, 113);
+Check(9, 125);
+var valid = Sample.Read(dir, 8, true);
+if (PinnedLoader.CheckPair(valid, 10, out int value) != "REJECTED: INPUT" || value != 0)
+    throw new Exception("unexpected input accepted");
+valid[^1] ^= 1;
+if (PinnedLoader.CheckPair(valid, 9, out value) != "REJECTED: SHA256" || value != 0)
+    throw new Exception("cached assembly bypassed validation");
+string scratch = Directory.CreateTempSubdirectory("airspire-test-").FullName;
+string copy = Path.Combine(scratch, Sample.Name);
+try
+{
+    foreach (var bad in new byte[][] { new byte[0], new byte[131073], original[..^1] })
+    {
+        File.WriteAllBytes(copy, bad);
+        try { Sample.Read(scratch, 8, false); throw new Exception("invalid sample accepted"); }
+        catch (InvalidDataException) { }
+    }
+    var changed = (byte[])original.Clone();
+    changed[^1] ^= 1;
+    File.WriteAllBytes(copy, changed);
+    try { Sample.Read(scratch, 9, true); throw new Exception("wrong pin accepted"); }
+    catch (InvalidDataException) { }
+}
+finally { File.Delete(copy); Directory.Delete(scratch); }
+Check(8, 113);
+
+
+// Inject failures at two independent boundaries. No stage 13 or scene work is allowed.
+var records = new List<string>();
+int attempted = 0;
+try
+{
+    RuntimeChecks.RunAll(8, i => {
+        if (i != ++attempted || i > 12) throw new Exception("invalid stage");
+    }, records.Add, (i, x, attempt) => {
+        if (i == 1)
+        {
+            attempt("Synthetic.Index(int)");
+            throw new MissingMethodException("Method not found: Int32 Synthetic.Index(Int32)");
+        }
+        if (i == 7) throw new TypeLoadException("Synthetic.Http");
+        return RuntimeChecks.Run(i, x, attempt);
+    });
+    throw new Exception("BCL failures ignored");
+}
+catch (AggregateException errors)
+{
+    string report = string.Join("\n", records);
+    if (attempted != 12 || records.FindAll(line => line.StartsWith("PASS ")).Count != 10 ||
+        errors.InnerExceptions.Count != 2 || !records.Contains("PASS 12") ||
+        !report.Contains("target: Synthetic.Index(int)") || !report.Contains("0x80131513") ||
+        !report.Contains("MissingMethodException.Message: Method not found: Int32 Synthetic.Index(Int32)") ||
+        !report.Contains("TypeLoadException: Synthetic.Http") || !report.Contains("RuntimeChecks.RunAll") ||
+        errors.InnerExceptions[0].Data["BCL.Index"] is not 1)
+        throw new Exception(report);
+    Console.WriteLine("SYNTHETIC FAILURES ONLY / 10 of 12 passed / Godot skipped");
+    Console.WriteLine(report);
+}

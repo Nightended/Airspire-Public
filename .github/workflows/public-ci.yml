@@ -1,0 +1,95 @@
+name: Airspire Public CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Run Python tests with generated fixtures
+        run: |
+          python3 -B -m unittest discover -v
+          python3 -B -m unittest discover -v -s InterpreterProbe
+      - name: Check build script syntax
+        run: |
+          bash -n JointProbe/build.sh
+          bash -n csharp-probe-build.sh
+          bash -n InterpreterProbe/build-unsigned-ios.sh
+
+  probe:
+    if: github.event.repository.private == false && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: test
+    runs-on: macos-26
+    timeout-minutes: 35
+    env:
+      AIRSPIRE_NATIVE: 'false'
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE: 'true'
+    steps:
+      - name: Check the pinned Apple toolchain
+        run: |
+          test "$(uname -m)" = arm64
+          test -d "$DEVELOPER_DIR"
+          test "$(xcodebuild -version | sed -n '1p')" = 'Xcode 26.3'
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = '26.2'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@c2fa09f4bde5ebb9d1777cf28262a3eb3db3ced7
+        with:
+          dotnet-version: '9.0.313'
+          architecture: arm64
+          cache: false
+      - name: Install the pinned iOS workload
+        run: |
+          mkdir "$RUNNER_TEMP/airspire-workload-pin"
+          cd "$RUNNER_TEMP/airspire-workload-pin"
+          printf '%s\n' '{"sdk":{"version":"9.0.313","rollForward":"disable","workloadVersion":"9.0.313"}}' > global.json
+          test "$(dotnet --version)" = '9.0.313'
+          dotnet workload install ios --source https://api.nuget.org/v3/index.json
+          test "$(dotnet workload --version)" = '9.0.313'
+          dotnet workload list > installed-workloads.txt
+          grep -Eq '^[[:space:]]*ios[[:space:]]+26\.2\.9008([/[:space:]]|$)' installed-workloads.txt
+      - name: Build the unsigned synthetic iPad probe
+        run: bash JointProbe/build.sh "$RUNNER_TEMP/airspire-probe"
+      - name: Verify public artifact contents
+        run: python3 -B .github/verify-public-probe.py "$RUNNER_TEMP/airspire-probe"
+      - name: Collect upstream licenses and notices
+        run: |
+          output="$RUNNER_TEMP/airspire-probe/licenses"
+          mkdir "$output"
+          godot=https://raw.githubusercontent.com/godotengine/godot/4.5.1-stable
+          runtime=https://raw.githubusercontent.com/dotnet/runtime/v9.0.15
+          curl --fail --silent --show-error --retry 3 "$godot/LICENSE.txt" -o "$output/Godot-LICENSE.txt"
+          curl --fail --silent --show-error --retry 3 "$godot/COPYRIGHT.txt" -o "$output/Godot-COPYRIGHT.txt"
+          curl --fail --silent --show-error --retry 3 "$runtime/LICENSE.TXT" -o "$output/dotnet-LICENSE.txt"
+          curl --fail --silent --show-error --retry 3 "$runtime/THIRD-PARTY-NOTICES.TXT" -o "$output/dotnet-ThirdPartyNotices.txt"
+          cp JointProbe/MonoApi/LICENSE "$output/MonoApi-LICENSE.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Airspire-Unsigned-Probe-r${{ github.run_number }}-a${{ github.run_attempt }}
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/airspire-probe/AirspireLab.ipa
+            ${{ runner.temp }}/airspire-probe/AirspireLab.zip
+            ${{ runner.temp }}/airspire-probe/SHA256SUMS
+            ${{ runner.temp }}/airspire-probe/verify-report.json
+            ${{ runner.temp }}/airspire-probe/joint-report.json
+            ${{ runner.temp }}/airspire-probe/licenses/

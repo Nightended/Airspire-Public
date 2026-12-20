@@ -1,0 +1,146 @@
+using System;
+using System.IO;
+using System.Security.Cryptography;
+
+internal static class InputTests
+{
+    // Desktop only. Publish a new folder after verifying the copy with the device scanner.
+    internal static void Prepare(string source, string destination)
+    {
+        string parent = Path.GetFullPath(destination);
+        string target = Path.Combine(parent, "Game");
+        if (Directory.Exists(target) || File.Exists(target)) throw new IOException("Game already exists");
+        string staging = Path.Combine(parent, ".check-" + Guid.NewGuid().ToString("N"));
+        string game = Path.Combine(staging, "Game");
+        Directory.CreateDirectory(Path.Combine(game, InputCheck.Data));
+        try
+        {
+            foreach (string name in InputCheck.Names)
+            {
+                string path = Path.Combine(source, name);
+                if (((File.GetAttributes(path) | File.GetAttributes(Path.GetDirectoryName(path)!)) &
+                     FileAttributes.ReparsePoint) != 0) throw new IOException("Linked input");
+                File.Copy(path, Path.Combine(game, name), false);
+            }
+            using var scan = InputCheck.Start(staging);
+            while (scan.MoveNext())
+                if (scan.Current.EndsWith(" 100%", StringComparison.Ordinal)) Console.WriteLine(scan.Current);
+            Directory.Move(game, target);
+            Console.WriteLine(InputCheck.Profile + " MATCH 3/3   " + target);
+        }
+        finally { Directory.Delete(staging, true); }
+    }
+
+    internal static void Run()
+    {
+        var temp = Directory.CreateTempSubdirectory("airspire-check-");
+        string docs = temp.FullName;
+        string game = Path.Combine(docs, "Game");
+        string PathAt(int n) => Path.Combine(game, InputCheck.Names[n]);
+        var pins = new (long Size, string Digest)[3];
+        void Verify() { foreach (var step in InputCheck.Scan(docs, pins)) { } }
+        void Reject(string reason, Action test)
+        {
+            try { test(); }
+            catch (InvalidDataException ex) when (ex.Message.StartsWith(reason, StringComparison.Ordinal)) { return; }
+            throw new Exception("Expected rejection: " + reason);
+        }
+        try
+        {
+            var header = new byte[52];
+            void Put(int at, int value) => BitConverter.GetBytes(value).CopyTo(header,at);
+            Put(0,0x32545347); Put(4,1); Put(8,119); Put(12,61);
+            Put(40,120 | (64<<16)); Put(48,22);
+            const int length = 52+120*64;
+            MenuTexturePlan.Check(header,length);
+            Reject("TEXTURE FORMAT", () => MenuTexturePlan.Check(header,length-1));
+            Put(44,1);
+            Reject("TEXTURE FORMAT", () => MenuTexturePlan.Check(header,length));
+            Put(44,0); Put(48,19);
+            MenuTexturePlan.Check(header,length);
+            MenuTexturePlan.HalfHeader(header,120,64);
+            if (BitConverter.ToInt32(header,8)!=119 || BitConverter.ToInt32(header,12)!=61 ||
+                BitConverter.ToUInt16(header,40)!=60 || BitConverter.ToUInt16(header,42)!=32 ||
+                BitConverter.ToInt32(header,48)!=5) throw new Exception("Texture header mismatch");
+            byte[] sample = new byte[48];
+            System.Security.Cryptography.SHA256.HashData(sample.AsSpan(0,16)).CopyTo(sample,16);
+            if (MenuTexturePlan.BlockSide(4)!=4 || MenuTexturePlan.BlockSide(124)!=64 ||
+                !MenuTexturePlan.ValidBlockCache(sample,16) || MenuTexturePlan.ValidBlockCache(sample,32))
+                throw new Exception("ASTC size or cache");
+            sample[0]++;
+            if (MenuTexturePlan.ValidBlockCache(sample,16)) throw new Exception("Bad cache accepted");
+            string profile = Path.Combine(docs,"default");
+            if (LabProfile.HasDefault(docs)) throw new Exception("Unexpected profile");
+            Directory.CreateDirectory(profile);
+            File.WriteAllText(Path.Combine(profile,"proof"),"retained");
+            if (!LabProfile.HasDefault(docs)) throw new Exception("Missed default");
+            File.WriteAllText(Path.Combine(docs,"progress.save"),"unrelated");
+            Reject("Existing profile protected", () => LabProfile.ArchiveDefault(docs));
+            File.Delete(Path.Combine(docs,"progress.save"));
+            string archive = LabProfile.ArchiveDefault(docs);
+            if (LabProfile.HasDefault(docs) || File.ReadAllText(Path.Combine(docs,archive,"proof"))!="retained")
+                throw new Exception("Archive not intact");
+            Reject("Profile changed", () => LabProfile.ArchiveDefault(docs));
+            Reject("Invalid backup", () => LabProfile.Restore(docs,"../default"));
+            if (LabProfile.Backups(docs).Count!=1) throw new Exception("Backup list");
+            Directory.CreateDirectory(profile);
+            File.WriteAllText(Path.Combine(profile,"proof"),"current");
+            LabProfile.Restore(docs,archive);
+            if (!LabProfile.HasDefault(docs) || !LabProfile.HasDefault(docs) ||
+                File.ReadAllText(Path.Combine(profile,"proof"))!="retained" ||
+                !LabProfile.Backups(docs).Exists(d=>File.ReadAllText(Path.Combine(d.FullName,"proof"))=="current"))
+                throw new Exception("Restore did not preserve current");
+            File.WriteAllText(Path.Combine(profile,"proof"),"changed");
+            if (File.ReadAllText(Path.Combine(docs,archive,"proof"))!="retained") throw new Exception("Backup altered");
+            LabProfile.ArchiveDefault(docs);
+            File.WriteAllText(profile,"not a directory");
+            Reject("Existing profile protected", () => LabProfile.ArchiveDefault(docs));
+            File.Delete(profile);
+            Reject("MISSING", Verify);
+            Directory.CreateDirectory(Path.Combine(game, InputCheck.Data));
+            for (int i = 0; i < 3; i++)
+            {
+                byte[] bytes = new byte[i == 2 ? 2097153 : 10 + i];
+                bytes[0] = (byte)i;
+                File.WriteAllBytes(PathAt(i), bytes);
+                pins[i] = (bytes.Length, Convert.ToHexString(SHA256.HashData(bytes)));
+            }
+            Verify();
+            using (var scan = InputCheck.Scan(docs, pins).GetEnumerator())
+            {
+                while (scan.MoveNext() && !scan.Current.EndsWith("49%", StringComparison.Ordinal)) { }
+                if (!scan.Current.EndsWith("49%", StringComparison.Ordinal)) throw new Exception("No partial progress");
+            }
+            using (File.Open(PathAt(2), FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+            byte[] original = File.ReadAllBytes(PathAt(1));
+            File.WriteAllBytes(PathAt(1), new byte[original.Length]);
+            Reject("SHA256 MISMATCH", Verify);
+            File.WriteAllBytes(PathAt(1), original);
+            File.AppendAllText(PathAt(0), "x");
+            Reject("SIZE", Verify);
+            File.WriteAllBytes(PathAt(0), new byte[10]);
+            Reject("CHANGED", () => {
+                foreach (var step in InputCheck.Scan(docs, pins))
+                    if (step.StartsWith("3/3")) File.SetLastWriteTimeUtc(PathAt(0), DateTime.UtcNow.AddDays(-2));
+            });
+            if (!OperatingSystem.IsWindows())
+            {
+                File.Move(PathAt(1), PathAt(1) + ".real");
+                File.CreateSymbolicLink(PathAt(1), PathAt(1) + ".real");
+                Reject("LINK", Verify);
+                File.Delete(PathAt(1));
+                File.Move(PathAt(1) + ".real", PathAt(1));
+            }
+            Verify();
+            Reject("SIZE", () => { using var scan = InputCheck.Start(docs); scan.MoveNext(); });
+            var destination = Directory.CreateDirectory(Path.Combine(docs, "out"));
+            Reject("SIZE", () => Prepare(game, destination.FullName));
+            if (destination.GetFileSystemInfos().Length != 0) throw new Exception("Partial import published");
+            try { Prepare(game, docs); throw new Exception("Overwrote Game"); }
+            catch (IOException err) when (err.Message == "Game already exists") { }
+            Verify();
+            Console.WriteLine("Input preflight controls passed");
+        }
+        finally { temp.Delete(true); }
+    }
+}

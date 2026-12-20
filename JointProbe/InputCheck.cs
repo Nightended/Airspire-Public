@@ -1,0 +1,291 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Security.Cryptography;
+
+// Read-only compatibility check. Never accept paths or expected hashes from the drop folder.
+internal static class InputCheck
+{
+    internal const string Profile = "Windows v0.115.0";
+    internal const string Data = "data_sts2_windows_x86_64";
+    internal static readonly string[] Names = { "release_info.json", Data + "/sts2.dll", "SlayTheSpire2.pck" };
+    private static readonly (long Size, string Digest)[] Windows = {
+        (149, "6f51c48db6707250fccc0f7021dbd9b8175e2a4e80f298cb21b98f6549f08cf9"),
+        (10914816, "395dc11003ea6abed934d9ce13cec62c151715b30399a0d7805978a4e3bdbbf0"),
+        (2163073192L, "ece1c4fc499c23d9cec69daa54d91be70392bdb3508aaebdb4585e1a8b2d6b8c")
+    };
+
+    internal static IEnumerator<string> Start(string documents) => Scan(documents, Windows).GetEnumerator();
+
+    private static FileAttributes Attributes(string path, string name)
+    {
+        FileAttributes flags;
+        try { flags = File.GetAttributes(path); }
+        catch (FileNotFoundException) { throw new InvalidDataException("MISSING " + name); }
+        catch (DirectoryNotFoundException) { throw new InvalidDataException("MISSING " + name); }
+        if ((flags & (FileAttributes.ReparsePoint | FileAttributes.Device)) != 0)
+            throw new InvalidDataException("LINK OR DEVICE " + name);
+        return flags;
+    }
+
+    private static DateTime Inspect(string root, int i, long size)
+    {
+        string name = Names[i];
+        string path = root;
+        foreach (string part in ("Game/" + name).Split('/'))
+        {
+            path = Path.Combine(path, part);
+            bool directory = (Attributes(path, part) & FileAttributes.Directory) != 0;
+            if (directory != (part == "Game" || part == Data))
+                throw new InvalidDataException("WRONG TYPE " + part);
+        }
+        var file = new FileInfo(path);
+        if (file.Length != size) throw new InvalidDataException($"SIZE {name}\nExpected {size}, found {file.Length}");
+        return file.LastWriteTimeUtc;
+    }
+
+    // Each yield returns control to Godot. Disposal also closes a partially read pack.
+    internal static IEnumerable<string> Scan(string documents, (long Size, string Digest)[] pins)
+    {
+        if (string.IsNullOrEmpty(documents) || !Path.IsPathFullyQualified(documents))
+            throw new InvalidDataException("Documents unavailable");
+        var stamps = new DateTime[Names.Length];
+        for (int i = 0; i < Names.Length; i++)
+            stamps[i] = Inspect(documents, i, pins[i].Size);
+        var buffer = new byte[1 << 20];
+        for (int i = 0; i < Names.Length; i++)
+        {
+            var (size, digest) = pins[i];
+            string name = Names[i];
+            yield return $"{i+1}/3   {name}   0%";
+            using var file = new FileStream(Path.Combine(documents, "Game", name), FileMode.Open,
+                FileAccess.Read, FileShare.Read, 4096, FileOptions.SequentialScan);
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            long done = 0;
+            while (done < size)
+            {
+                int n = file.Read(buffer, 0, (int)Math.Min(buffer.Length, size - done));
+                if (n == 0) throw new InvalidDataException("TRUNCATED " + name);
+                hash.AppendData(buffer, 0, n);
+                done += n;
+                yield return $"{i+1}/3   {name}   {done * 100 / size}%";
+            }
+            if (file.ReadByte() != -1 || file.Length != size)
+                throw new InvalidDataException("CHANGED " + name);
+            if (!CryptographicOperations.FixedTimeEquals(hash.GetHashAndReset(), Convert.FromHexString(digest)))
+                throw new InvalidDataException("SHA256 MISMATCH " + name);
+        }
+        for (int i = 0; i < Names.Length; i++)
+            if (Inspect(documents, i, pins[i].Size) != stamps[i])
+                throw new InvalidDataException("CHANGED " + Names[i]);
+    }
+}
+
+// Only the lab's default directory can be archived, and only after explicit consent.
+// Keep the rename on the same volume. Never merge, overwrite, follow a link or delete.
+internal static class LabProfile
+{
+    internal static bool HasDefault(string root)
+    {
+        if (!Path.IsPathFullyQualified(root) || !Directory.Exists(root))
+            throw new InvalidDataException("Invalid lab data directory");
+        bool found = false;
+        foreach (string name in new[] { "steam", "default", "editor", "saves", "replays", "modded",
+                 "settings.save", "progress.save", "profile.save", "console_history.log", "mods" })
+        {
+            FileAttributes flags;
+            try { flags = File.GetAttributes(Path.Combine(root,name)); }
+            catch (FileNotFoundException) { continue; }
+            if (name != "default" || (flags & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != FileAttributes.Directory)
+                throw new InvalidDataException("Existing profile protected: " + name);
+            found = true;
+        }
+        return found;
+    }
+
+    static bool IsBackup(string name) => name.StartsWith("Airspire-backup-",StringComparison.Ordinal)
+        && Guid.TryParseExact(name.Substring("Airspire-backup-".Length),"N",out _);
+
+    internal static List<DirectoryInfo> Backups(string root)
+    {
+        var list = new List<DirectoryInfo>();
+        foreach (var folder in new DirectoryInfo(root).EnumerateDirectories("Airspire-backup-*"))
+            if (IsBackup(folder.Name) && (folder.Attributes & FileAttributes.ReparsePoint)==0) list.Add(folder);
+        list.Sort((a,b)=>b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc));
+        return list;
+    }
+
+    static void CopyTree(DirectoryInfo source, string target)
+    {
+        if ((source.Attributes & FileAttributes.ReparsePoint)!=0) throw new InvalidDataException("Profile link");
+        Directory.CreateDirectory(target);
+        foreach (var item in source.EnumerateFileSystemInfos())
+        {
+            if ((item.Attributes & FileAttributes.ReparsePoint)!=0) throw new InvalidDataException("Profile link");
+            string path=Path.Combine(target,item.Name);
+            if (item is DirectoryInfo dir) CopyTree(dir,path);
+            else File.Copy(item.FullName,path,false);
+        }
+    }
+
+    // Stage a copy before rotating the active profile. Never consume the original backup.
+    internal static void Restore(string root,string name)
+    {
+        if (!IsBackup(name)) throw new InvalidDataException("Invalid backup");
+        bool current=HasDefault(root);
+        string staging=Path.Combine(root,"Airspire-restore-"+Guid.NewGuid().ToString("N"));
+        string active=Path.Combine(root,"default");
+        CopyTree(new DirectoryInfo(Path.Combine(root,name)),staging);
+        string? archived=current ? ArchiveDefault(root) : null;
+        try { Directory.Move(staging,active); }
+        catch
+        {
+            if (archived!=null && !Directory.Exists(active)) Directory.Move(Path.Combine(root,archived),active);
+            throw;
+        }
+    }
+
+    internal static string ArchiveDefault(string root)
+    {
+        if (!HasDefault(root)) throw new InvalidDataException("Profile changed");
+        string name = "Airspire-backup-" + Guid.NewGuid().ToString("N");
+        Directory.Move(Path.Combine(root,"default"),Path.Combine(root,name));
+        return name;
+    }
+}
+
+// Menu experiment only. Resolve exact paths from the verified PCK directory.
+// The cache may replace only these 15 imported textures, never scripts or settings.
+internal static class MenuTexturePlan
+{
+    internal const int Total = 291;
+    internal const long SourcePixels = 1070608014;
+    internal const long AstcBytes = 268363728;
+
+    // Keep small interface graphics sharp. The six character selection pages
+    // use the existing half-size plan while retaining logical dimensions.
+    internal static bool FullSize(string path) => path is
+        "res://images/atlases/controller_atlas.png" or "res://images/atlases/era_atlas.png" or
+        "res://images/atlases/stats_screen_atlas.png";
+    internal static IEnumerable<(string Name,long Offset,int Size,string Resource)> Read(Stream pack)
+    {
+        var entries = Index(pack);
+        var wanted = new Dictionary<string,string>(StringComparer.Ordinal);
+        foreach (string name in new[] {
+            "controller_atlas","era_atlas","stats_screen_atlas",
+            "character_select_fool_bg","characterselect_defect","characterselect_ironclad",
+            "characterselect_necrobinder","characterselect_regent","characterselect_silent",
+            "card_atlas_0","card_atlas_1","compressed_atlas","epoch_atlas","fog_sheet_1",
+            "intent_atlas","logo_megacrit_animate","main_menu_bottom","main_menu_logo","main_menu_top",
+            "power_atlas","relic_atlas","relic_outline_atlas","ui_atlas","vignette_cloud2"
+        })
+        {
+            string dir = name switch {
+                "character_select_fool_bg" => "animations/character_select/fool/",
+                _ when name.StartsWith("characterselect_",StringComparison.Ordinal) =>
+                    "animations/character_select/"+name.Substring("characterselect_".Length)+"/",
+                "fog_sheet_1" or "vignette_cloud2" => "images/vfx/",
+                "logo_megacrit_animate" => "animations/ui/logo/",
+                "main_menu_bottom" or "main_menu_logo" or "main_menu_top" =>
+                    "animations/backgrounds/mainmenu/"+name.Substring("main_menu_".Length)+"/",
+                _ => "images/atlases/"
+            };
+            string resource = dir+name+".png";
+            if (!entries.ContainsKey(resource+".import"))
+                throw new InvalidDataException("TEXTURE IMPORT");
+            wanted.Add(name,"res://"+resource);
+        }
+        // Resolve actual import destinations, including duplicate basenames.
+        var imports = new Dictionary<string,string>(StringComparer.Ordinal);
+        foreach (var pair in entries)
+        {
+            if (!pair.Key.EndsWith(".png.import",StringComparison.Ordinal)) continue;
+            string text=ReadText(pack,pair.Value);
+            int start=text.IndexOf("res://.godot/imported/",StringComparison.Ordinal);
+            if (start<0) continue;
+            int end=text.IndexOf('"',start);
+            if (end>start) imports[text.Substring(start+6,end-start-6)]="res://"+pair.Key[..^7];
+        }
+        byte[] header=new byte[52];
+        foreach (var pair in entries)
+        {
+            if (!imports.TryGetValue(pair.Key,out string? resource)) continue;
+            var (offset,size)=pair.Value;
+            pack.Position=offset;
+            pack.ReadExactly(header);
+            int w=BitConverter.ToUInt16(header,40), h=BitConverter.ToUInt16(header,42);
+            int kind=BitConverter.ToInt32(header,36), format=BitConverter.ToInt32(header,48);
+            string name=Path.GetFileNameWithoutExtension(resource);
+            bool original=wanted.TryGetValue(name,out var expected) && expected==resource;
+            if (original) wanted.Remove(name);
+            if (!original && ((long)w*h<1048576 || (kind!=2 && format!=19 && format!=22))) continue;
+            Check(header,size);
+            yield return ("res://"+pair.Key,offset,size,resource);
+        }
+        if (wanted.Count!=0) throw new InvalidDataException("TEXTURE SELECTION");
+    }
+
+    internal static string ReadText(Stream pack,(long Offset,int Size) entry)
+    {
+        pack.Position=entry.Offset;
+        byte[] data=new byte[entry.Size];
+        pack.ReadExactly(data);
+        return System.Text.Encoding.UTF8.GetString(data);
+    }
+
+    internal static Dictionary<string,(long Offset,int Size)> Index(Stream pack)
+    {
+        if (pack.Length != 2163073192L) throw new InvalidDataException("TEXTURE PCK SIZE");
+        pack.Position = 2161708968L;
+        var bytes = new byte[1364224];
+        pack.ReadExactly(bytes);
+        if (Convert.ToHexString(SHA256.HashData(bytes)) !=
+            "BC9A8086D43CECFF3150E08CD6E985B1C076A7F859594AE119C48342CD5A1445")
+            throw new InvalidDataException("TEXTURE INDEX");
+        using var r = new BinaryReader(new MemoryStream(bytes,false));
+        int count = r.ReadInt32();
+        var entries=new Dictionary<string,(long,int)>(StringComparer.Ordinal);
+        for (int i=0; i<count; i++)
+        {
+            string path = System.Text.Encoding.UTF8.GetString(r.ReadBytes(r.ReadInt32())).TrimEnd((char)0);
+            long offset = r.ReadInt64()+112;
+            int size = checked((int)r.ReadInt64());
+            r.BaseStream.Position += 20;
+            entries.Add(path,(offset,size));
+        }
+        return entries;
+    }
+
+    internal static (int W,int H,int Format) Check(byte[] header,int size)
+    {
+        int w = BitConverter.ToUInt16(header,40), h = BitConverter.ToUInt16(header,42);
+        int format = BitConverter.ToInt32(header,48);
+        bool webp=BitConverter.ToInt32(header,36)==2;
+        if (BitConverter.ToUInt32(header,0)!=0x32545347 || BitConverter.ToInt32(header,4)!=1 ||
+            (!webp && BitConverter.ToInt32(header,36)!=0) || BitConverter.ToInt32(header,44)!=0 ||
+            w<4 || h<4 || w>6000 || h>6000 ||
+            (webp ? size<=56 : ((format!=19 && format!=22) || w%4!=0 || h%4!=0 || size!=52+w*h)))
+            throw new InvalidDataException("TEXTURE FORMAT");
+        return (w,h,webp ? -1 : format);
+    }
+
+    internal static int BlockSide(int original) => ((original / 2) + 3) & ~3;
+
+    internal static void SetSurface(byte[] header,int width,int height,int format)
+    {
+        Array.Clear(header,36,4); // raw pixel/block data, including converted WebP sources
+        BitConverter.GetBytes(checked((ushort)width)).CopyTo(header,40);
+        BitConverter.GetBytes(checked((ushort)height)).CopyTo(header,42);
+        BitConverter.GetBytes(format).CopyTo(header,48);
+    }
+
+    internal static bool ValidBlockCache(byte[] bytes,int expected) =>
+        bytes.Length == expected + 32 &&
+        SHA256.HashData(bytes.AsSpan(0,expected)).AsSpan().SequenceEqual(bytes.AsSpan(expected));
+
+    internal static void HalfHeader(byte[] header,int w,int h)
+    {
+        // Preserve the logical dimensions used by Control, AtlasTexture and Spine.
+        SetSurface(header,w/2,h/2,5); // Godot Image.FORMAT_RGBA8
+    }
+}

@@ -1,0 +1,269 @@
+import hashlib
+from pathlib import Path
+import plistlib
+import struct
+import tempfile
+import unittest
+import zipfile
+import xml.etree.ElementTree as ET
+
+from JointProbe import joint
+
+
+def framework(link=False):
+    commands = [struct.pack("<6I", 0x32, 24, 2, 16 << 16, 0, 0)]
+    if link:
+        for tag, text, size in ((0xC, "@rpath/" + joint.AOT.split("/", 1)[1], 24),
+                                (0x8000001C, "@executable_path/Frameworks", 12)):
+            data = text.encode() + b"\0"
+            data += bytes(-(len(data) + size) % 8)
+            commands.append(struct.pack("<III", tag, size + len(data), size) + bytes(size - 12) + data)
+    return struct.pack("<8I", 0xFEEDFACF, 0x0100000C, 0, 6, len(commands), sum(map(len, commands)), 0, 0) + b"".join(commands)
+
+
+class JointTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+        gen = self.work / "Generated"
+        (gen / "Right").mkdir(parents=True)
+        self.pair = gen / "Right" / joint.ipa.PAIR
+        with zipfile.ZipFile(self.pair, "w") as z:
+            z.writestr(joint.ipa.ENTRY, b"MZentry")
+            z.writestr(joint.ipa.FIXTURE, b"MZdependency")
+        (self.work / joint.SDK).write_bytes(b"MZ synthetic API")
+        joint.samples(self.work, gen)
+        self.lab = self.work / joint.NAME
+        self.pin = joint.sha(self.lab.read_bytes())
+
+    def test_relay_and_managed_images(self):
+        (self.work / "MonoEntry").write_bytes(b"relay")
+        actual = {"AirspireScripts.pck": joint.script_pack(), joint.AOT: b"relay", "GodotSharp.dll": b"MZProofCallableTrampolines",
+                  "AirspireManagedProbe.dll": b"MZmanaged"}
+        class Package:
+            def read(self, key):
+                return actual[key]
+        joint.verify_unified(Package(), "", self.work)
+        for key, wrong in (("AirspireScripts.pck", b"bad"), (joint.AOT, b"old AOT"), ("GodotSharp.dll", b"MZoriginal"),
+                           ("AirspireManagedProbe.dll", b"")):
+            old = actual[key]
+            actual[key] = wrong
+            with self.assertRaises(ValueError):
+                joint.verify_unified(Package(), "", self.work)
+            actual[key] = old
+
+    def test_pack_directory_and_scene(self):
+        with zipfile.ZipFile(self.lab) as z:
+            self.assertEqual(z.read(joint.ipa.PAIR), self.pair.read_bytes())
+            for key, value in (("A", 8), ("B", 9)):
+                data = z.read(key + ".pck")
+                magic, version, major, minor, patch, flags, base, index = struct.unpack_from("<4s5I2Q", data)
+                self.assertEqual((magic, version, major, minor, patch, flags), (b"GDPC", 3, 4, 5, 1, 2))
+                count, length = struct.unpack_from("<II", data, index)
+                self.assertEqual(count, 2)
+                name = data[index+8:index+8+length].rstrip(b"\0").decode()
+                self.assertEqual(name, f"airspire_lab/{key}.tscn")
+                offset, size, md5, flags = struct.unpack_from("<QQ16sI", data, index+8+length)
+                self.assertEqual(flags, 0)
+                scene = data[base+offset:base+offset+size]
+                self.assertEqual(md5, hashlib.md5(scene).digest())
+                self.assertIn(f'text = "{value}"'.encode(), scene)
+                self.assertIn(b'GradientTexture2D', scene)
+                self.assertNotIn(b'ext_resource', scene)
+                cursor = index + 8 + length + 36
+                n, = struct.unpack_from("<I", data, cursor)
+                cursor += 4
+                self.assertEqual(data[cursor:cursor+n].rstrip(b"\0"), f"airspire_lab/Proof{key}.tscn".encode())
+                start, size, digest, flags = struct.unpack_from("<QQ16sI", data, cursor+n)
+                self.assertEqual(cursor + n + 36, len(data))
+                self.assertEqual((start % 32, flags), (0, 0))
+                proof = data[base+start:base+start+size]
+                self.assertEqual(hashlib.md5(proof).digest(), digest)
+                self.assertIn(b'path="res://RoundNode.cs"', proof)
+                self.assertIn(f'Marker = {32 if key == "A" else 96}'.encode(), proof)
+
+    def test_staging_isolated(self):
+        ios = self.work / "ios"
+        ios.mkdir()
+        (ios / "Info.plist").write_bytes((joint.PROBE / "iOS/Info.plist").read_bytes())
+        (ios / "iOS.csproj").write_bytes((joint.PROBE / "iOS/iOS.csproj").read_bytes())
+        for name in ("GodotSharp.dll", "AirspireManagedProbe.dll"):
+            (self.work / name).write_bytes(b"MZ" + name.encode())
+        joint.stage_host(self.work, ios)
+        for name in ("GodotSharp.dll", "AirspireManagedProbe.dll"):
+            self.assertEqual((ios / "runtime" / name).read_bytes(), (self.work / name).read_bytes())
+        project_xml = ET.parse(ios / "iOS.csproj")
+        roots = {d.attrib["Include"] for d in project_xml.findall(".//TrimmerRootAssembly")}
+        self.assertTrue({"System.Runtime", "System.Private.CoreLib", "System.Linq", "GodotSharp", "AirspireManagedProbe"} <= roots)
+        self.assertEqual(project_xml.findtext(".//MtouchInterpreter"), "all,-GodotSharp,-AirspireManagedProbe,-iOS")
+        descriptor = project_xml.find(".//TrimmerRootDescriptor")
+        self.assertIsNotNone(descriptor)
+        roots = ET.parse(ios / descriptor.attrib["Include"])
+        methods = roots.findall("./assembly[@fullname='System.Private.CoreLib']/type[@fullname='System.Runtime.CompilerServices.Unsafe']/method")
+        self.assertEqual({m.attrib["name"] for m in methods}, {"SizeOf", "As", "ReadUnaligned", "AddByteOffset"})
+        self.assertIn("GodotTypes.xml", [d.attrib["Include"] for d in project_xml.findall(".//TrimmerRootDescriptor")])
+        types = ET.parse(ios / "GodotTypes.xml")
+        required = {(a.attrib["fullname"], t.attrib["fullname"]) for a in types.findall("assembly")
+                    for t in a.findall("type") if t.attrib["preserve"] == "all"}
+        self.assertEqual(len(required), 41)
+        for name in ("System.Runtime.CompilerServices.ExtensionAttribute", "System.CodeDom.Compiler.GeneratedCodeAttribute"):
+            self.assertIn(("System.Private.CoreLib", name), required)
+        self.assertIn(("System.Private.CoreLib", "System.Runtime.CompilerServices.INotifyCompletion"), required)
+        self.assertIn(("System.Collections.Concurrent", "System.Collections.Concurrent.BlockingCollection`1"), required)
+        self.assertIn("Unsafe.SizeOf<int>", (ios / "Program.cs").read_text())
+        self.assertTrue((ios / "CodeProbe.cs").is_file())
+        self.assertTrue((ios / "GameCheck.cs").is_file())
+        self.assertTrue((ios / "BindCheck.cs").is_file())
+        self.assertFalse((ios / "sts2.dll").exists())
+        self.assertIn("System.Reflection.MetadataLoadContext.dll", (ios / "iOS.csproj").read_text())
+        for lib in joint.BCL:
+            self.assertIn(f'TrimmerRootAssembly Include="{lib}"', (ios / "iOS.csproj").read_text())
+        godot = self.work / "godot"
+        godot.mkdir()
+        project = godot / "AirspireManagedProbe.csproj"
+        project.write_bytes((joint.ROOT / "CSharpProbe" / project.name).read_bytes())
+        joint.stage_godot(self.work, godot)
+        self.assertIn("AllowUnsafeBlocks", project.read_text())
+        script = (godot / "ManagedProbe.cs").read_text()
+        self.assertTrue((godot / "RoundNode.cs").is_file())
+        self.assertTrue((godot / "RoundTrip.cs").is_file())
+        self.assertTrue((godot / "InputCheck.cs").is_file())
+        self.assertTrue((godot / "PackCheck.gd").is_file())
+        self.assertTrue((godot / "AssetLab.gd").is_file())
+        self.assertTrue((godot / "HostCheck.gd").is_file())
+        self.assertFalse((godot / "InputTests.cs").exists())
+        self.assertFalse((godot / "DesktopRound.cs").exists())
+        self.assertIn("HOST PROXY", script)
+        self.assertIn('AddCode("Unified", 378, 9)', script)
+        self.assertTrue((ios / "MonoEntry.cs").is_file())
+        self.assertTrue((ios / "Unified.cs").is_file())
+        self.assertTrue((ios / "FirstBoot.cs").is_file())
+        self.assertTrue((ios / "ModelOrder.cs").is_file())
+        self.assertTrue((godot / "BootLogger.cs").is_file())
+        self.assertTrue((godot / "ResourceTrace.cs").is_file())
+        self.assertTrue((godot / "ParticlePlan.cs").is_file())
+        self.assertTrue((godot / "MenuWarmup.cs").is_file())
+        self.assertTrue((godot / "MenuOverlay.cs").is_file())
+        self.assertIn("boot.Pressed += BeginBoot", script)
+        self.assertIn("Request(8,10,", script)
+        self.assertIn("CodeProbe.FirstBoot", (ios / "Program.cs").read_text())
+        bridge = (joint.ROOT / "JointProbe" / "Bridge.m").read_text()
+        self.assertIn("--force-steam=off", bridge)
+        self.assertIn("--nomods", bridge)
+        self.assertIn("main(3, argv)", bridge)
+        self.assertIn("MonoEntry.Install", (ios / "Program.cs").read_text())
+        self.assertIn("host._round.Run(host, x, typeof(ManagedProbe).Assembly)", script)
+        self.assertNotIn("LookupScriptsInAssembly", script)
+        self.assertIn("airspire_request", script)
+        self.assertRegex(script, r"static class NativeCallbacks\s*\{\s*\[UnmanagedCallersOnly\]")
+        self.assertIn("&NativeCallbacks.MoveLabel;", script)
+        self.assertIn(self.pin, (ios / "Lab.cs").read_text())
+        self.assertNotIn("Assembly.Load", (godot / "ManagedProbe.cs").read_text())
+
+    def package(self, wrong_pin=False, leak=False, broken_link=False, missing=None, wrong_api=False):
+        src = self.work / "engine.app"
+        app = self.work / "iOS.app"
+        app.mkdir()
+        aot = src / joint.AOT
+        aot.parent.mkdir(parents=True)
+        aot.write_bytes(framework())
+        (self.work / "MonoEntry").write_bytes(framework())
+        (app / "GodotSharp.dll").write_bytes(b"MZProofCallableTrampolines")
+        (app / "AirspireManagedProbe.dll").write_bytes(b"MZmanaged")
+        (aot.parent / "Info.plist").write_bytes(plistlib.dumps(dict(CFBundleExecutable=aot.name)))
+        (src / "CSharpProbe").write_bytes(framework(not broken_link))
+        (src / "CSharpProbe.pck").write_bytes(struct.pack("<4s4I", b"GDPC", 3, 4, 5, 1))
+        (src / "Info.plist").write_bytes(plistlib.dumps({}))
+        info = dict(CFBundleIdentifier=joint.BUNDLE, CFBundleVersion=joint.identity()[0], CFBundleExecutable="iOS",
+                    UIFileSharingEnabled=True, LSSupportsOpeningDocumentsInPlace=True)
+        (app / "Info.plist").write_bytes(plistlib.dumps(info))
+        for lib in joint.BCL + joint.BASELINE:
+            if lib != missing:
+                (app / (lib + ".dll")).write_bytes(b"MZ synthetic")
+        api = "wrong" if wrong_api else joint.sha((self.work / joint.SDK).read_bytes())
+        (app / "iOS.dll").write_bytes((joint.identity()[1] + api + ("wrong" if wrong_pin else self.pin)).encode("utf-16-le"))
+        joint.embed(self.work, app)
+        ipa = self.work / "lab.ipa"
+        with zipfile.ZipFile(ipa, "w") as z:
+            for path in app.rglob("*"):
+                if path.is_file():
+                    z.write(path, "Payload/iOS.app/" + path.relative_to(app).as_posix())
+            if leak:
+                z.writestr("Payload/iOS.app/renamed", joint.pck("B"))
+        return ipa
+
+    def test_encoder_packaging(self):
+        from unittest.mock import patch
+        from JointProbe import native_lab
+        (self.work / "AirspireAstc").write_bytes(framework())
+        license_file = self.work / "AstcLicense.txt"
+        license_file.write_bytes(b"license")
+        with patch.dict("os.environ", AIRSPIRE_NATIVE="true"), patch.object(native_lab, "embed"), patch.object(native_lab, "verify"):
+            package = self.package()
+            joint.verify(self.work, package)
+            license_file.write_bytes(b"wrong")
+            with self.assertRaisesRegex(ValueError, "ASTC license"):
+                joint.verify(self.work, package)
+
+    def test_encoder_rejects_changed_source(self):
+        from JointProbe import build_astc
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            build_astc.unpack(self.lab, self.work)
+
+    def test_verify_combined(self):
+        result = joint.verify(self.work, self.package())
+        self.assertEqual(result["lab_sha256"], self.pin)
+        self.assertFalse(result["on_device_runtime_verified"])
+
+    def test_reject_deflated_joint_binary(self):
+        package = self.package()
+        with zipfile.ZipFile(package, "a") as z:
+            z.writestr("Payload/iOS.app/extra", b"compressed", compress_type=zipfile.ZIP_DEFLATED)
+        with self.assertRaisesRegex(ValueError, "uncompressed entries"):
+            joint.verify(self.work, package)
+
+    def test_existing_runtime_dependencies_are_still_checked(self):
+        self.assertEqual(len(set(joint.BASELINE + joint.BCL)), 28)
+        with self.assertRaisesRegex(ValueError, "System.Runtime.Loader"):
+            joint.verify(self.work, self.package(missing="System.Runtime.Loader"))
+
+    def test_missing_core_runtime(self):
+        with self.assertRaisesRegex(ValueError, "System.Private.CoreLib"):
+            joint.verify(self.work, self.package(missing="System.Private.CoreLib"))
+
+    def test_missing_runtime_root(self):
+        with self.assertRaisesRegex(ValueError, "System.Text.Json"):
+            joint.verify(self.work, self.package(missing="System.Text.Json"))
+
+    def test_wrong_api_pin(self):
+        with self.assertRaisesRegex(ValueError, "SDK pin"):
+            joint.verify(self.work, self.package(wrong_api=True))
+
+    def test_release_api_selection(self):
+        path = self.work / "Api/Release"
+        path.mkdir(parents=True)
+        (path / "GodotSharp.dll").write_bytes(b"MZ api")
+        entry = self.work / "Entry"
+        entry.mkdir()
+        (entry / "Pair.csproj").write_bytes((joint.PROBE / "Entry/Pair.csproj").read_bytes())
+        joint.stage_sdk(self.work, self.work)
+        self.assertEqual((self.work / joint.SDK).read_bytes(), b"MZ api")
+        self.assertIn("net9.0", (entry / "Pair.csproj").read_text())
+
+    def test_wrong_pin(self):
+        with self.assertRaisesRegex(ValueError, "pin joint"):
+            joint.verify(self.work, self.package(wrong_pin=True))
+
+    def test_renamed_leak(self):
+        with self.assertRaisesRegex(ValueError, "bundled"):
+            joint.verify(self.work, self.package(leak=True))
+
+    def test_missing_link(self):
+        with self.assertRaisesRegex(ValueError, "locate managed"):
+            joint.verify(self.work, self.package(broken_link=True))
+
+    def test_swapped_pair(self):
+        self.pair.write_bytes(b"unrelated")
+        with self.assertRaisesRegex(ValueError, "pair mismatch"):
+            joint.verify(self.work, self.package())
