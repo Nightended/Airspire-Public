@@ -61,17 +61,23 @@ internal static partial class CodeProbe
 
     // ProcessLoadingQueue compares _loading.Count with ldc.i4 128. Preserve
     // instruction width and branch offsets. Input is the verified in-memory copy.
-    internal const int OrdinaryRequestLimit = 2;
-    internal static void LimitRequests(byte[] image)
+    private static string QueueHash(int limit) => limit switch
     {
+        1 => "480365e2e3b5d08eac04585e8376c62af6ab34fbaa824930fdf5468b5c9982e1",
+        2 => "9e7084de94745a574b648c63b9b9d382038d0a5be044b197b36720a714eeea2d",
+        _ => throw new ArgumentOutOfRangeException(nameof(limit))
+    };
+
+    internal static void LimitRequests(byte[] image, int limit)
+    {
+        string expected = QueueHash(limit);
         const int operand=0x167974;
         if (!SHA256.HashData(image).AsSpan().SequenceEqual(Convert.FromHexString(
             "6a982b7b27f0a7199d9ff5924e1c588e71cf7e88a158f9790d1f779faa43e3b3")) ||
             !image.AsSpan(operand-1,7).SequenceEqual(Convert.FromHexString("20800000002F4E")))
             throw new InvalidDataException("QUEUE SOURCE");
-        image[operand]=OrdinaryRequestLimit;
-        if (!SHA256.HashData(image).AsSpan().SequenceEqual(Convert.FromHexString(
-            "9e7084de94745a574b648c63b9b9d382038d0a5be044b197b36720a714eeea2d")))
+        image[operand]=(byte)limit;
+        if (!SHA256.HashData(image).AsSpan().SequenceEqual(Convert.FromHexString(expected)))
             throw new InvalidDataException("QUEUE RESULT");
     }
 
@@ -79,17 +85,44 @@ internal static partial class CodeProbe
     // caches before the final SceneTree.Quit(0), which does not exit on iOS.
     // Signal the local host at that exact point using GD.Print and an existing
     // user string. The host checks for reported save failures before exiting.
-    internal static void RouteTestQuit(byte[] image)
+    private static string QuitHash(int limit) => limit switch
+    {
+        1 => "b60be40860e9ba6d05f9e302417b96df55ead49dcf6e0b5cbcb42ade8d9381eb",
+        2 => "a2be2e2acb338e25145ff5c374f6e1699c6e76b386389fa139eacad8666f80b4",
+        _ => throw new ArgumentOutOfRangeException(nameof(limit))
+    };
+
+    internal static void RouteTestQuit(byte[] image, int limit)
     {
         const int offset = 0x16d2f0;
-        if (!SHA256.HashData(image).AsSpan().SequenceEqual(Convert.FromHexString(
-            "9e7084de94745a574b648c63b9b9d382038d0a5be044b197b36720a714eeea2d")) ||
+        string expected = QuitHash(limit);
+        if (!SHA256.HashData(image).AsSpan().SequenceEqual(Convert.FromHexString(QueueHash(limit))) ||
             !image.AsSpan(offset,13).SequenceEqual(Convert.FromHexString("0228611d000a166ff41c000a2a")))
             throw new InvalidDataException("QUIT SOURCE");
         Convert.FromHexString("72a5d80470289b19000a00002a").CopyTo(image,offset);
-        if (!SHA256.HashData(image).AsSpan().SequenceEqual(Convert.FromHexString(
-            "a2be2e2acb338e25145ff5c374f6e1699c6e76b386389fa139eacad8666f80b4")))
+        if (!SHA256.HashData(image).AsSpan().SequenceEqual(Convert.FromHexString(expected)))
             throw new InvalidDataException("QUIT RESULT");
+    }
+
+    // LoadRunAssets builds [CommonAssets, RunSet] before the original union,
+    // cache eviction and completion await. Swap only the two array indices so
+    // the current run's assets are enumerated first; retain both full sets.
+    internal static void PreferRunResources(byte[] image, int limit)
+    {
+        const int offset = 0x4808a8;
+        string expected = limit switch
+        {
+            1 => "70702bc3563db87311dc32dced8eb40d27d0a6cd053d9c986297059df00d5126",
+            2 => "5297848d8e730cae95fcdaaecc70f77e9991bd54563a95bfb6f68a148a2b54ac",
+            _ => throw new ArgumentOutOfRangeException(nameof(limit))
+        };
+        if (!SHA256.HashData(image).AsSpan().SequenceEqual(Convert.FromHexString(QuitHash(limit))) ||
+            !image.AsSpan(offset,15).SequenceEqual(Convert.FromHexString("1628b9640006a2251728bb640006a2")))
+            throw new InvalidDataException("RUN PRIORITY SOURCE");
+        image[offset]=0x17;
+        image[offset+8]=0x16;
+        if (!SHA256.HashData(image).AsSpan().SequenceEqual(Convert.FromHexString(expected)))
+            throw new InvalidDataException("RUN PRIORITY RESULT");
     }
 
     internal static void CheckGuard()

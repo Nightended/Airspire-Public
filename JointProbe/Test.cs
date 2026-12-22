@@ -50,17 +50,6 @@ if (args.Length == 2 && args[0] == "--jit-plan")
             throw new Exception("Queue method");
         return pe.GetMethodBody(method.RelativeVirtualAddress).GetILBytes()!;
     }
-    byte[] queue=QueueCode(source);
-    if (!queue.AsSpan(11,7).SequenceEqual(Convert.FromHexString("20800000002F4E"))) throw new Exception("Queue cap");
-    queue[12]=2;
-    CodeProbe.LimitRequests(warmupImage);
-    if (!QueueCode(warmupImage).AsSpan().SequenceEqual(queue)) throw new Exception("Queue patch");
-    foreach (byte[] invalid in new[]{source,warmupImage})
-    {
-        try { CodeProbe.LimitRequests(invalid); throw new Exception("Unexpected queue input"); }
-        catch (InvalidDataException e) when (e.Message=="QUEUE SOURCE") { }
-    }
-    Console.WriteLine("AssetLoadingSession ordinary request limit 128 -> 2 verified");
     static byte[] QuitCode(byte[] bytes)
     {
         using var pe = new PEReader(new MemoryStream(bytes,false));
@@ -79,15 +68,69 @@ if (args.Length == 2 && args[0] == "--jit-plan")
     if (!quit.AsSpan(0x12c).SequenceEqual(Convert.FromHexString("0228611d000a166ff41c000a2a")))
         throw new Exception("Unexpected quit tail");
     Convert.FromHexString("72a5d80470289b19000a00002a").CopyTo(quit,0x12c);
-    CodeProbe.RouteTestQuit(warmupImage);
-    if (!QuitCode(warmupImage).AsSpan().SequenceEqual(quit) || !File.ReadAllBytes(args[1]).AsSpan().SequenceEqual(source))
-        throw new Exception("Quit patch modified original save or cleanup instructions");
-    foreach (byte[] invalid in new[]{source,warmupImage})
+    static byte[] RunCode(byte[] bytes)
     {
-        try { CodeProbe.RouteTestQuit(invalid); throw new Exception("Unexpected quit input"); }
-        catch (InvalidDataException e) when (e.Message=="QUIT SOURCE") { }
+        using var pe = new PEReader(new MemoryStream(bytes,false));
+        var md = pe.GetMetadataReader();
+        var method=md.GetMethodDefinition(System.Reflection.Metadata.Ecma335.MetadataTokens.MethodDefinitionHandle(0xcb1d));
+        var common=md.GetMethodDefinition(System.Reflection.Metadata.Ecma335.MetadataTokens.MethodDefinitionHandle(0x64b9));
+        var run=md.GetMethodDefinition(System.Reflection.Metadata.Ecma335.MetadataTokens.MethodDefinitionHandle(0x64bb));
+        if (md.GetString(method.Name)!="MoveNext" ||
+            md.GetString(md.GetTypeDefinition(method.GetDeclaringType()).Name)!="<LoadRunAssets>d__11" ||
+            md.GetString(common.Name)!="get_CommonAssets" || md.GetString(run.Name)!="get_RunSet" ||
+            common.GetDeclaringType()!=run.GetDeclaringType() ||
+            md.GetString(md.GetTypeDefinition(run.GetDeclaringType()).Name)!="AssetSets" ||
+            !md.GetBlobBytes(common.Signature).AsSpan().SequenceEqual(md.GetBlobBytes(run.Signature)))
+            throw new Exception("Run priority methods");
+        return pe.GetMethodBody(method.RelativeVirtualAddress).GetILBytes()!;
     }
-    Console.WriteLine("NGame.Quit final call routed after unchanged save and cleanup instructions");
+    byte[] queue=QueueCode(source);
+    if (!queue.AsSpan(11,7).SequenceEqual(Convert.FromHexString("20800000002F4E"))) throw new Exception("Queue cap");
+    byte[] runCode=RunCode(source);
+    if (!runCode.AsSpan(0x94,15).SequenceEqual(Convert.FromHexString("1628b9640006a2251728bb640006a2")))
+        throw new Exception("Unexpected run asset set order");
+    runCode[0x94]=0x17;
+    runCode[0x9c]=0x16;
+    foreach (int limit in new[]{1,2})
+    {
+        byte[] image=(byte[])warmupImage.Clone();
+        queue[12]=(byte)limit;
+        CodeProbe.LimitRequests(image,limit);
+        if (!QueueCode(image).AsSpan().SequenceEqual(queue)) throw new Exception("Queue patch");
+        foreach (byte[] invalid in new[]{source,image})
+        {
+            try { CodeProbe.LimitRequests(invalid,limit); throw new Exception("Unexpected queue input"); }
+            catch (InvalidDataException e) when (e.Message=="QUEUE SOURCE") { }
+        }
+        try { CodeProbe.RouteTestQuit(image,3-limit); throw new Exception("Wrong quit limit accepted"); }
+        catch (InvalidDataException e) when (e.Message=="QUIT SOURCE") { }
+        CodeProbe.RouteTestQuit(image,limit);
+        if (!QuitCode(image).AsSpan().SequenceEqual(quit)) throw new Exception("Quit patch changed save or cleanup instructions");
+        foreach (byte[] invalid in new[]{source,image})
+        {
+            try { CodeProbe.RouteTestQuit(invalid,limit); throw new Exception("Unexpected quit input"); }
+            catch (InvalidDataException e) when (e.Message=="QUIT SOURCE") { }
+        }
+        try { CodeProbe.PreferRunResources(image,3-limit); throw new Exception("Wrong run priority limit accepted"); }
+        catch (InvalidDataException e) when (e.Message=="RUN PRIORITY SOURCE") { }
+        CodeProbe.PreferRunResources(image,limit);
+        if (!RunCode(image).AsSpan().SequenceEqual(runCode) || !QueueCode(image).AsSpan().SequenceEqual(queue) ||
+            !QuitCode(image).AsSpan().SequenceEqual(quit)) throw new Exception("Run order patch changed unrelated code");
+        foreach (byte[] invalid in new[]{source,image})
+        {
+            try { CodeProbe.PreferRunResources(invalid,limit); throw new Exception("Unexpected run priority input"); }
+            catch (InvalidDataException e) when (e.Message=="RUN PRIORITY SOURCE") { }
+        }
+        Console.WriteLine($"AssetLoadingSession ordinary request limit 128 -> {limit}, NGame.Quit and RunSet before CommonAssets verified");
+    }
+    foreach (int invalidLimit in new[]{0,3})
+    {
+        byte[] image=(byte[])warmupImage.Clone();
+        try { CodeProbe.LimitRequests(image,invalidLimit); throw new Exception("Unsupported limit accepted"); }
+        catch (ArgumentOutOfRangeException) { }
+        if (!image.AsSpan().SequenceEqual(warmupImage)) throw new Exception("Invalid limit changed source");
+    }
+    if (!File.ReadAllBytes(args[1]).AsSpan().SequenceEqual(source)) throw new Exception("Original game changed");
     Console.WriteLine("ExecuteDeferred IL_0060 verified, corrupt and repeated inputs rejected, source unchanged");
     return;
 }

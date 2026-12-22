@@ -3,8 +3,10 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
 
-// Read the pinned game's loader from the main thread. Never create the loader,
-// advance a session, wait for a resource, or access its loaded resource objects.
+// Observe the pinned loader from the main thread. When a run takes priority,
+// yield unissued Common requests; the game still drains its in-flight requests
+// and completes the session normally. RunSet and CommonAssets remain in the
+// original foreground run session's required asset union.
 internal sealed class PreloadTrace
 {
     private sealed class Session
@@ -27,6 +29,7 @@ internal sealed class PreloadTrace
     private readonly PropertyInfo _completed;
     private readonly Action<string> _log;
     private readonly Func<long> _clock, _footprint, _available;
+    private readonly Func<bool> _takeResume;
     private readonly Dictionary<object,Session> _observed = new(ReferenceEqualityComparer.Instance);
     private object? _active;
     private long _nextSample;
@@ -37,7 +40,7 @@ internal sealed class PreloadTrace
         ?? throw new MissingFieldException(owner.Name,name);
 
     private PreloadTrace(Type loader, Type session, Action<string> log, Func<long> footprint,
-        Func<long> available, Func<long> clock)
+        Func<long> available, Func<long> clock, Func<bool> takeResume)
     {
         _instance=Field(loader,"_instance",true);
         _sessions=Field(loader,"_sessions");
@@ -52,19 +55,21 @@ internal sealed class PreloadTrace
         _completed=session.GetProperty("IsCompleted") ?? throw new MissingMemberException(session.Name,"IsCompleted");
         if (_current.FieldType!=session || _name.FieldType!=typeof(string) ||
             _vfxLoading.FieldType!=typeof(bool) || _loaded.FieldType!=typeof(int) ||
-            _completed.PropertyType!=typeof(bool))
+            _completed.PropertyType!=typeof(bool) || _pending.FieldType!=typeof(Queue<string>) ||
+            _vfx.FieldType!=typeof(Queue<string>))
             throw new InvalidOperationException("Unexpected preload session layout");
         _log=log;
         _footprint=footprint;
         _available=available;
         _clock=clock;
+        _takeResume=takeResume;
     }
 
     internal static PreloadTrace Bind(Assembly game, Action<string> log, Func<long> footprint,
-        Func<long> available, Func<long>? clock = null) =>
+        Func<long> available, Func<long>? clock = null, Func<bool>? takeResume = null) =>
         new(game.GetType("MegaCrit.Sts2.Core.Nodes.NAssetLoader",true)!,
             game.GetType("MegaCrit.Sts2.Core.Assets.AssetLoadingSession",true)!,
-            log,footprint,available,clock ?? (()=>Environment.TickCount64));
+            log,footprint,available,clock ?? (()=>Environment.TickCount64),takeResume ?? (()=>false));
 
     private static int Count(FieldInfo field, object owner) =>
         field.GetValue(owner) is ICollection collection ? collection.Count :
@@ -82,6 +87,38 @@ internal sealed class PreloadTrace
     }
 
     private bool Completed(object value) => (bool)_completed.GetValue(value)!;
+
+    private bool IsRunSession(object value) =>
+        ((string?)_name.GetValue(value))?.StartsWith("characters=",StringComparison.Ordinal)==true && !Completed(value);
+
+    private void YieldCommon(object value, string reason)
+    {
+        if ((string?)_name.GetValue(value)!="Common" || Completed(value)) return;
+        var pending=(Queue<string>)_pending.GetValue(value)!;
+        var vfx=(Queue<string>)_vfx.GetValue(value)!;
+        if (pending.Count==0 && vfx.Count==0) return;
+        int ordinaryCount=pending.Count, vfxCount=vfx.Count;
+        int inFlight=Count(_loading,value), finalizing=Count(_finalizing,value);
+        bool vfxActive=(bool)_vfxLoading.GetValue(value)!;
+        // These are queues of paths before a threaded request has been issued.
+        // Keep the loading/finalizing queues and current VFX path intact; the
+        // normal session Process/WaitForCompletion handles their completion.
+        pending.Clear();
+        vfx.Clear();
+        _log($"PRELOAD PRIORITY Common yielded reason={reason} ordinary={ordinaryCount} vfx={vfxCount} " +
+            $"inFlight={inFlight} finalizing={finalizing} vfxActive={vfxActive}");
+    }
+
+    private void Prioritize(List<object> waiting, object? active, bool resume)
+    {
+        int foreground=waiting.FindIndex(IsRunSession);
+        if (!resume && foreground<0) return;
+        string reason=resume ? "continue" : "foreground queued";
+        if (active!=null) YieldCommon(active,reason);
+        int count=resume ? waiting.Count : foreground;
+        for (int i=0;i<count;i++)
+            if (!ReferenceEquals(waiting[i],active)) YieldCommon(waiting[i],reason);
+    }
 
     private void Report(string phase, object value, Session session, long now, int waiting)
     {
@@ -107,6 +144,7 @@ internal sealed class PreloadTrace
         foreach (object value in (IEnumerable)_sessions.GetValue(loader)!)
             if (waiting.Add(value)) ordered.Add(value);
         object? active=_current.GetValue(loader);
+        Prioritize(ordered,active,_takeResume());
         bool waitingChanged=waiting.Count!=_lastWaiting;
         foreach (object value in ordered)
         {

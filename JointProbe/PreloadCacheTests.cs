@@ -12,7 +12,8 @@ internal static class PreloadCacheTests
     {
         Cache();
         Queue();
-        Console.WriteLine("Overlay cache and preload queue controls passed");
+        Priority();
+        Console.WriteLine("Overlay cache, preload queue and foreground priority controls passed");
     }
 
     private static void WritePack(string path,string name)
@@ -91,7 +92,7 @@ internal static class PreloadCacheTests
     {
         var loader=MegaCrit.Sts2.Core.Nodes.NAssetLoader.Create();
         var common=new MegaCrit.Sts2.Core.Assets.AssetLoadingSession("Common",727,96);
-        var player=new MegaCrit.Sts2.Core.Assets.AssetLoadingSession("characters=IRONCLAD",513,106);
+        var player=new MegaCrit.Sts2.Core.Assets.AssetLoadingSession("Act",513,106);
         var shortSession=new MegaCrit.Sts2.Core.Assets.AssetLoadingSession("Short",1,0);
         var lines=new List<string>();
         long clock=0;
@@ -130,6 +131,57 @@ internal static class PreloadCacheTests
             lines.Count(l=>l.Contains("finished id=2"))!=1)
             throw new Exception("Unexpected queue trace: "+string.Join("\n",lines));
     }
+
+    private static void Priority()
+    {
+        var loader=MegaCrit.Sts2.Core.Nodes.NAssetLoader.Create();
+        var active=new MegaCrit.Sts2.Core.Assets.AssetLoadingSession("Common",6,3);
+        var unrelated=new MegaCrit.Sts2.Core.Assets.AssetLoadingSession("MainMenuEssentials",2,1);
+        var lines=new List<string>();
+        long clock=0;
+        bool resume=false;
+        var trace=PreloadTrace.Bind(typeof(PreloadCacheTests).Assembly,lines.Add,()=>1000,()=>2000,()=>clock,
+            ()=> { bool requested=resume; resume=false; return requested; });
+        loader.Enqueue(active);
+        loader.Activate();
+        active.StartTwo();
+        active.FinalizeOne();
+        loader.Enqueue(unrelated);
+        trace.Sample();
+        if (active.Pending!=4 || active.VfxPending!=3 || unrelated.Pending!=2)
+            throw new Exception("Background work changed without a foreground request");
+        resume=true;
+        clock=100;
+        trace.Sample();
+        if (active.Pending!=0 || active.VfxPending!=0 || active.InFlight!=1 || active.Finalizing!=1 ||
+            active.IsCompleted || unrelated.Pending!=2 || unrelated.VfxPending!=1 ||
+            !lines.Any(l=>l.Contains("Common yielded reason=continue ordinary=4 vfx=3 inFlight=1 finalizing=1")))
+            throw new Exception("Resume did not yield only unissued Common requests");
+        active.Finish();
+        loader.Activate();
+        unrelated.Finish();
+        var vfxCommon=new MegaCrit.Sts2.Core.Assets.AssetLoadingSession("Common",0,4);
+        var waitingCommon=new MegaCrit.Sts2.Core.Assets.AssetLoadingSession("Common",5,2);
+        var player=new MegaCrit.Sts2.Core.Assets.AssetLoadingSession("characters=IRONCLAD",8,6);
+        var laterCommon=new MegaCrit.Sts2.Core.Assets.AssetLoadingSession("Common",3,1);
+        loader.Enqueue(vfxCommon);
+        loader.Activate();
+        vfxCommon.StartVfx();
+        loader.Enqueue(waitingCommon);
+        loader.Enqueue(player);
+        loader.Enqueue(laterCommon);
+        clock=200;
+        trace.Sample();
+        if (!vfxCommon.VfxActive || vfxCommon.VfxPending!=0 || vfxCommon.IsCompleted ||
+            waitingCommon.Pending!=0 || waitingCommon.VfxPending!=0 || waitingCommon.IsCompleted ||
+            player.Pending!=8 || player.VfxPending!=6 || laterCommon.Pending!=3 || laterCommon.VfxPending!=1 ||
+            !lines.Any(l=>l.Contains("reason=foreground queued ordinary=0 vfx=3") && l.Contains("vfxActive=True")) ||
+            !lines.Any(l=>l.Contains("reason=foreground queued ordinary=5 vfx=2")))
+            throw new Exception("Queued foreground did not preserve requests and queue order");
+        clock=300;
+        trace.Sample();
+        if (lines.Count(l=>l.Contains("Common yielded"))!=3) throw new Exception("Repeated priority mutation");
+    }
 }
 
 namespace MegaCrit.Sts2.Core.Assets
@@ -141,6 +193,11 @@ namespace MegaCrit.Sts2.Core.Assets
         private bool _vfxLoading;
         private int _totalLoaded;
         public bool IsCompleted { get; private set; }
+        internal int Pending=>_toLoad.Count;
+        internal int InFlight=>_loading.Count;
+        internal int Finalizing=>_finalizing.Count;
+        internal int VfxPending=>_vfxScenes.Count;
+        internal bool VfxActive=>_vfxLoading;
         internal AssetLoadingSession(string name,int count,int vfx)
         {
             _name=name;
@@ -152,6 +209,12 @@ namespace MegaCrit.Sts2.Core.Assets
             _loading.Enqueue(_toLoad.Dequeue());
             _loading.Enqueue(_toLoad.Dequeue());
             _vfxLoading=false;
+        }
+        internal void FinalizeOne() => _finalizing.Enqueue(_loading.Dequeue());
+        internal void StartVfx()
+        {
+            _vfxScenes.Dequeue();
+            _vfxLoading=true;
         }
         internal void Finish()
         {

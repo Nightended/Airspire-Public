@@ -120,7 +120,8 @@ internal static partial class CodeProbe
             throw new InvalidDataException("PACK OR PLUGINS");
         log("BOOT verifying dependencies");
         bool interpreterBoot = OS.HasFeature("ios");
-        var game = Identity(docs,sdk,log,interpreterBoot).Assembly;
+        int ordinaryLimit = parent.PreloadRequestLimit;
+        var game = Identity(docs,sdk,log,interpreterBoot,ordinaryLimit).Assembly;
         GD.Print("Airspire startup: PrewarmJit " + (interpreterBoot ? "skipped (verified)" : "unchanged"));
         var steamActive = CheckOffline(game,log);
         var checkModels = ModelOrder.Prepare(game,log);
@@ -132,7 +133,8 @@ internal static partial class CodeProbe
         {
             try
             {
-                var trace = PreloadTrace.Bind(game,parent.LogPreload,parent.BootFootprint,parent.BootAvailable);
+                var trace = PreloadTrace.Bind(game,parent.LogPreload,parent.BootFootprint,parent.BootAvailable,
+                    takeResume:parent.TakeResumePreloadRequest);
                 parent.WatchPreload = trace.Sample;
                 parent.LogPreload("PRELOAD QUEUE observer ready");
             }
@@ -229,7 +231,7 @@ internal static partial class CodeProbe
                 preload.SetValue(null,true);
                 if (preload.GetValue(null) is not true) throw new InvalidDataException("PRELOAD RESTORE");
                 parent.StopPreload = () => preload.SetValue(null,false);
-                parent.LogPreload($"PRELOAD run/act/room enabled ordinaryLimit={OrdinaryRequestLimit}");
+                parent.LogPreload($"PRELOAD run/act/room enabled ordinaryLimit={ordinaryLimit}");
             }
             else parent.LogPreload($"PRELOAD policy enabled={preload.GetValue(null)} warning={parent.BootMemoryWarning}");
             if (interpreterBoot) parent.PlayState = () => ReadPlayState(game);

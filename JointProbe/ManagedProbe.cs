@@ -92,7 +92,12 @@ public partial class ManagedProbe : Control
         _noParticles=Option("Menu particles off",330,217);
         _noBackground=Option("Animated backdrop off",32,266);
         _warm=Option("Warm all effects",330,266);
-        _preload=Option("Staged preload (2)",32,314);
+        _preload=Option("Staged preload",32,314);
+        _preloadLimit=new OptionButton {Position=new Vector2(330,314),Size=new Vector2(144,42)};
+        _preloadLimit.AddItem("1 request",1);
+        _preloadLimit.AddItem("2 requests",2);
+        _preloadLimit.Selected=1;
+        AddChild(_preloadLimit);
         _preload.ButtonPressed=true;
         _warm.ButtonPressed=true;
         _noParticles.ButtonPressed=true;
@@ -240,7 +245,7 @@ public partial class ManagedProbe : Control
             if (child is CanvasItem item) item.Hide();
         if (_sampleBoot != IntPtr.Zero) ((delegate* unmanaged<void>)_sampleBoot)();
         _bootLog.Write("Before textures footprint bytes=" + ReadFootprint());
-        _bootLog.Write($"OPTIONS early={_delayDraw.ButtonPressed} particlesOff={_noParticles.ButtonPressed} backgroundOff={_noBackground.ButtonPressed} warm={_warm.ButtonPressed} stagedPreload={StagedPreload}");
+        _bootLog.Write($"OPTIONS early={_delayDraw.ButtonPressed} particlesOff={_noParticles.ButtonPressed} backgroundOff={_noBackground.ButtonPressed} warm={_warm.ButtonPressed} stagedPreload={StagedPreload} ordinaryLimit={PreloadRequestLimit}");
         _textures = PrepareEffects().GetEnumerator();
     }
 
@@ -376,12 +381,15 @@ public partial class ManagedProbe : Control
     }
 
     public bool StagedPreload => _preload.ButtonPressed;
+    public int PreloadRequestLimit => _preloadLimit?.GetSelectedId() ?? 2;
+    public bool TakeResumePreloadRequest() => _bootLog?.TakeResumePreloadRequest() == true;
     public Action StopPreload;
     public Action WatchPreload;
     public Func<string> PlayState;
     private ulong _nextPlaySample, _lastPlayTick;
     private string _lastPlayState;
     private CheckButton _preload, _delayDraw, _noParticles, _noBackground, _warm;
+    private OptionButton _preloadLimit;
     private ResourceTrace _resources;
     private bool _held, _drawingTrace;
     private ulong _resumeAt, _traceEnd;

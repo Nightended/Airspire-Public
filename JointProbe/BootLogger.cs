@@ -6,11 +6,12 @@ public partial class BootLogger : Logger
 {
     private const string TestQuitMarker = "Quitting game with exit code";
     public string LogFile = "";
-    private int _startupFailed, _essentials, _saveError, _testQuit;
+    private int _startupFailed, _essentials, _saveError, _testQuit, _resumePreload;
     public bool EssentialsLoaded => Volatile.Read(ref _essentials) != 0;
     public bool SaveError => Volatile.Read(ref _saveError) != 0;
     public bool StartupFailed => Volatile.Read(ref _startupFailed) != 0;
     public bool TakeTestQuitRequest() => Interlocked.Exchange(ref _testQuit,0) != 0;
+    public bool TakeResumePreloadRequest() => Interlocked.Exchange(ref _resumePreload,0) != 0;
     private int _critical, _lines, _uidFallbacks, _engineLines;
     private readonly System.Collections.Generic.Dictionary<string,int> _repeats = new();
     private string _missing, _lastScene;
@@ -73,6 +74,13 @@ public partial class BootLogger : Logger
         // Log callbacks may run on a worker. Change preload policy only on the main thread.
         if (message.Contains("Preloading 'MainMenuEssentials' Complete:", System.StringComparison.Ordinal))
             Interlocked.Exchange(ref _essentials,1);
+        if (!error && message.Contains("Continuing ",System.StringComparison.Ordinal) &&
+            message.Contains(" run with character:",System.StringComparison.Ordinal))
+        {
+            Interlocked.Exchange(ref _resumePreload,1);
+            Preload("PRELOAD PRIORITY continue requested");
+            return;
+        }
         if (message.Contains("Encountered error on game startup!", System.StringComparison.Ordinal))
             Interlocked.Exchange(ref _startupFailed,1);
         if (message.Contains("Preloading"))

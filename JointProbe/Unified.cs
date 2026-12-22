@@ -63,7 +63,7 @@ internal static partial class CodeProbe
     }
 
     // Safe for the local binding test. No native API calls and no script registration.
-    internal static Type Identity(string docs, string sdk, Action<string> log, bool interpreterBoot = false)
+    internal static Type Identity(string docs, string sdk, Action<string> log, bool interpreterBoot = false, int ordinaryLimit = 2)
     {
         var api = typeof(Node).Assembly;
         CheckBridge();
@@ -76,10 +76,12 @@ internal static partial class CodeProbe
         {
             // Inputs owns this byte array. No patched DLL is written to disk.
             SkipDesktopJitWarmup(files[Game]);
-            LimitRequests(files[Game]);
-            RouteTestQuit(files[Game]);
+            LimitRequests(files[Game],ordinaryLimit);
+            RouteTestQuit(files[Game],ordinaryLimit);
+            PreferRunResources(files[Game],ordinaryLimit);
             log("BOOT interpreter: skipped PrewarmJit call (verified)");
-            log($"PRELOAD ordinary request limit={OrdinaryRequestLimit} verified");
+            log($"PRELOAD ordinary request limit={ordinaryLimit} verified");
+            log("PRELOAD PRIORITY RunSet before CommonAssets verified");
             log("QUIT iOS test exit route verified");
         }
         files.Remove(Api);
