@@ -15,6 +15,8 @@ public partial class BootLogger : Logger
     private int _critical, _lines, _uidFallbacks, _engineLines;
     private readonly System.Collections.Generic.Dictionary<string,int> _repeats = new();
     private string _missing, _lastScene;
+    private sealed record AssetMiss(string Message,long At);
+    private AssetMiss _recentAssetMiss;
     public string MissingApi => Volatile.Read(ref _missing);
     private readonly object _gate = new();
 
@@ -32,6 +34,12 @@ public partial class BootLogger : Logger
 
     public void Write(string line) => Append(line,false);
     public void WriteQuit(string line) => Append(line,false,true);
+    public string RecentAssetMiss()
+    {
+        var miss=Volatile.Read(ref _recentAssetMiss);
+        return miss==null ? "lastAssetMiss=none" :
+            $"lastAssetMissAgeMs={System.Environment.TickCount64-miss.At} lastAssetMiss={miss.Message}";
+    }
 
     private void Append(string line,bool critical,bool play=false)
     {
@@ -62,13 +70,18 @@ public partial class BootLogger : Logger
             WriteQuit(message.TrimEnd());
             return;
         }
-        if (message.Contains("Asset not cached: res://scenes/") && message.Length<512)
+        if (message.Contains("Asset not cached: res://") && message.Length<512)
         {
-            Volatile.Write(ref _lastScene,message.Trim());
-            if (message.Contains("/rooms/") || message.Contains("/events/") || message.Contains("/encounters/"))
+            string detail=message.Trim();
+            Volatile.Write(ref _recentAssetMiss,new AssetMiss(detail,System.Environment.TickCount64));
+            if (message.Contains("Asset not cached: res://scenes/"))
             {
-                Play(message);
-                return;
+                Volatile.Write(ref _lastScene,detail);
+                if (message.Contains("/rooms/") || message.Contains("/events/") || message.Contains("/encounters/"))
+                {
+                    Play(message);
+                    return;
+                }
             }
         }
         // Log callbacks may run on a worker. Change preload policy only on the main thread.

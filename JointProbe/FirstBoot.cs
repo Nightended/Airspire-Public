@@ -129,11 +129,12 @@ internal static partial class CodeProbe
             .GetProperty("Enabled",BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
         if (preload == null || preload.PropertyType != typeof(bool) || !preload.CanWrite || !preload.CanRead)
             throw new InvalidDataException("PRELOAD SWITCH");
+        PreloadTrace? trace=null;
         if (interpreterBoot)
         {
             try
             {
-                var trace = PreloadTrace.Bind(game,parent.LogPreload,parent.BootFootprint,parent.BootAvailable,
+                trace = PreloadTrace.Bind(game,parent.LogPreload,parent.BootFootprint,parent.BootAvailable,
                     takeResume:parent.TakeResumePreloadRequest);
                 parent.WatchPreload = trace.Sample;
                 parent.LogPreload("PRELOAD QUEUE observer ready");
@@ -228,6 +229,23 @@ internal static partial class CodeProbe
             if (!limited) log("PRELOAD unchanged: essential completion signal missing");
             if (limited && interpreterBoot && parent.StagedPreload && !parent.BootMemoryWarning)
             {
+                if (trace!=null)
+                {
+                    try
+                    {
+                        // Read only the original menu's already loaded save result.
+                        // A valid Continue run does not need the menu's bulk Common
+                        // preload to finish before the character session is queued.
+                        var result=main.GetType().GetField("_readRunSaveResult",BindingFlags.Instance|BindingFlags.NonPublic)?.GetValue(main);
+                        if (result!=null && result.GetType().GetProperty("Success")?.GetValue(result) is true &&
+                            result.GetType().GetProperty("SaveData")?.GetValue(result)!=null)
+                        {
+                            trace.DeferStartupCommon();
+                            parent.LogPreload("PRELOAD PRIORITY startup saved run Common will yield");
+                        }
+                    }
+                    catch (Exception ex) { parent.LogPreload("PRELOAD PRIORITY startup check unavailable "+ex.GetType().Name); }
+                }
                 preload.SetValue(null,true);
                 if (preload.GetValue(null) is not true) throw new InvalidDataException("PRELOAD RESTORE");
                 parent.StopPreload = () => preload.SetValue(null,false);
@@ -251,11 +269,13 @@ internal static partial class CodeProbe
         static object? Get(object? obj,string name) => obj?.GetType()
             .GetProperty(name,BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic)?.GetValue(obj);
         var run=Instance("Runs.RunManager");
-        var room=Get(Get(run,"State"),"CurrentRoom");
+        var runState=Get(run,"State");
+        var room=Get(runState,"CurrentRoom");
         var combat=Instance("Combat.CombatManager");
         var queue=Get(run,"ActionExecutor");
         var model=Get(room,"Encounter") ?? Get(room,"CanonicalEvent");
-        string state=$"room={room?.GetType().Name} model={model?.GetType().Name} changing={Get(run,"IsChangingRooms")} combat={Get(combat,"IsInProgress")}";
+        string state=$"room={room?.GetType().Name} model={model?.GetType().Name} changing={Get(run,"IsChangingRooms")} combat={Get(combat,"IsInProgress")}"+
+            $" floor={Get(runState,"TotalFloor")} actIndex={Get(runState,"CurrentActIndex")} actFloor={Get(runState,"ActFloor")}";
         if (Get(combat,"IsInProgress") is not true && Get(combat,"IsStarting") is not true) return state;
         var hand=Instance("Nodes.Combat.NPlayerHand");
         int count=Get(hand,"CardHolderContainer") is Node holder && GodotObject.IsInstanceValid(holder) ? holder.GetChildCount() : -1;

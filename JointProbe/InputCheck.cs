@@ -1,7 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
+using System.Threading;
+using System.Threading.Tasks;
 
 // Read-only compatibility check. Never accept paths or expected hashes from the drop folder.
 internal static class InputCheck
@@ -17,6 +20,7 @@ internal static class InputCheck
     };
 
     internal static IEnumerator<string> Start(string documents) => Scan(documents, Windows).GetEnumerator();
+    internal static BackgroundInputScan StartBackground(string documents) => new(Scan(documents,Windows));
 
     private static FileAttributes Attributes(string path, string name)
     {
@@ -45,7 +49,7 @@ internal static class InputCheck
         return file.LastWriteTimeUtc;
     }
 
-    // Each yield returns control to Godot. Disposal also closes a partially read pack.
+    // Each yield is a progress/cancellation boundary. Disposal closes a partially read pack.
     internal static IEnumerable<string> Scan(string documents, (long Size, string Digest)[] pins)
     {
         if (string.IsNullOrEmpty(documents) || !Path.IsPathFullyQualified(documents))
@@ -80,6 +84,53 @@ internal static class InputCheck
             if (Inspect(documents, i, pins[i].Size) != stamps[i])
                 throw new InvalidDataException("CHANGED " + Names[i]);
     }
+}
+
+// The worker only reads files and publishes progress. The main thread alone
+// handles success, failure, cancellation and mounting the verified pack.
+internal sealed class BackgroundInputScan : IDisposable
+{
+    private readonly Task _worker;
+    private readonly long _started=Environment.TickCount64;
+    private long _finished=-1;
+    private int _cancelled;
+    private string _progress="Checking folder...";
+    private ExceptionDispatchInfo? _failure;
+
+    internal BackgroundInputScan(IEnumerable<string> steps)
+    {
+        _worker=Task.Run(() => {
+            try
+            {
+                using var scan=steps.GetEnumerator();
+                while (Volatile.Read(ref _cancelled)==0 && scan.MoveNext())
+                    Volatile.Write(ref _progress,scan.Current);
+            }
+            catch (Exception error) { _failure=ExceptionDispatchInfo.Capture(error); }
+            finally { Volatile.Write(ref _finished,Environment.TickCount64); }
+        });
+    }
+
+    internal string Current => Volatile.Read(ref _progress);
+    internal bool IsCompleted => _worker.IsCompleted;
+    internal long ElapsedMs
+    {
+        get
+        {
+            long finished=Volatile.Read(ref _finished);
+            return (finished<0 ? Environment.TickCount64 : finished)-_started;
+        }
+    }
+
+    internal void Complete()
+    {
+        if (!IsCompleted) throw new InvalidOperationException("Verification still running");
+        _worker.GetAwaiter().GetResult();
+        if (Volatile.Read(ref _cancelled)!=0) throw new OperationCanceledException();
+        _failure?.Throw();
+    }
+
+    public void Dispose() => Interlocked.Exchange(ref _cancelled,1);
 }
 
 // Only the lab's default directory can be archived, and only after explicit consent.

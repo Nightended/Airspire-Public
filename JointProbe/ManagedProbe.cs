@@ -189,6 +189,7 @@ public partial class ManagedProbe : Control
         System.IO.File.AppendAllText(path, $"\n{DateTime.UtcNow:O} {Lab.Label} START\n");
         _bootLog = new BootLogger { LogFile = path };
         OS.AddLogger(_bootLog);
+        if (_lastInputScanMs>=0) _bootLog.Write($"VERIFY full SHA-256 background ms={_lastInputScanMs}");
         var data = ProjectSettings.GlobalizePath("user://");
         _bootLog.Write(LabProfile.HasDefault(data) ? "PROFILE resume default" : "PROFILE new default");
         string plugins = lab.Call("boot_plugins").AsString();
@@ -291,7 +292,8 @@ public partial class ManagedProbe : Control
     private Node _gpuProbe;
     private ulong _gpuStarted;
     private string _documents;
-    private System.Collections.Generic.IEnumerator<string> _scan;
+    private BackgroundInputScan _scan;
+    private long _lastInputScanMs=-1;
     private const string ScanHeader = "Read-only check   /   " + InputCheck.Profile + "\nAirspire Lab / Game\n";
 
     private void ToggleScan()
@@ -307,13 +309,18 @@ public partial class ManagedProbe : Control
         _wantPack = mount;
         _packButton.Disabled = true;
         _documents = OS.GetEnvironment("AIRSPIRE_DOCUMENTS");
-        _scan = InputCheck.Start(_documents);
+        _lastInputScanMs=-1;
+        _scan = InputCheck.StartBackground(_documents);
         _check.Text = "Cancel";
         _status.Text = ScanHeader + "Checking folder...";
+        LogInput("VERIFY start background full SHA-256");
     }
 
     private void EndScan(string result)
     {
+        long elapsed=_scan?.ElapsedMs ?? -1;
+        if (_bootScan && _scan?.IsCompleted==true && result.StartsWith("MATCH",StringComparison.Ordinal))
+            _lastInputScanMs=elapsed;
         _scan?.Dispose();
         _scan = null;
         _check.Text = "Check files";
@@ -324,7 +331,7 @@ public partial class ManagedProbe : Control
         _bootScan = false;
         _status.Text = ScanHeader + result;
         GD.Print(_status.Text);
-        LogInput(result);
+        LogInput(elapsed>=0 ? result+$"\nVERIFY elapsedMs={elapsed} background=true" : result);
     }
 
     private void LogInput(string result)
@@ -614,7 +621,10 @@ public partial class ManagedProbe : Control
                 {
                     string state=PlayState();
                     if (state!=_lastPlayState || slow)
-                        _bootLog.Play($"PLAY gapMs={(_lastPlayTick==0?0:now-_lastPlayTick)} bytes={BootFootprint()} {state}");
+                    {
+                        string detail=slow ? $" availableBytes={BootAvailable()} {_bootLog.RecentAssetMiss()}" : "";
+                        _bootLog.Play($"PLAY gapMs={(_lastPlayTick==0?0:now-_lastPlayTick)} bytes={BootFootprint()} {state}{detail}");
+                    }
                     _lastPlayState=state;
                 }
                 catch (Exception e)
@@ -711,24 +721,21 @@ public partial class ManagedProbe : Control
         if (_scan == null) return;
         try
         {
-            ulong start = Time.GetTicksUsec();
-            do
+            if (!_scan.IsCompleted)
             {
-                if (!_scan.MoveNext())
-                {
-                    if (_bootScan)
-                    {
-                        EndScan("MATCH 3/3   Starting...");
-                        try { ConfirmProfileAndLaunch(); }
-                        catch (Exception ex) { BootError(ex); }
-                        return;
-                    }
-                    string detail = _wantPack ? MountVerifiedPack() : "No files installed or executed.";
-                    EndScan("MATCH   3/3   SHA-256 OK\n" + detail);
-                    return;
-                }
-            } while (Time.GetTicksUsec() - start < 4000);
-            _status.Text = ScanHeader + _scan.Current;
+                _status.Text = ScanHeader + _scan.Current;
+                return;
+            }
+            _scan.Complete();
+            if (_bootScan)
+            {
+                EndScan("MATCH 3/3   Starting...");
+                try { ConfirmProfileAndLaunch(); }
+                catch (Exception ex) { BootError(ex); }
+                return;
+            }
+            string detail = _wantPack ? MountVerifiedPack() : "No files installed or executed.";
+            EndScan("MATCH   3/3   SHA-256 OK\n" + detail);
         }
         catch (Exception ex)
         {

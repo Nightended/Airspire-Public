@@ -71,7 +71,7 @@ def stage_sdk(work, editor):
 
 def identity():
     version, label = runpy.run_path(str(PROBE / "generate-build-identity.py"))["choose"](os.environ)
-    return version, label.replace("M2.4", "M2.11")
+    return version, label.replace("M2.4", "M2.12")
 
 
 def pck(key):

@@ -13,6 +13,7 @@ internal static class PreloadCacheTests
         Cache();
         Queue();
         Priority();
+        StartupPriority();
         Console.WriteLine("Overlay cache, preload queue and foreground priority controls passed");
     }
 
@@ -181,6 +182,31 @@ internal static class PreloadCacheTests
         clock=300;
         trace.Sample();
         if (lines.Count(l=>l.Contains("Common yielded"))!=3) throw new Exception("Repeated priority mutation");
+    }
+
+    private static void StartupPriority()
+    {
+        var loader=MegaCrit.Sts2.Core.Nodes.NAssetLoader.Create();
+        var initial=new MegaCrit.Sts2.Core.Assets.AssetLoadingSession("Common",6,3);
+        var later=new MegaCrit.Sts2.Core.Assets.AssetLoadingSession("Common",5,2);
+        var lines=new List<string>();
+        long clock=0;
+        var trace=PreloadTrace.Bind(typeof(PreloadCacheTests).Assembly,lines.Add,()=>1000,()=>2000,()=>clock);
+        trace.DeferStartupCommon();
+        loader.Enqueue(initial);
+        loader.Activate();
+        initial.StartTwo();
+        trace.Sample();
+        if (initial.Pending!=0 || initial.VfxPending!=0 || initial.InFlight!=2 || initial.IsCompleted ||
+            !lines.Any(l=>l.Contains("Common yielded reason=startup saved run ordinary=4 vfx=3 inFlight=2")))
+            throw new Exception("Startup Common did not yield safely");
+        initial.Finish();
+        loader.Enqueue(later);
+        loader.Activate();
+        clock=100;
+        trace.Sample();
+        if (later.Pending!=5 || later.VfxPending!=2 || lines.Count(l=>l.Contains("Common yielded"))!=1)
+            throw new Exception("Startup deferral repeated on a later Common session");
     }
 }
 

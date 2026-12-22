@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
+using System.Threading;
 
 internal static class InputTests
 {
@@ -39,6 +41,18 @@ internal static class InputTests
         string PathAt(int n) => Path.Combine(game, InputCheck.Names[n]);
         var pins = new (long Size, string Digest)[3];
         void Verify() { foreach (var step in InputCheck.Scan(docs, pins)) { } }
+        void Wait(BackgroundInputScan scan)
+        {
+            if (!SpinWait.SpinUntil(()=>scan.IsCompleted,TimeSpan.FromSeconds(10)))
+                throw new Exception("Background verification timeout");
+        }
+        void VerifyBackground()
+        {
+            using var scan=new BackgroundInputScan(InputCheck.Scan(docs,pins));
+            Wait(scan);
+            scan.Complete();
+            if (!scan.Current.EndsWith("100%",StringComparison.Ordinal)) throw new Exception("Background progress incomplete");
+        }
         void Reject(string reason, Action test)
         {
             try { test(); }
@@ -106,6 +120,35 @@ internal static class InputTests
                 pins[i] = (bytes.Length, Convert.ToHexString(SHA256.HashData(bytes)));
             }
             Verify();
+            VerifyBackground();
+            using (var entered=new ManualResetEventSlim())
+            using (var release=new ManualResetEventSlim())
+            using (var closed=new ManualResetEventSlim())
+            {
+                IEnumerable<string> Blocked()
+                {
+                    try
+                    {
+                        using var file=File.OpenRead(PathAt(2));
+                        entered.Set();
+                        if (!release.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("Cancellation test gate");
+                        yield return "progress";
+                    }
+                    finally { closed.Set(); }
+                }
+                using var cancelled=new BackgroundInputScan(Blocked());
+                try
+                {
+                    if (!entered.Wait(TimeSpan.FromSeconds(5))) throw new Exception("Verification worker did not start");
+                    cancelled.Dispose();
+                }
+                finally { release.Set(); }
+                Wait(cancelled);
+                try { cancelled.Complete(); throw new Exception("Cancelled verification accepted"); }
+                catch (OperationCanceledException) { }
+                if (!closed.IsSet) throw new Exception("Cancelled verification did not dispose reader");
+            }
+            VerifyBackground();
             using (var scan = InputCheck.Scan(docs, pins).GetEnumerator())
             {
                 while (scan.MoveNext() && !scan.Current.EndsWith("49%", StringComparison.Ordinal)) { }
@@ -115,6 +158,7 @@ internal static class InputTests
             byte[] original = File.ReadAllBytes(PathAt(1));
             File.WriteAllBytes(PathAt(1), new byte[original.Length]);
             Reject("SHA256 MISMATCH", Verify);
+            Reject("SHA256 MISMATCH", VerifyBackground);
             File.WriteAllBytes(PathAt(1), original);
             File.AppendAllText(PathAt(0), "x");
             Reject("SIZE", Verify);

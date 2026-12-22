@@ -34,6 +34,7 @@ internal sealed class PreloadTrace
     private object? _active;
     private long _nextSample;
     private int _nextId, _lastWaiting = -1;
+    private bool _deferStartupCommon;
 
     private static FieldInfo Field(Type owner, string name, bool isStatic = false) =>
         owner.GetField(name, BindingFlags.NonPublic | (isStatic ? BindingFlags.Static : BindingFlags.Instance))
@@ -88,12 +89,16 @@ internal sealed class PreloadTrace
 
     private bool Completed(object value) => (bool)_completed.GetValue(value)!;
 
+    internal void DeferStartupCommon() => _deferStartupCommon=true;
+
+    private bool IsCommonSession(object value) => (string?)_name.GetValue(value)=="Common" && !Completed(value);
+
     private bool IsRunSession(object value) =>
         ((string?)_name.GetValue(value))?.StartsWith("characters=",StringComparison.Ordinal)==true && !Completed(value);
 
     private void YieldCommon(object value, string reason)
     {
-        if ((string?)_name.GetValue(value)!="Common" || Completed(value)) return;
+        if (!IsCommonSession(value)) return;
         var pending=(Queue<string>)_pending.GetValue(value)!;
         var vfx=(Queue<string>)_vfx.GetValue(value)!;
         if (pending.Count==0 && vfx.Count==0) return;
@@ -112,6 +117,19 @@ internal sealed class PreloadTrace
     private void Prioritize(List<object> waiting, object? active, bool resume)
     {
         int foreground=waiting.FindIndex(IsRunSession);
+        if (_deferStartupCommon)
+        {
+            if (resume || foreground>=0) _deferStartupCommon=false;
+            else
+            {
+                object? common=active!=null && IsCommonSession(active) ? active : waiting.Find(IsCommonSession);
+                if (common!=null)
+                {
+                    _deferStartupCommon=false;
+                    YieldCommon(common,"startup saved run");
+                }
+            }
+        }
         if (!resume && foreground<0) return;
         string reason=resume ? "continue" : "foreground queued";
         if (active!=null) YieldCommon(active,reason);
