@@ -98,6 +98,9 @@ public partial class ManagedProbe : Control
         _preloadLimit.AddItem("2 requests",2);
         _preloadLimit.Selected=1;
         AddChild(_preloadLimit);
+        _performanceHudToggle=new CheckButton {Text="Perf HUD",Position=new Vector2(482,408),Size=new Vector2(126,40)};
+        _performanceHudToggle.TooltipText="Show available process memory and frames per second during play.";
+        AddChild(_performanceHudToggle);
         _preload.ButtonPressed=true;
         _warm.ButtonPressed=true;
         _noParticles.ButtonPressed=true;
@@ -246,7 +249,7 @@ public partial class ManagedProbe : Control
             if (child is CanvasItem item) item.Hide();
         if (_sampleBoot != IntPtr.Zero) ((delegate* unmanaged<void>)_sampleBoot)();
         _bootLog.Write("Before textures footprint bytes=" + ReadFootprint());
-        _bootLog.Write($"OPTIONS early={_delayDraw.ButtonPressed} particlesOff={_noParticles.ButtonPressed} backgroundOff={_noBackground.ButtonPressed} warm={_warm.ButtonPressed} stagedPreload={StagedPreload} ordinaryLimit={PreloadRequestLimit}");
+        _bootLog.Write($"OPTIONS early={_delayDraw.ButtonPressed} particlesOff={_noParticles.ButtonPressed} backgroundOff={_noBackground.ButtonPressed} warm={_warm.ButtonPressed} stagedPreload={StagedPreload} ordinaryLimit={PreloadRequestLimit} perfHud={_performanceHudToggle.ButtonPressed}");
         _textures = PrepareEffects().GetEnumerator();
     }
 
@@ -274,7 +277,41 @@ public partial class ManagedProbe : Control
         _bootStatus.Text = report;
         _bootLog.Write(report);
         if (result != 1 || WatchStartup == null) throw new InvalidDataException(report);
+        if (_performanceHudToggle.ButtonPressed) AttachPerformanceHud((CanvasLayer)_bootStatus.GetParent());
         _bootLog.Write("Observation started, task callback installed");
+    }
+
+    private Label _performanceHud;
+    private ulong _nextPerformanceHud;
+
+    private void AttachPerformanceHud(CanvasLayer layer)
+    {
+        _performanceHud=new Label {
+            Name="AirspirePerformanceHUD", MouseFilter=MouseFilterEnum.Ignore,
+            HorizontalAlignment=HorizontalAlignment.Right
+        };
+        _performanceHud.AddThemeFontSizeOverride("font_size",22);
+        _performanceHud.AddThemeColorOverride("font_color",Colors.White);
+        _performanceHud.AddThemeColorOverride("font_outline_color",Colors.Black);
+        _performanceHud.AddThemeConstantOverride("outline_size",5);
+        layer.AddChild(_performanceHud);
+        _performanceHud.SetAnchorsAndOffsetsPreset(LayoutPreset.TopRight);
+        _performanceHud.OffsetLeft=-320;
+        _performanceHud.OffsetRight=-16;
+        _performanceHud.OffsetTop=12;
+        _performanceHud.OffsetBottom=42;
+        UpdatePerformanceHud();
+    }
+
+    private void UpdatePerformanceHud()
+    {
+        if (_performanceHud==null) return;
+        ulong now=Time.GetTicksMsec();
+        if (now<_nextPerformanceHud) return;
+        _nextPerformanceHud=now+250;
+        long available=BootAvailable();
+        string memory=available<0 ? "n/a" : $"{available/1048576} MiB";
+        _performanceHud.Text=$"Avail {memory}   |   FPS {Engine.GetFramesPerSecond():F0}";
     }
 
     private void BootError(Exception error)
@@ -395,7 +432,7 @@ public partial class ManagedProbe : Control
     public Func<string> PlayState;
     private ulong _nextPlaySample, _lastPlayTick;
     private string _lastPlayState;
-    private CheckButton _preload, _delayDraw, _noParticles, _noBackground, _warm;
+    private CheckButton _preload, _delayDraw, _noParticles, _noBackground, _warm, _performanceHudToggle;
     private OptionButton _preloadLimit;
     private ResourceTrace _resources;
     private bool _held, _drawingTrace;
@@ -583,6 +620,7 @@ public partial class ManagedProbe : Control
 
     public override void _Process(double delta)
     {
+        UpdatePerformanceHud();
         if (BootVerified && _bootLog != null && _bootLog.TakeTestQuitRequest() && OS.HasFeature("ios"))
         {
             if (_bootLog.SaveError)
@@ -745,6 +783,8 @@ public partial class ManagedProbe : Control
 
     public override void _ExitTree()
     {
+        if (GodotObject.IsInstanceValid(_performanceHud)) _performanceHud.QueueFree();
+        _performanceHud=null;
         _textures?.Dispose();
         EndTrace();
         if (_bootLog != null) OS.RemoveLogger(_bootLog);
