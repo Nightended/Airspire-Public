@@ -568,6 +568,18 @@ public partial class ManagedProbe : Control
 
     public override void _Process(double delta)
     {
+        if (BootVerified && _bootLog != null && _bootLog.TakeTestQuitRequest() && OS.HasFeature("ios"))
+        {
+            if (_bootLog.SaveError)
+            {
+                _bootLog.WriteQuit("QUIT blocked by reported save error");
+                _bootStatus.Text = "SAVE ERROR / EXIT CANCELLED";
+                _bootStatus.Show();
+                return;
+            }
+            _bootLog.WriteQuit("QUIT test process exit code=0");
+            System.Environment.Exit(0);
+        }
         if (StopPreload!=null && BootMemoryWarning)
         {
             try { StopPreload(); LogPreload("PRELOAD memory warning: future sessions on demand"); }

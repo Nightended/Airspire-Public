@@ -75,6 +75,23 @@ internal static partial class CodeProbe
             throw new InvalidDataException("QUEUE RESULT");
     }
 
+    // The original NGame.Quit saves settings and profile data and clears its
+    // caches before the final SceneTree.Quit(0), which does not exit on iOS.
+    // Signal the local host at that exact point using GD.Print and an existing
+    // user string. The host checks for reported save failures before exiting.
+    internal static void RouteTestQuit(byte[] image)
+    {
+        const int offset = 0x16d2f0;
+        if (!SHA256.HashData(image).AsSpan().SequenceEqual(Convert.FromHexString(
+            "9e7084de94745a574b648c63b9b9d382038d0a5be044b197b36720a714eeea2d")) ||
+            !image.AsSpan(offset,13).SequenceEqual(Convert.FromHexString("0228611d000a166ff41c000a2a")))
+            throw new InvalidDataException("QUIT SOURCE");
+        Convert.FromHexString("72a5d80470289b19000a00002a").CopyTo(image,offset);
+        if (!SHA256.HashData(image).AsSpan().SequenceEqual(Convert.FromHexString(
+            "a2be2e2acb338e25145ff5c374f6e1699c6e76b386389fa139eacad8666f80b4")))
+            throw new InvalidDataException("QUIT RESULT");
+    }
+
     internal static void CheckGuard()
     {
         var folder = Directory.CreateTempSubdirectory("airspire-pin-");

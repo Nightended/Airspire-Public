@@ -4,11 +4,13 @@ using System.Threading;
 
 public partial class BootLogger : Logger
 {
+    private const string TestQuitMarker = "Quitting game with exit code";
     public string LogFile = "";
-    private int _startupFailed, _essentials, _saveError;
+    private int _startupFailed, _essentials, _saveError, _testQuit;
     public bool EssentialsLoaded => Volatile.Read(ref _essentials) != 0;
     public bool SaveError => Volatile.Read(ref _saveError) != 0;
     public bool StartupFailed => Volatile.Read(ref _startupFailed) != 0;
+    public bool TakeTestQuitRequest() => Interlocked.Exchange(ref _testQuit,0) != 0;
     private int _critical, _lines, _uidFallbacks, _engineLines;
     private readonly System.Collections.Generic.Dictionary<string,int> _repeats = new();
     private string _missing, _lastScene;
@@ -28,6 +30,7 @@ public partial class BootLogger : Logger
     }
 
     public void Write(string line) => Append(line,false);
+    public void WriteQuit(string line) => Append(line,false,true);
 
     private void Append(string line,bool critical,bool play=false)
     {
@@ -42,6 +45,22 @@ public partial class BootLogger : Logger
 
     public override void _LogMessage(string message, bool error)
     {
+        if (message.Contains("Failed to save", System.StringComparison.OrdinalIgnoreCase))
+            Interlocked.Exchange(ref _saveError,1);
+        if (!error && message.StartsWith(TestQuitMarker,System.StringComparison.Ordinal) &&
+            message.TrimEnd() == TestQuitMarker)
+        {
+            // Only the pinned, patched final call emits this unformatted marker.
+            WriteQuit("QUIT original save and cache cleanup calls returned");
+            Interlocked.Exchange(ref _testQuit,1);
+            return;
+        }
+        if (message.Contains("Quit button pressed") || message.Contains("Quit confirmed") ||
+            message.Contains("Quit cancelled") || message.Contains("NGame.Quit called"))
+        {
+            WriteQuit(message.TrimEnd());
+            return;
+        }
         if (message.Contains("Asset not cached: res://scenes/") && message.Length<512)
         {
             Volatile.Write(ref _lastScene,message.Trim());
@@ -54,8 +73,6 @@ public partial class BootLogger : Logger
         // Log callbacks may run on a worker. Change preload policy only on the main thread.
         if (message.Contains("Preloading 'MainMenuEssentials' Complete:", System.StringComparison.Ordinal))
             Interlocked.Exchange(ref _essentials,1);
-        if (message.Contains("Failed to save", System.StringComparison.OrdinalIgnoreCase))
-            Interlocked.Exchange(ref _saveError,1);
         if (message.Contains("Encountered error on game startup!", System.StringComparison.Ordinal))
             Interlocked.Exchange(ref _startupFailed,1);
         if (message.Contains("Preloading"))

@@ -77,8 +77,10 @@ internal static partial class CodeProbe
             // Inputs owns this byte array. No patched DLL is written to disk.
             SkipDesktopJitWarmup(files[Game]);
             LimitRequests(files[Game]);
+            RouteTestQuit(files[Game]);
             log("BOOT interpreter: skipped PrewarmJit call (verified)");
             log($"PRELOAD ordinary request limit={OrdinaryRequestLimit} verified");
+            log("QUIT iOS test exit route verified");
         }
         files.Remove(Api);
         var scope = new Scope(files, api);

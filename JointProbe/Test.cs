@@ -61,6 +61,33 @@ if (args.Length == 2 && args[0] == "--jit-plan")
         catch (InvalidDataException e) when (e.Message=="QUEUE SOURCE") { }
     }
     Console.WriteLine("AssetLoadingSession ordinary request limit 128 -> 2 verified");
+    static byte[] QuitCode(byte[] bytes)
+    {
+        using var pe = new PEReader(new MemoryStream(bytes,false));
+        var md = pe.GetMetadataReader();
+        var method = md.GetMethodDefinition(System.Reflection.Metadata.Ecma335.MetadataTokens.MethodDefinitionHandle(0x65cf));
+        var print = md.GetMemberReference(System.Reflection.Metadata.Ecma335.MetadataTokens.MemberReferenceHandle(0x199b));
+        var owner = md.GetTypeReference((TypeReferenceHandle)print.Parent);
+        if (md.GetString(method.Name)!="Quit" || md.GetString(md.GetTypeDefinition(method.GetDeclaringType()).Name)!="NGame" ||
+            md.GetString(print.Name)!="Print" || md.GetString(owner.Namespace)!="Godot" || md.GetString(owner.Name)!="GD" ||
+            !md.GetBlobBytes(print.Signature).AsSpan().SequenceEqual(new byte[]{0,1,1,0x0e}) ||
+            md.GetUserString(System.Reflection.Metadata.Ecma335.MetadataTokens.UserStringHandle(0x4d8a5))!="Quitting game with exit code ")
+            throw new Exception("Quit method or marker mismatch");
+        return pe.GetMethodBody(method.RelativeVirtualAddress).GetILBytes()!;
+    }
+    byte[] quit = QuitCode(source);
+    if (!quit.AsSpan(0x12c).SequenceEqual(Convert.FromHexString("0228611d000a166ff41c000a2a")))
+        throw new Exception("Unexpected quit tail");
+    Convert.FromHexString("72a5d80470289b19000a00002a").CopyTo(quit,0x12c);
+    CodeProbe.RouteTestQuit(warmupImage);
+    if (!QuitCode(warmupImage).AsSpan().SequenceEqual(quit) || !File.ReadAllBytes(args[1]).AsSpan().SequenceEqual(source))
+        throw new Exception("Quit patch modified original save or cleanup instructions");
+    foreach (byte[] invalid in new[]{source,warmupImage})
+    {
+        try { CodeProbe.RouteTestQuit(invalid); throw new Exception("Unexpected quit input"); }
+        catch (InvalidDataException e) when (e.Message=="QUIT SOURCE") { }
+    }
+    Console.WriteLine("NGame.Quit final call routed after unchanged save and cleanup instructions");
     Console.WriteLine("ExecuteDeferred IL_0060 verified, corrupt and repeated inputs rejected, source unchanged");
     return;
 }
