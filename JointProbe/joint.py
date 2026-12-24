@@ -299,7 +299,7 @@ def verify_unified(z, base, work):
         raise ValueError("unadapted GodotSharp")
 
 
-def verify(work, archive):
+def verify(work, archive, *, build_identity=None, native_pack=None):
     sample = work / NAME
     digest = sha(sample.read_bytes())
     proofs = {NAME: (sample.stat().st_size, digest.lower())}
@@ -320,7 +320,7 @@ def verify(work, archive):
         if any(Path(f).name.lower() in {n.lower() for n in proofs} for f in files):
             raise ValueError("sample bundled")
         info = plistlib.loads(z.read(base + "Info.plist"))
-        version, label = identity()
+        version, label = identity() if build_identity is None else build_identity
         if (info["CFBundleIdentifier"] != BUNDLE or info["CFBundleVersion"] != version or
                 not info.get("UIFileSharingEnabled") or not info.get("LSSupportsOpeningDocumentsInPlace")):
             raise ValueError("wrong host identity or sharing settings")
@@ -340,9 +340,9 @@ def verify(work, archive):
             raise ValueError("expected clean Godot main pack")
         native = {}
         verify_unified(z, base, work)
-        if os.getenv("AIRSPIRE_NATIVE") == "true":
+        if native_pack is not None or os.getenv("AIRSPIRE_NATIVE") == "true":
             from JointProbe import native_lab
-            native = native_lab.verify(z, base)
+            native = native_lab.verify(z, base, native_pack=native_pack)
         frameworks = [ENGINE, AOT]
         if (work / "AirspireAstc").is_file():
             if z.read(base + "AstcLicense.txt") != (work / "AstcLicense.txt").read_bytes():

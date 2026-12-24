@@ -126,6 +126,7 @@
 !/test_native_preflight.py
 !/JointProbe/native_samples.py
 !/JointProbe/native_lab.py
+!/JointProbe/repack_ios.py
 !/JointProbe/NativeNotices.txt
 !/JointProbe/NativeLab.gd
 !/JointProbe/AssetLab.gd

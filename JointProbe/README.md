@@ -6,6 +6,16 @@
 
 公开构建只验证软件包。iPad 上可单独验证合成场景 A → B → A、托管脚本回读和输入。Spine、FMOD 和原版游戏文件不随公开探针分发。
 
+## 本地补包与复现
+
+在仓库根目录执行下列命令。公开压缩包的 SHA-256 使用 Actions 发布的值，插件供体的 SHA-256 使用本地留存的已验证值。输出目录的上一级须已存在。补包会核验 Godot 绑定、三个插件和匹配的样本，生成未签名 IPA、样本 ZIP 和校验记录。
+
+```sh
+python -B -m JointProbe.repack_ios PUBLIC_ARTIFACT.zip LOCAL_DONOR.ipa NEW_OUTPUT_DIR --artifact-sha256 PUBLIC_SHA256 --donor-sha256 DONOR_SHA256
+```
+
+用同一份公开包和本地供体重做时，可加 `--expected-ipa-sha256 BASELINE_SHA256` 核对产物。Actions 将构建编号和尝试次数写入应用和样本。从同一提交重新构建后，使用新一轮的公开包与配套样本验收。
+
 ## M2.10 启动诊断
 
 `Staged preload` 默认开启。`1 request` 和 `2 requests` 选择普通资源队列的在途请求上限，默认 2。特效保留游戏原有队列。关闭预载开关可以对照后续按需加载。

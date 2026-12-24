@@ -19,14 +19,17 @@ TARGETS = {"spine": ("spine", "AirspireSpine", "libspine_godot"),
            "fmod": ("wrapper", "AirspireFmod", "libGodotFmod")}
 
 
+def extension_file(key, platform):
+    role, name, dll = TARGETS[key]
+    symbol = pre.ROLES[key][role][1:]
+    target = name + ".framework" if platform == "ios" else dll + ".windows.template_release.x86_64.dll"
+    return (f'[configuration]\nentry_symbol="{symbol}"\ncompatibility_minimum="4.5"\n'
+            f'[libraries]\n{platform}="res://{target}"\n').encode()
+
+
 def plugin_files(platform):
     files = {"samples/" + name: data for name, data in native_samples.make_samples().items()}
-    for key, (role, name, dll) in TARGETS.items():
-        symbol = pre.ROLES[key][role][1:]
-        target = name + ".framework" if platform == "ios" else dll + ".windows.template_release.x86_64.dll"
-        files[key + ".gdextension"] = (
-            f'[configuration]\nentry_symbol="{symbol}"\ncompatibility_minimum="4.5"\n'
-            f'[libraries]\n{platform}="res://{target}"\n').encode()
+    files.update({key + ".gdextension": extension_file(key, platform) for key in TARGETS})
     return files
 
 
@@ -64,7 +67,7 @@ def early_fmod(data):
     # successful extension load alone leaves FmodBus unknown to compiled scripts.
     files = unpack_host(data)
     additions = {".godot/extension_list.cfg": b"res://fmod.gdextension\n",
-                 "fmod.gdextension": plugin_files("ios")["fmod.gdextension"]}
+                 "fmod.gdextension": extension_file("fmod", "ios")}
     pre.require(not files.keys() & additions.keys(), "extension path conflict")
     files.update(additions)
     result = joint.pack_files(dict(sorted(files.items())))
@@ -160,11 +163,12 @@ def embed(folder, app, meta):
     shutil.copyfile(ROOT / "NativeNotices.txt", app / "NativeNotices.txt")
 
 
-def verify(z, base):
+def verify(z, base, *, native_pack=None):
     host = unpack_host(z.read(base + "iOS.pck"))
     pre.require(host.get(".godot/extension_list.cfg") == b"res://fmod.gdextension\n" and
-                host.get("fmod.gdextension") == plugin_files("ios")["fmod.gdextension"], "missing early FMOD")
-    pre.require(z.read(base + "Native.pck") == pack("ios"), "wrong synthetic pack")
+                host.get("fmod.gdextension") == extension_file("fmod", "ios"), "missing early FMOD")
+    expected_pack = pack("ios") if native_pack is None else native_pack
+    pre.require(z.read(base + "Native.pck") == expected_pack, "wrong synthetic pack")
     pre.require(z.read(base + "NativeNotices.txt") == (ROOT / "NativeNotices.txt").read_bytes(), "wrong notices")
     result = {}
     for key, (_, name, _) in TARGETS.items():
