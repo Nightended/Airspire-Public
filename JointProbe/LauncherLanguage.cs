@@ -181,6 +181,7 @@ internal sealed class LauncherLanguage
         ["Conflicting save ZIP paths"] = "存档 ZIP 路径冲突。",
         ["Boot needs native plugins and a clean launch. Restart app."] = "启动需要原生插件。请确认插件已补齐后重开应用。",
         ["Loading NGame"] = "正在启动游戏",
+        ["Switching to landscape..."] = "正在切换到横屏…",
         ["Checking folder..."] = "正在检查文件…",
         ["Read-only check"] = "只读校验",
         ["Import"] = "导入",

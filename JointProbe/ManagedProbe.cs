@@ -192,6 +192,7 @@ public partial class ManagedProbe : Control
     private long _sampleHigh;
     private Label _bootStatus;
     private System.Collections.Generic.IEnumerator<string> _textures;
+    private DisplayServer.ScreenOrientation? _launcherOrientation;
 
     private void BeginBoot()
     {
@@ -701,6 +702,7 @@ public partial class ManagedProbe : Control
         _packAttempted = true;
         _packButton.Disabled = true;
         PrepareBoot(_documents, _nativeLab);
+        BeginPhoneLandscape();
         // Keep diagnostics independent of the hidden probe and the game's fade.
         ProcessMode = ProcessModeEnum.Always;
         var layer = new CanvasLayer { Layer = 127, Name = "AirspireBootStatus" };
@@ -721,8 +723,30 @@ public partial class ManagedProbe : Control
         _textures = PrepareEffects().GetEnumerator();
     }
 
+    private unsafe void BeginPhoneLandscape()
+    {
+        if (!OS.HasFeature("ios")) return;
+        var engine = NativeLibrary.Load("@executable_path/Frameworks/AirspireEngine.framework/AirspireEngine");
+        var landscape = (delegate* unmanaged<int, int>)NativeLibrary.GetExport(engine, "airspire_phone_landscape");
+        if (landscape(0) == 0) return;
+        _launcherOrientation = DisplayServer.ScreenGetOrientation();
+        DisplayServer.ScreenSetOrientation(DisplayServer.ScreenOrientation.SensorLandscape);
+        _bootLog.Write($"DISPLAY iPhone landscape mask set geometryRequested={landscape(1) == 1}");
+    }
+
     private System.Collections.Generic.IEnumerable<string> PrepareEffects()
     {
+        if (_launcherOrientation.HasValue)
+        {
+            ulong deadline = Time.GetTicksMsec() + 1500;
+            var size = DisplayServer.WindowGetSize();
+            while (size.X <= size.Y && Time.GetTicksMsec() < deadline)
+            {
+                yield return "Switching to landscape...";
+                size = DisplayServer.WindowGetSize();
+            }
+            _bootLog.Write($"DISPLAY iPhone landscape window={size} confirmed={size.X > size.Y}");
+        }
         using (var work=MenuOverlay.Build(_documents,_bootLog.Write,_noParticles.ButtonPressed,_noBackground.ButtonPressed,_warm.ButtonPressed))
             while (work.MoveNext()) yield return work.Current;
         if (!_warm.ButtonPressed) yield break;
@@ -785,11 +809,19 @@ public partial class ManagedProbe : Control
     private void BootError(Exception error)
     {
         EndTrace();
+        RestoreLauncherOrientation();
         WatchStartup = null;
         _bootLog?.Write(error.ToString());
         string message = L("BOOT STOP") + "   " + _language.Detail(error.Message) + "\nAirspire-Boot.txt / Airspire-Code.txt";
         if (_bootStatus != null) _bootStatus.Text = message;
         _status.Text = message;
+    }
+
+    private void RestoreLauncherOrientation()
+    {
+        if (_launcherOrientation is not {} orientation) return;
+        _launcherOrientation = null;
+        DisplayServer.ScreenSetOrientation(orientation);
     }
 
     private Button _check, _packButton;
@@ -1315,6 +1347,7 @@ public partial class ManagedProbe : Control
                 if (_bootLog.StartupFailed)
                 {
                     WatchStartup = null;
+                    RestoreLauncherOrientation();
                     _bootStatus.Text = L("Startup failed / Airspire-Boot.txt");
                     EndTrace();
                     _bootLog.Write("Observation stopped: game reported startup failure");
@@ -1411,6 +1444,7 @@ public partial class ManagedProbe : Control
 
     public override void _ExitTree()
     {
+        RestoreLauncherOrientation();
         if (GodotObject.IsInstanceValid(_performanceHud)) _performanceHud.QueueFree();
         _performanceHud=null;
         _textures?.Dispose();

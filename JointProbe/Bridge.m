@@ -155,6 +155,30 @@ API int airspire_request(int input, int mode, char *output, int capacity, SceneM
     }
 }
 
+static UIWindow *airspire_active_window(void) {
+    UIApplication *application = UIApplication.sharedApplication;
+    for (UIScene *scene in application.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class] || scene.activationState != UISceneActivationStateForegroundActive) continue;
+        for (UIWindow *window in ((UIWindowScene *)scene).windows)
+            if (window.isKeyWindow) return window;
+    }
+    // The pinned Godot engine can also own a legacy app-delegate window.
+    return application.delegate.window;
+}
+
+API int airspire_phone_landscape(int request) {
+    if (!NSThread.isMainThread || UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPhone) return 0;
+    if (!request) return 1;
+    UIWindowScene *scene = airspire_active_window().windowScene;
+    if (!scene) return 0; // Godot still sets the view controller's landscape mask.
+    UIWindowSceneGeometryPreferencesIOS *preferences = [[UIWindowSceneGeometryPreferencesIOS alloc]
+        initWithInterfaceOrientations:UIInterfaceOrientationMaskLandscape];
+    [scene requestGeometryUpdateWithPreferences:preferences errorHandler:^(NSError *error) {
+        NSLog(@"Airspire orientation request failed (%@ %ld)", error.domain, (long)error.code);
+    }];
+    return 1;
+}
+
 // Only the selected inputs cross into our container.
 enum DocumentStatus { DocumentIdle, DocumentPicking, DocumentCopying, DocumentReady, DocumentCancelled, DocumentFailed };
 enum DocumentOperation { PickGame = 1, ImportSave, ExportSave };
@@ -284,13 +308,7 @@ API int airspire_documents(enum DocumentOperation operation, const char *path, c
         if (!name.isAbsolutePath || [name.pathExtension caseInsensitiveCompare:@"zip"] != NSOrderedSame) return -1;
         file = [NSURL fileURLWithPath:name isDirectory:NO];
     }
-    UIViewController *presenter = nil;
-    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-        if (![scene isKindOfClass:UIWindowScene.class] || scene.activationState != UISceneActivationStateForegroundActive) continue;
-        for (UIWindow *window in ((UIWindowScene *)scene).windows)
-            if (window.isKeyWindow) { presenter = window.rootViewController; break; }
-        if (presenter) break;
-    }
+    UIViewController *presenter = airspire_active_window().rootViewController;
     if (!presenter || presenter.presentedViewController) return -1;
     documentPicker = [AirspireDocumentPicker new];
     documentPicker.file = file;
