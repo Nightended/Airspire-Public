@@ -8,7 +8,7 @@
 
 ## iPhone 和 iPad 测试版
 
-日常构建沿用 `ipad`，应用名为 `Airspire Lab`。在 GitHub Actions 的 **Airspire Public CI → Run workflow** 选择 `device_family` 为 `universal`，下载名称含 `-universal-` 的产物。测试版 `Airspire Test` 面向 iOS / iPadOS 16.0 及以上的 arm64 设备。
+推送到 `main` 后会自动构建 `universal`。在 GitHub Actions 的 **Airspire Public CI → Run workflow** 手动构建时也默认选择 `universal`。下载名称含 `-universal-` 的产物。测试版 `Airspire Test` 面向 iOS / iPadOS 16.0 及以上的 arm64 设备。需要 iPad 专版 `Airspire Lab` 时，手动将 `device_family` 改为 `ipad`。
 
 测试版使用独立标识 `app.airspire.jointprobe.universal`。签名时保留与稳定版不同的标识，两版可在同一台 iPad 并存，各自使用独立的存档和缓存。将测试版配套的样本 ZIP 和本地测试输入放入文件 App 中的 `Airspire Test` 目录。
 
