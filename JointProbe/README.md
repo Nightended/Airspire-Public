@@ -38,7 +38,7 @@ python -B -m JointProbe.repack_ios PUBLIC_ARTIFACT.zip LOCAL_DONOR.ipa NEW_OUTPU
 
 ## 启动配置
 
-在 **Game files & saves → Launch configs** 选择配置并点 **Use selected**。**Default** 使用现有默认选项。**Diagnostics** 开启 Perf HUD 并关闭全量特效预热。选中的配置会写入本机，重开启动器后自动恢复。
+在首页点 **Presets**，选中配置可预览分阶段预加载、并发、特效预热和 Perf HUD，点 **Use selected** 启用。**Default** 使用现有默认选项。**Diagnostics** 开启 Perf HUD 并关闭全量特效预热。选中的配置会写入本机，重开启动器后自动恢复。
 
 先调整首页开关，再输入配置名，点 **Save home switches as new** 创建并启用一套配置。自定义配置可以用 **Update active from home** 保存后续调整。配置保存预载开关和 1／2 路并发、特效预热、菜单粒子和背景、菜单绘制暂停及 Perf HUD。首页临时改动会立即用于本次启动，保存后可在下次复用。同一份游戏文件和存档可以配合多套配置使用。
 

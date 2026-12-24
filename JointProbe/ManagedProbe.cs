@@ -113,9 +113,12 @@ public partial class ManagedProbe : Control
         _profiles=new OptionButton { Position=new Vector2(332,448),Size=new Vector2(274,32),FitToLongestItem=false };
         RefreshProfiles();
         AddChild(_profiles);
-        _localFiles = new Button { Text = "Game files & saves", Position = new Vector2(32,448), Size = new Vector2(274,32) };
+        _localFiles = new Button { Text = "Game files & saves", Position = new Vector2(32,448), Size = new Vector2(160,32) };
         _localFiles.Pressed += ShowLocalFiles;
         AddChild(_localFiles);
+        _presets = new Button { Text = "Presets", Position = new Vector2(200, 448), Size = new Vector2(106, 32) };
+        _presets.Pressed += () => ShowLaunchConfigs();
+        AddChild(_presets);
         AddCode("Unified", 378, 9);
         _check = new Button { Text = "Check files", Position = new Vector2(482, 319), Size = new Vector2(126, 40) };
         _check.Pressed += ToggleScan;
@@ -218,6 +221,7 @@ public partial class ManagedProbe : Control
     private Button _localFiles;
     private Task<string> _localOperation;
     private LaunchProfiles _launchProfiles;
+    private Button _presets;
     private string _launchConfigMessage = "";
     private string _localMessage = "";
     private const string CheckRecord = "user://Airspire-game-check.cfg";
@@ -430,16 +434,18 @@ public partial class ManagedProbe : Control
         return button;
     }
 
-    private void ShowLaunchConfigs(AcceptDialog page)
+    private void ShowLaunchConfigs(AcceptDialog page = null)
     {
+        if (_scan != null || _localOperation != null || _bootLog != null || _gpuProbe != null || _packAttempted) return;
         const int width = 400;
-        var dialog = new AcceptDialog { Title = "Launch configurations", OkButtonText = "Close" };
+        var dialog = new AcceptDialog { Title = "Launch presets", OkButtonText = "Close" };
         var content = new VBoxContainer { CustomMinimumSize = new Vector2(width, 0) };
         content.AddThemeConstantOverride("separation", 8);
         dialog.AddChild(content);
 
         var active = new Label { TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis };
         var choices = new OptionButton { FitToLongestItem = false, CustomMinimumSize = new Vector2(0, 36) };
+        var preview = new Label();
         var row = new HBoxContainer();
         var message = new Label {
             CustomMinimumSize = new Vector2(width, 0), AutowrapMode = TextServer.AutowrapMode.WordSmart
@@ -447,6 +453,7 @@ public partial class ManagedProbe : Control
         var name = new LineEdit { PlaceholderText = "New configuration name", MaxLength = 28 };
         content.AddChild(active);
         content.AddChild(choices);
+        content.AddChild(preview);
         content.AddChild(row);
         content.AddChild(name);
         var update = new Button { Text = "Update active from home" };
@@ -462,6 +469,14 @@ public partial class ManagedProbe : Control
         }, "Configuration saved and selected."));
         content.AddChild(message);
 
+        void Preview()
+        {
+            var options = _launchProfiles.Entries[choices.Selected].Options;
+            preview.Text = $"Staged preload {(options.StagedPreload ? "on" : "off")} · Concurrency {options.RequestLimit}" +
+                $"\nWarm all effects {(options.WarmEffects ? "on" : "off")} · Perf HUD {(options.PerfHud ? "on" : "off")}";
+        }
+        choices.ItemSelected += _ => Preview();
+
         void Refresh(string text)
         {
             choices.Clear();
@@ -472,6 +487,7 @@ public partial class ManagedProbe : Control
             }
             active.Text = LaunchConfigurationLabel();
             message.Text = text;
+            Preview();
             update.Disabled = _launchProfiles.Active.BuiltIn || ReadLaunchOptions() == _launchProfiles.Active.Options;
         }
         void Change(Action change, string success)
@@ -492,7 +508,7 @@ public partial class ManagedProbe : Control
         Refresh(_launchConfigMessage);
         dialog.Confirmed += dialog.QueueFree;
         dialog.Canceled += dialog.QueueFree;
-        page.AddChild(dialog);
+        (page as Node ?? this).AddChild(dialog);
         dialog.PopupCentered();
     }
 
@@ -533,6 +549,7 @@ public partial class ManagedProbe : Control
     private void StartLocalOperation(Func<string> operation)
     {
         _localFiles.Disabled = _check.Disabled = _packButton.Disabled = true;
+        _presets.Disabled = true;
         _status.Text = "Working with local saves...";
         _localOperation = Task.Run(operation);
     }
@@ -543,6 +560,7 @@ public partial class ManagedProbe : Control
         catch (Exception ex) { _localMessage = "Save operation failed\n" + Diagnose(ex); }
         _localOperation = null;
         _localFiles.Disabled = _check.Disabled = _packButton.Disabled = false;
+        _presets.Disabled = false;
         _status.Text = _localMessage;
         RefreshProfiles();
         ShowLocalFiles();
@@ -698,6 +716,7 @@ public partial class ManagedProbe : Control
         if (_bootLog != null || _scan != null || _localOperation != null || ((mount || replacement != null) && _packAttempted)) return;
         _profiles.Hide();
         _localFiles.Disabled = true;
+        _presets.Disabled = true;
         _replacementGame = replacement;
         _wantPack = mount;
         _packButton.Disabled = true;
@@ -720,6 +739,7 @@ public partial class ManagedProbe : Control
         _check.Disabled = _gpuProbe != null;
         _packButton.Disabled = _packAttempted && _packButton.Text != "Resources";
         _localFiles.Disabled = _packAttempted;
+        _presets.Disabled = _packAttempted;
         _profiles.Show();
         _wantPack = false;
         _bootScan = false;
