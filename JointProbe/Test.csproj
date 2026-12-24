@@ -7,6 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="System.Reflection.MetadataLoadContext" HintPath="$(MSBuildToolsPath)/System.Reflection.MetadataLoadContext.dll" />
-    <Compile Include="Test.cs;ParticlePlan.cs;ModelOrder.cs;PreloadTrace.cs;OverlayCache.cs;PreloadCacheTests.cs;CodeProbe.cs;GameCheck.cs;BindCheck.cs;InputCheck.cs;InputTests.cs;SaveZip.cs;BindingCheck.cs;RuntimeChecks.cs;Sample.cs;../InterpreterProbe/Generated/PinnedLoader.cs;../InterpreterProbe/Generated/Lab.cs" />
+    <Compile Include="Test.cs;ParticlePlan.cs;ModelOrder.cs;PreloadTrace.cs;OverlayCache.cs;PreloadCacheTests.cs;CodeProbe.cs;GameCheck.cs;BindCheck.cs;InputCheck.cs;InputTests.cs;SaveZip.cs;DiagnosticZip.cs;BindingCheck.cs;RuntimeChecks.cs;Sample.cs;../InterpreterProbe/Generated/PinnedLoader.cs;../InterpreterProbe/Generated/Lab.cs" />
   </ItemGroup>
 </Project>

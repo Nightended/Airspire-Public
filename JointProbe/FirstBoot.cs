@@ -149,13 +149,11 @@ internal static partial class CodeProbe
         var type = game.GetType(GameType,true)!;
         var startup = type.GetProperty("GameStartupComplete") ?? throw new MissingMemberException(GameType,"GameStartupComplete");
         var menu = type.GetProperty("MainMenu") ?? throw new MissingMemberException(GameType,"MainMenu");
-        root.ContentScaleSize = new Vector2I(1920,1080);
-        root.ContentScaleMode = Window.ContentScaleModeEnum.Viewport;
+        parent.ConfigureGameplayDisplay(root);
         root.Msaa2D = Viewport.Msaa.Disabled;
         root.Msaa3D = Viewport.Msaa.Disabled;
         root.UseHdr2D = false;
         Engine.MaxFps = 30;
-        root.ContentScaleAspect = Window.ContentScaleAspectEnum.Expand;
         log("BOOT loading " + ScenePath);
         using var scene = ResourceLoader.Load<PackedScene>(ScenePath) ?? throw new InvalidDataException("GAME SCENE");
         log("BOOT instantiating");
@@ -170,6 +168,7 @@ internal static partial class CodeProbe
         }
         finally { if (gameNode.GetParent() == null) gameNode.Free(); }
         if (!gameNode.IsInsideTree() || !gameNode.IsNodeReady()) throw new InvalidDataException("GAME NOT READY");
+        parent.AttachTouchAssist(gameNode);
         var task = startup.GetValue(gameNode) as Task ?? throw new InvalidDataException("STARTUP TASK");
         log("BOOT ready / watching GameStartupComplete");
         if (interpreterBoot) parent.MenuCounters = () => MenuCounters(game);

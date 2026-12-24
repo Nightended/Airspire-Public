@@ -1,0 +1,134 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.IO.Compression;
+using System.Text;
+using System.Text.RegularExpressions;
+
+internal static class DiagnosticZip
+{
+    private const int TailBytes = 4 * 1024 * 1024;
+    private sealed record Sample(long TimeMs, string Event, string Measurements);
+    private static readonly (string Event, Regex Pattern, string Fields)[] BootPatterns = {
+        ("launch", new(@"^(M[0-9]+(?:\.[0-9]+){1,2}) \| Build ([0-9]+\.[0-9]+) \| ([0-9a-f]{8}) START$"),
+            "milestone build revision"),
+        ("verify", new(@"^VERIFY full SHA-256 background ms=([0-9]+)$"), "elapsedMs"),
+        ("display", new(@"^DISPLAY phase=(launcher|menu) model=.+? os=.+? window=([0-9]+x[0-9]+) viewport=([0-9]+x[0-9]+) safeOrigin=-?[0-9]+,-?[0-9]+ safeSize=([0-9]+x[0-9]+)$"),
+            "phase window viewport safeSize"),
+        ("gameDisplay", new(@"^GAME DISPLAY layout=(Adaptive|Tablet4By3|Wide16By9) native=(True|False) touch=(True|False) readerScale=(100|120|140)$"),
+            "layout native touch readerScale"),
+        ("overlay", new(@"^OVERLAY (scenes|textures) (hit|miss) reason=.+ ms=([0-9]+)$"), "kind cache elapsedMs"),
+        ("warmCache", new(@"^WARM cache verified$"), ""),
+        ("warmBatch", new(@"^WARM complete batch=([0-9]+) ms=([0-9]+) draws=([0-9]+)$"), "batch elapsedMs draws"),
+        ("mount", new(@"^PACK mounted after file verification$"), ""),
+        ("firstDraw", new(@"^DRAW first complete us=([0-9]+)$"), "elapsedUs"),
+        ("render", new(@"^RENDER mode=(Viewport|CanvasItems) size=\(([0-9]+), ([0-9]+)\) window=\(([0-9]+), ([0-9]+)\) fpsLimit=([0-9]+) msaa=\w+/\w+ hdr=(True|False) textureBytes=([0-9]+) bufferBytes=([0-9]+)$"),
+            "mode baseWidth baseHeight windowWidth windowHeight fpsLimit hdr textureBytes bufferBytes"),
+        ("menu", new(@"^POST MENU \+([0-9]+)ms footprint bytes=(-?[0-9]+) sampledHigh=([0-9]+) managedBytes=([0-9]+) saveError=(True|False)$"),
+            "elapsedMs footprintBytes highBytes managedBytes saveError"),
+        ("memoryWarning", new(@"^OS memory warning footprint bytes=(-?[0-9]+)$"), "footprintBytes"),
+        ("play", new(@"^PLAY gapMs=([0-9]+) bytes=(-?[0-9]+)(?: |$)"), "gapMs footprintBytes"),
+        ("queue", new("^PRELOAD QUEUE (queued|active|finished|progress) id=([0-9]+) name=\"[^\"]+\" waiting=([0-9]+) pending=(-?[0-9]+) inFlight=(-?[0-9]+) finalizing=(-?[0-9]+) vfxPending=(-?[0-9]+) vfxActive=(True|False) loaded=([0-9]+) activeObservedMs=(-?[0-9]+) waitObservedMs=(-?[0-9]+) completed=(True|False) footprintBytes=(-?[0-9]+) availableBytes=(-?[0-9]+)$"),
+            "phase id waiting pending inFlight finalizing vfxPending vfxActive loaded activeMs waitMs completed footprintBytes availableBytes"),
+        ("queueIdle", new(@"^PRELOAD QUEUE idle waiting=([0-9]+)$"), "waiting")
+    };
+    private static readonly Regex MemoryPattern = new(@"^([0-9]{1,11}\.[0-9]{3}) ([0-9]+) ([0-9]+)$");
+    private static readonly Regex EnginePattern = new(@"^ENGINE ([0-9]{1,11}\.[0-9]{3}) (-?[0-9]+) (-?[0-9]+) (-?[0-9]+)$");
+
+    internal static string Export(string documents, string stagingRoot, bool forPicker)
+    {
+        if (string.IsNullOrEmpty(documents) || !Directory.Exists(documents))
+            throw new InvalidDataException("App folder unavailable");
+        var boot = new List<Sample>();
+        var memory = new List<Sample>();
+        long origin = long.MaxValue;
+        foreach (string line in Tail(documents, "Airspire-Boot.txt"))
+        {
+            int space = line.IndexOf(' ');
+            if (space < 0 || !DateTimeOffset.TryParseExact(line[..space], "O", CultureInfo.InvariantCulture,
+                    DateTimeStyles.None, out var stamp)) continue;
+            string message = line[(space + 1)..];
+            foreach (var (name, pattern, fields) in BootPatterns)
+            {
+                var match = pattern.Match(message);
+                if (!match.Success) continue;
+                Add(boot, stamp.ToUnixTimeMilliseconds(), name, fields, match, 1);
+                break;
+            }
+        }
+        foreach (string line in Tail(documents, "Airspire-Memory.txt"))
+        {
+            bool engine = line.StartsWith("ENGINE ", StringComparison.Ordinal);
+            var match = (engine ? EnginePattern : MemoryPattern).Match(line);
+            if (!match.Success || !decimal.TryParse(match.Groups[1].Value, NumberStyles.AllowDecimalPoint,
+                    CultureInfo.InvariantCulture, out decimal seconds)) continue;
+            Add(memory, (long)(seconds * 1000), engine ? "engine" : "process",
+                engine ? "metalBytes audioBytes audioHighBytes" : "footprintBytes availableBytes", match, 2);
+        }
+        if (origin == long.MaxValue) throw new InvalidDataException("No diagnostic samples to export.");
+
+        string stage = SaveZip.CreatePickerStaging(stagingRoot);
+        string nameInZip = $"Airspire-Diagnostics-{Guid.NewGuid():N}.zip";
+        string path = Path.Combine(stage, nameInZip);
+        bool retain = false;
+        try
+        {
+            using (var output = new FileStream(path, FileMode.CreateNew))
+            using (var zip = new ZipArchive(output, ZipArchiveMode.Create))
+            {
+                Report(zip, "boot.tsv", boot, origin);
+                Report(zip, "memory.tsv", memory, origin);
+            }
+            if (forPicker)
+            {
+                retain = true;
+                return path;
+            }
+            File.Move(path, Path.Combine(documents, nameInZip));
+            return nameInZip;
+        }
+        finally { if (!retain) SaveZip.RemoveTemporaryZip(path); }
+
+        void Add(List<Sample> records, long stamp, string kind, string fields, Match match, int firstGroup)
+        {
+            var keys = fields.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            var values = new StringBuilder();
+            for (int i = 0; i < keys.Length; i++)
+            {
+                if (i > 0) values.Append(' ');
+                values.Append(keys[i]).Append('=').Append(match.Groups[i + firstGroup].Value);
+            }
+            origin = Math.Min(origin, stamp);
+            records.Add(new Sample(stamp, kind, values.ToString()));
+        }
+    }
+
+    private static void Report(ZipArchive zip, string file, List<Sample> samples, long origin)
+    {
+        var entry = zip.CreateEntry(file);
+        // Use relative times in the data and a fixed ZIP entry date.
+        entry.LastWriteTime = new DateTimeOffset(1980, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        using var writer = new StreamWriter(entry.Open(), new UTF8Encoding(false));
+        writer.WriteLine("relative_ms\tevent\tmeasurements");
+        foreach (var sample in samples)
+            writer.WriteLine($"{(sample.TimeMs - origin).ToString(CultureInfo.InvariantCulture)}\t{sample.Event}\t{sample.Measurements}");
+    }
+
+    private static IEnumerable<string> Tail(string folder, string file)
+    {
+        string path = Path.Combine(folder, file);
+        var info = new FileInfo(path);
+        if (!info.Exists || (info.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Device)) != 0) yield break;
+        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        long end = input.Length;
+        input.Position = Math.Max(0, end - TailBytes);
+        bool partial = input.Position != 0;
+        var snapshot = new byte[(int)(end - input.Position)];
+        input.ReadExactly(snapshot);
+        using var reader = new StringReader(Encoding.UTF8.GetString(snapshot));
+        if (partial) reader.ReadLine();
+        while (reader.ReadLine() is { } line)
+            if (line.Length <= 4096) yield return line;
+    }
+}

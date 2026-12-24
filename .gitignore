@@ -104,6 +104,8 @@
 !/JointProbe/ManagedProbe.cs
 !/JointProbe/LaunchProfiles.cs
 !/JointProbe/LauncherLanguage.cs
+!/JointProbe/TouchAssist.cs
+!/JointProbe/DiagnosticZip.cs
 !/JointProbe/RoundNode.cs
 !/JointProbe/RoundTrip.cs
 !/JointProbe/DesktopRound.cs

@@ -7,6 +7,46 @@ using System.Threading;
 
 internal static class InputTests
 {
+    private static void CheckDiagnosticZip(string documents)
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(documents, "diagnostics")).FullName;
+        string boot = Path.Combine(folder, "Airspire-Boot.txt");
+        string memory = Path.Combine(folder, "Airspire-Memory.txt");
+        const string stamp = "2026-01-01T00:00:00.0000000Z ";
+        string bootText = stamp + "VERIFY full SHA-256 background ms=321\n" +
+            stamp + "DISPLAY phase=menu model=PRIVATE-DEVICE os=26.0 window=2048x1536 viewport=1920x1440 safeOrigin=0,0 safeSize=2048x1536\n" +
+            stamp + "PLAY gapMs=1000 bytes=1048576 seed=PRIVATE-SEED path=/PRIVATE-PATH\n" +
+            stamp + "PRELOAD QUEUE active id=1 name=\"PRIVATE-SESSION\" waiting=2 pending=3 inFlight=1 finalizing=0 " +
+            "vfxPending=0 vfxActive=False loaded=12 activeObservedMs=0 waitObservedMs=5 completed=False footprintBytes=200 availableBytes=300\n" +
+            stamp + "ENGINE /PRIVATE-PATH\n";
+        File.WriteAllText(boot, bootText);
+        File.WriteAllText(memory, "BOOT unix_seconds footprint_bytes available_bytes\n" +
+            "1767225600.500 10240 8192\nENGINE 1767225600.500 4096 -1 -1\n");
+        File.WriteAllText(Path.Combine(folder, "save.zip"), "PRIVATE-SAVE");
+
+        string path = DiagnosticZip.Export(folder, folder, forPicker: true);
+        try
+        {
+            using var zip = ZipFile.OpenRead(path);
+            string Read(string name)
+            {
+                using var reader = new StreamReader(zip.GetEntry(name)!.Open());
+                return reader.ReadToEnd();
+            }
+            string report = Read("boot.tsv");
+            string counters = Read("memory.tsv");
+            if (zip.Entries.Count != 2 || report.Contains("PRIVATE") || counters.Contains("1767225600") ||
+                !report.Contains("0\tverify\telapsedMs=321") || !report.Contains("viewport=1920x1440") ||
+                !report.Contains("queue\tphase=active id=1 waiting=2") ||
+                !counters.Contains("500\tprocess\tfootprintBytes=10240 availableBytes=8192") ||
+                !counters.Contains("500\tengine\tmetalBytes=4096"))
+                throw new Exception("Diagnostic ZIP leaked unapproved data or lost measurements");
+        }
+        finally { SaveZip.RemoveTemporaryZip(path); }
+        if (Directory.Exists(Path.GetDirectoryName(path)) || File.ReadAllText(boot) != bootText)
+            throw new Exception("Diagnostic export did not clean staging or changed the raw log");
+    }
+
     private static void CheckSaveZip(string documents)
     {
         string root = Directory.CreateDirectory(Path.Combine(documents, "save-zip-test")).FullName;
@@ -116,6 +156,7 @@ internal static class InputTests
         try
         {
             CheckSaveZip(docs);
+            CheckDiagnosticZip(docs);
             if (InputCheck.InputIssues(docs).Count != 4) throw new Exception("Missing input list incomplete");
             var header = new byte[52];
             void Put(int at, int value) => BitConverter.GetBytes(value).CopyTo(header,at);

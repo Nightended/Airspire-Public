@@ -3,8 +3,11 @@ using System.Collections.Generic;
 using System.IO;
 using Godot;
 
+internal enum GameLayout { Adaptive, Tablet4By3, Wide16By9 }
+
 internal readonly record struct LaunchOptions(bool PauseBeforeMenu, bool MenuParticlesOff,
-    bool AnimatedBackdropOff, bool WarmEffects, bool StagedPreload, int RequestLimit, bool PerfHud)
+    bool AnimatedBackdropOff, bool WarmEffects, bool StagedPreload, int RequestLimit, bool PerfHud,
+    GameLayout Layout = GameLayout.Adaptive, bool NativeGraphics = false, bool TouchAssist = false, int ReaderScale = 120)
 {
     internal static LaunchOptions Default => new(true, true, false, true, true, 2, false);
 }
@@ -41,6 +44,8 @@ internal sealed class LaunchProfiles
             var name = config.GetValue(id, "name", "").AsString();
             if (!ValidName(name) || _entries.Exists(item => SameName(item.Name, name))) continue;
             int limit = config.GetValue(id, "requests", 2).AsInt32();
+            int readerScale = config.GetValue(id, "reader_scale", 120).AsInt32();
+            var layout = (GameLayout)config.GetValue(id, "layout", 0).AsInt32();
             _entries.Add(new LaunchProfile(id, name, new LaunchOptions(
                 config.GetValue(id, "pause", true).AsBool(),
                 config.GetValue(id, "particles_off", true).AsBool(),
@@ -48,7 +53,11 @@ internal sealed class LaunchProfiles
                 config.GetValue(id, "warm_effects", true).AsBool(),
                 config.GetValue(id, "staged_preload", true).AsBool(),
                 limit == 1 ? 1 : 2,
-                config.GetValue(id, "perf_hud", false).AsBool())));
+                config.GetValue(id, "perf_hud", false).AsBool(),
+                Enum.IsDefined(layout) ? layout : GameLayout.Adaptive,
+                config.GetValue(id, "native_graphics", false).AsBool(),
+                config.GetValue(id, "touch_assist", false).AsBool(),
+                readerScale is 100 or 140 ? readerScale : 120)));
         }
 
         string active = config.GetValue(Selection, "active", "default").AsString();
@@ -94,6 +103,10 @@ internal sealed class LaunchProfiles
             config.SetValue(item.Id, "staged_preload", options.StagedPreload);
             config.SetValue(item.Id, "requests", options.RequestLimit);
             config.SetValue(item.Id, "perf_hud", options.PerfHud);
+            config.SetValue(item.Id, "layout", (int)options.Layout);
+            config.SetValue(item.Id, "native_graphics", options.NativeGraphics);
+            config.SetValue(item.Id, "touch_assist", options.TouchAssist);
+            config.SetValue(item.Id, "reader_scale", options.ReaderScale);
         }
 
         string temporary = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";

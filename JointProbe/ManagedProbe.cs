@@ -236,7 +236,9 @@ public partial class ManagedProbe : Control
     private Button _localFiles;
     private Task<string> _localOperation;
     private Action<string> _onLocalSuccess;
+    private string _localFailureLabel;
     private LaunchProfiles _launchProfiles;
+    private LaunchOptions _displayOptions = LaunchOptions.Default;
     private readonly LauncherLanguage _language = new();
     private readonly System.Collections.Generic.List<(Button Button, string English)> _homeLabels = new();
     private OptionButton _languageChoice;
@@ -317,7 +319,8 @@ public partial class ManagedProbe : Control
     }
 
     private LaunchOptions ReadLaunchOptions() => new(_delayDraw.ButtonPressed, _noParticles.ButtonPressed,
-        _noBackground.ButtonPressed, _warm.ButtonPressed, StagedPreload, PreloadRequestLimit, _performanceHudToggle.ButtonPressed);
+        _noBackground.ButtonPressed, _warm.ButtonPressed, StagedPreload, PreloadRequestLimit, _performanceHudToggle.ButtonPressed,
+        _displayOptions.Layout, _displayOptions.NativeGraphics, _displayOptions.TouchAssist, _displayOptions.ReaderScale);
 
     private string LaunchConfigurationLabel() => L("Config") + " " + ProfileName(_launchProfiles.Active) +
         (ReadLaunchOptions() == _launchProfiles.Active.Options ? "" : L(" (edited)"));
@@ -329,6 +332,7 @@ public partial class ManagedProbe : Control
 
     private void ApplyLaunchOptions(LaunchOptions options)
     {
+        _displayOptions = options;
         _delayDraw.SetPressedNoSignal(options.PauseBeforeMenu);
         _noParticles.SetPressedNoSignal(options.MenuParticlesOff);
         _noBackground.SetPressedNoSignal(options.AnimatedBackdropOff);
@@ -336,6 +340,48 @@ public partial class ManagedProbe : Control
         _preload.SetPressedNoSignal(options.StagedPreload);
         _preloadLimit.Select(_preloadLimit.GetItemIndex(options.RequestLimit));
         _performanceHudToggle.SetPressedNoSignal(options.PerfHud);
+    }
+
+    private static bool SupportsTabletLayout => !OS.HasFeature("ios") ||
+        OS.GetModelName().StartsWith("iPad", StringComparison.Ordinal);
+
+    public void ConfigureGameplayDisplay(Window root) => ApplyGameplayDisplay(root, initial: true);
+
+    private void ApplyGameplayDisplay(Window root, bool initial)
+    {
+        var layout = SupportsTabletLayout ? _displayOptions.Layout : GameLayout.Adaptive;
+        var size = layout == GameLayout.Tablet4By3 ? new Vector2I(1680, 1260) : new Vector2I(1920, 1080);
+        var mode = _displayOptions.NativeGraphics
+            ? Window.ContentScaleModeEnum.CanvasItems : Window.ContentScaleModeEnum.Viewport;
+        var aspect = layout == GameLayout.Adaptive ? Window.ContentScaleAspectEnum.Expand : Window.ContentScaleAspectEnum.Keep;
+        // The game can apply its saved aspect while building the initial menu.
+        // Reassert the selected fixed layout once, while Auto honors the game's saved settings.
+        if (initial || layout != GameLayout.Adaptive)
+        {
+            if (root.ContentScaleSize != size) root.ContentScaleSize = size;
+            if (root.ContentScaleAspect != aspect) root.ContentScaleAspect = aspect;
+        }
+        if ((initial || _displayOptions.NativeGraphics) && root.ContentScaleMode != mode) root.ContentScaleMode = mode;
+        _bootLog?.Write($"GAME DISPLAY layout={layout} native={_displayOptions.NativeGraphics} touch={_displayOptions.TouchAssist} readerScale={_displayOptions.ReaderScale}");
+    }
+
+    public void AttachTouchAssist(Node game)
+    {
+        if (!_displayOptions.TouchAssist) return;
+        var assist = new TouchAssist();
+        try
+        {
+            assist.Bind(game.GetType().Assembly, _displayOptions.ReaderScale, L, _bootLog.Write);
+            // Add after the game so the cancellation guard receives input first.
+            GetTree().Root.AddChild(assist);
+            game.TreeExiting += assist.QueueFree;
+            _bootLog.Write("TOUCH ready");
+        }
+        catch (Exception ex)
+        {
+            assist.QueueFree();
+            _bootLog.Write("TOUCH unavailable " + ex.GetType().Name);
+        }
     }
 
     private void RefreshProfiles()
@@ -508,6 +554,15 @@ public partial class ManagedProbe : Control
             else PickSaveZip(page, documents, root);
         });
         if (!OS.HasFeature("ios")) Line(L("Copy a save ZIP to the Airspire folder in Files, then select it here."));
+        AddActionButton(content, "Export diagnostic ZIP", () => {
+            DismissPage();
+            bool picker = OS.HasFeature("ios");
+            StartLocalOperation(() => {
+                string result = DiagnosticZip.Export(documents, root, picker);
+                return picker ? result : "Exported to Files\n" + result;
+            }, picker ? path => BeginDocumentPicker(DocumentOperation.SaveExport, path, diagnostic: true) : null,
+            diagnostic: true);
+        });
         if (_localMessage.Length > 0) Line(_language.Detail(_localMessage));
         AddChild(page);
         page.PopupCentered();
@@ -542,6 +597,23 @@ public partial class ManagedProbe : Control
         content.AddChild(choices);
         content.AddChild(preview);
         content.AddChild(row);
+        var displayRow = new HBoxContainer();
+        var quality = new OptionButton { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        quality.AddItem(L("Quality · Balanced"));
+        quality.AddItem(L("Quality · Native clarity"));
+        displayRow.AddChild(quality);
+        var layout = new OptionButton { SizeFlagsHorizontal = SizeFlags.ExpandFill, Visible = SupportsTabletLayout };
+        foreach (var item in Enum.GetValues<GameLayout>()) layout.AddItem(L(LayoutLabel(item)), (int)item);
+        displayRow.AddChild(layout);
+        content.AddChild(displayRow);
+        var touchRow = new HBoxContainer();
+        var touch = new CheckBox { Text = L("Touch assist"), SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        touchRow.AddChild(touch);
+        var scales = new OptionButton();
+        foreach (int percent in new[] { 100, 120, 140 })
+            scales.AddItem(string.Format(L("Card reader · {0}%"), percent), percent);
+        touchRow.AddChild(scales);
+        content.AddChild(touchRow);
         content.AddChild(name);
         var update = new Button { Text = L("Update active from home") };
         AddActionButton(row, "Use selected", () => Change(() => {
@@ -560,7 +632,10 @@ public partial class ManagedProbe : Control
         {
             var options = _launchProfiles.Entries[choices.Selected].Options;
             preview.Text = $"{L("Staged preload")} {L(options.StagedPreload ? "on" : "off")} · {L("Concurrency")} {options.RequestLimit}" +
-                $"\n{L("Warm all effects")} {L(options.WarmEffects ? "on" : "off")} · {L("Perf HUD")} {L(options.PerfHud ? "on" : "off")}";
+                $"\n{L("Warm all effects")} {L(options.WarmEffects ? "on" : "off")} · {L("Perf HUD")} {L(options.PerfHud ? "on" : "off")}" +
+                "\n" + L(options.NativeGraphics ? "Quality · Native clarity" : "Quality · Balanced") +
+                " · " + L(LayoutLabel(SupportsTabletLayout ? options.Layout : GameLayout.Adaptive)) +
+                $" · {L("Touch assist")} {L(options.TouchAssist ? "on" : "off")}";
         }
         choices.ItemSelected += _ => Preview();
 
@@ -574,6 +649,11 @@ public partial class ManagedProbe : Control
             }
             active.Text = LaunchConfigurationLabel();
             message.Text = _language.Detail(text);
+            quality.Select(_displayOptions.NativeGraphics ? 1 : 0);
+            layout.Select(layout.GetItemIndex((int)_displayOptions.Layout));
+            touch.SetPressedNoSignal(_displayOptions.TouchAssist);
+            scales.Select(scales.GetItemIndex(_displayOptions.ReaderScale));
+            scales.Disabled = !_displayOptions.TouchAssist;
             Preview();
             update.Disabled = _launchProfiles.Active.BuiltIn || ReadLaunchOptions() == _launchProfiles.Active.Options;
         }
@@ -591,6 +671,18 @@ public partial class ManagedProbe : Control
                 message.Text = _language.Detail(ex.Message);
             }
         }
+        void EditDisplay(LaunchOptions options)
+        {
+            _displayOptions = options;
+            active.Text = LaunchConfigurationLabel();
+            scales.Disabled = !options.TouchAssist;
+            update.Disabled = _launchProfiles.Active.BuiltIn || ReadLaunchOptions() == _launchProfiles.Active.Options;
+            RefreshLaunchSummary();
+        }
+        quality.ItemSelected += index => EditDisplay(_displayOptions with { NativeGraphics = index == 1 });
+        layout.ItemSelected += index => EditDisplay(_displayOptions with { Layout = (GameLayout)layout.GetItemId((int)index) });
+        touch.Toggled += enabled => EditDisplay(_displayOptions with { TouchAssist = enabled });
+        scales.ItemSelected += index => EditDisplay(_displayOptions with { ReaderScale = scales.GetItemId((int)index) });
 
         Refresh(_launchConfigMessage);
         dialog.Confirmed += dialog.QueueFree;
@@ -598,6 +690,12 @@ public partial class ManagedProbe : Control
         (page as Node ?? this).AddChild(dialog);
         dialog.PopupCentered();
     }
+
+    private static string LayoutLabel(GameLayout layout) => layout switch {
+        GameLayout.Tablet4By3 => "iPad · Fit 4:3",
+        GameLayout.Wide16By9 => "iPad · Fit 16:9",
+        _ => "Adaptive layout"
+    };
 
     private void PickSaveZip(AcceptDialog page, string documents, string root)
     {
@@ -635,12 +733,13 @@ public partial class ManagedProbe : Control
         prompt.PopupCentered();
     }
 
-    private void StartLocalOperation(Func<string> operation, Action<string> onSuccess = null)
+    private void StartLocalOperation(Func<string> operation, Action<string> onSuccess = null, bool diagnostic = false)
     {
         _localFiles.Disabled = _check.Disabled = _packButton.Disabled = true;
         _presets.Disabled = true;
         _languageChoice.Disabled = true;
-        _status.Text = L("Working with local saves...");
+        _status.Text = L(diagnostic ? "Preparing diagnostic ZIP..." : "Working with local saves...");
+        _localFailureLabel = diagnostic ? "Diagnostic export failed" : "Save operation failed";
         _onLocalSuccess = onSuccess;
         _localOperation = Task.Run(operation);
     }
@@ -660,7 +759,7 @@ public partial class ManagedProbe : Control
             if (onSuccess != null) { onSuccess(result); return; }
             _localMessage = result;
         }
-        catch (Exception ex) { _localMessage = "Save operation failed\n" + Diagnose(ex); }
+        catch (Exception ex) { _localMessage = _localFailureLabel + "\n" + Diagnose(ex); }
         _status.Text = _language.Detail(_localMessage);
         RefreshProfiles();
         ShowLocalFiles();
@@ -836,6 +935,7 @@ public partial class ManagedProbe : Control
     private bool _pickerCopying;
     private enum DocumentOperation { GameFolder = 1, SaveImport, SaveExport }
     private DocumentOperation _pickerOperation;
+    private bool _pickerDiagnostic;
     private enum PickerStatus { Picking = 1, Copying, Ready, Cancelled, Failed }
     private long _lastInputScanMs=-1;
     private string ScanHeader => L(_replacementGame == null ? "Read-only check" :
@@ -844,7 +944,7 @@ public partial class ManagedProbe : Control
             L("App folder") + " / " + (_replacementGame ?? "Game")) + "\n";
     private bool IsGameImport => _replacementGame == InputCheck.ImportFolder || InputCheck.IsPickedImport(_replacementGame);
 
-    private unsafe void BeginDocumentPicker(DocumentOperation operation, string path)
+    private unsafe void BeginDocumentPicker(DocumentOperation operation, string path, bool diagnostic = false)
     {
         try
         {
@@ -862,6 +962,7 @@ public partial class ManagedProbe : Control
                 {
                     _pickerPath = path;
                     _pickerOperation = operation;
+                    _pickerDiagnostic = diagnostic;
                     _pickerCopying = false;
                     _localFiles.Disabled = _presets.Disabled = _check.Disabled = _packButton.Disabled = _languageChoice.Disabled = true;
                     _status.Text = L(operation switch {
@@ -922,7 +1023,7 @@ public partial class ManagedProbe : Control
         else
             SaveZip.RemoveTemporaryZip(path);
         _localMessage = status switch {
-            PickerStatus.Ready => "Save ZIP exported.",
+            PickerStatus.Ready => _pickerDiagnostic ? "Diagnostic ZIP exported." : "Save ZIP exported.",
             PickerStatus.Cancelled => "CANCELLED",
             _ => Marshal.PtrToStringUTF8((IntPtr)message)
         };
@@ -1356,6 +1457,8 @@ public partial class ManagedProbe : Control
                 if (ready)
                 {
                     WatchStartup = null;
+                    if (_displayOptions.Layout != GameLayout.Adaptive || _displayOptions.NativeGraphics)
+                        ApplyGameplayDisplay(GetTree().Root, initial: false);
                     _bootStatus.Text = Lab.Label + "   " + L("MENU READY");
                     _bootLog.Write("MENU READY footprint bytes=" + ReadFootprint());
                     _menuStart = Time.GetTicksMsec();
