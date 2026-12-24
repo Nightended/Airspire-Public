@@ -9,7 +9,8 @@ using System.Threading.Tasks;
 // Read-only compatibility check. Never accept paths or expected hashes from the drop folder.
 internal static class InputCheck
 {
-    internal const string Profile = "Windows v0.115.0";
+    internal const string GameVersion = "v0.115.0";
+    internal const string Profile = "Windows " + GameVersion;
     internal const string ImportFolder = "Game Import";
     internal const string PickedImportPrefix = ".Airspire-import-";
     internal const string DependenciesFile = "AirspireDeps.zip";

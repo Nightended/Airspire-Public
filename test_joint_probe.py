@@ -249,6 +249,15 @@ class JointTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "wrong IPA device family"):
             joint.verify(self.work, package, device_family="ipad")
 
+    def test_verify_mod_lab_has_its_own_bundle_identifier(self):
+        with patch.dict("os.environ", AIRSPIRE_DEVICE_FAMILY="modlab"):
+            package = self.package()
+        result = joint.verify(self.work, package, device_family="modlab")
+        self.assertEqual(result["device_family"], [1, 2])
+        self.assertEqual(result["bundle_id"], "app.airspire.jointprobe.modlab")
+        with self.assertRaisesRegex(ValueError, "wrong host identity"):
+            joint.verify(self.work, package, device_family="universal")
+
     def test_reject_ipad_only_engine_for_universal(self):
         with patch.dict("os.environ", AIRSPIRE_DEVICE_FAMILY="universal"):
             with self.assertRaisesRegex(ValueError, "Godot export device family"):

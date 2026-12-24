@@ -147,7 +147,7 @@ xcrun lipo "$aot_source_bin" -verify_arch arm64
 start_stage xcode-build
 if [[ -n "${AIRSPIRE_JOINT_DIR:-}" ]]; then
     device_family=2
-    if [[ "${AIRSPIRE_DEVICE_FAMILY:-ipad}" == universal ]]; then device_family=1,2; fi
+    case "${AIRSPIRE_DEVICE_FAMILY:-ipad}" in universal|modlab) device_family=1,2 ;; esac
     # Link the original engine entry into a framework. The .NET iOS process calls it once.
     xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -fobjc-arc \
         -c JointProbe/Bridge.m -o "$work/Bridge.o"

@@ -237,6 +237,10 @@ public partial class ManagedProbe : Control
     private Task<string> _localOperation;
     private Action<string> _onLocalSuccess;
     private string _localFailureLabel;
+    private bool _returnToMods;
+    private string _modMessage = "";
+    private string _launchMod;
+    private static bool ModLab => OS.GetEnvironment("AIRSPIRE_MOD_LAB") == "1";
     private LaunchProfiles _launchProfiles;
     private LaunchOptions _displayOptions = LaunchOptions.Default;
     private readonly LauncherLanguage _language = new();
@@ -282,6 +286,7 @@ public partial class ManagedProbe : Control
             "\n" + L("Last full check") + "   " + LastGameCheck + "\n" +
             (issues.Count == 0 ? L("Required files present") : _language.Detail(string.Join("\n", issues)).Replace("\n", "  ·  "));
         if (detail.Length > 0 && issues.Count == 0) _status.Text += "\n" + detail;
+        if (ModLab) _status.Text += "\n" + L("Next launch Mod") + "   " + (_launchMod ?? L("Off"));
     }
 
     private string L(string english) => _language.Get(english);
@@ -577,6 +582,7 @@ public partial class ManagedProbe : Control
             diagnostic: true);
         });
         if (_localMessage.Length > 0) Line(_language.Detail(_localMessage));
+        if (ModLab) AddActionButton(content, "Local Mods", () => { DismissPage(); ShowMods(); });
         AddChild(page);
         page.PopupCentered();
     }
@@ -587,6 +593,85 @@ public partial class ManagedProbe : Control
         button.Pressed += action;
         row.AddChild(button);
         return button;
+    }
+
+    private void ShowMods()
+    {
+        if (!ModLab || _scan != null || _pickerPath != null || _localOperation != null ||
+            _gpuProbe != null || _bootLog != null || _packAttempted) return;
+        string root = ProjectSettings.GlobalizePath("user://");
+        var page = new AcceptDialog { Title = L("Local Mods"), OkButtonText = L("Close") };
+        var content = new VBoxContainer { CustomMinimumSize = new Vector2(455, 0) };
+        var choices = new OptionButton { FitToLongestItem = false };
+        var status = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        choices.AddItem(L("Off"));
+        try
+        {
+            foreach (string name in LocalMods.Installed(root))
+            {
+                choices.AddItem(name[..^4]);
+                choices.SetItemMetadata(choices.ItemCount - 1, name);
+                if (name == _launchMod) choices.Select(choices.ItemCount - 1);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            _modMessage = Diagnose(ex);
+        }
+        content.AddChild(new Label { Text = L("Texture Mods use the separate Mod Lab saves.") });
+        content.AddChild(choices);
+        AddActionButton(content, "Use for next launch", () => {
+            _launchMod = choices.Selected > 0 ? choices.GetSelectedMetadata().AsString() : null;
+            status.Text = L("Next launch Mod") + "   " + (_launchMod ?? L("Off"));
+            ShowHomeStatus();
+        });
+        AddActionButton(content, "Import Mod ZIP", () => {
+            if (OS.HasFeature("ios"))
+            {
+                try
+                {
+                    string staging = SaveZip.CreatePickerStaging(root);
+                    page.Hide();
+                    page.QueueFree();
+                    BeginDocumentPicker(DocumentOperation.ModImport, Path.Combine(staging, LocalMods.ImportName));
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    status.Text = _language.Detail(Diagnose(ex));
+                }
+                return;
+            }
+            var dialog = new FileDialog {
+                FileMode = FileDialog.FileModeEnum.OpenFile, Access = FileDialog.AccessEnum.Filesystem,
+                Title = L("Choose a Mod ZIP.")
+            };
+            dialog.AddFilter("*.zip", "ZIP");
+            dialog.FileSelected += path => { page.Hide(); page.QueueFree(); ImportMod(path, staged: false); };
+            dialog.Canceled += dialog.QueueFree;
+            page.AddChild(dialog);
+            dialog.PopupCentered(new Vector2I(590, 390));
+        });
+        status.Text = _language.Detail(_modMessage);
+        content.AddChild(status);
+        page.Confirmed += page.QueueFree;
+        page.Canceled += page.QueueFree;
+        page.AddChild(content);
+        AddChild(page);
+        page.PopupCentered();
+    }
+
+    private void ImportMod(string path, bool staged)
+    {
+        string root = ProjectSettings.GlobalizePath("user://");
+        string documents = OS.GetEnvironment("AIRSPIRE_DOCUMENTS");
+        StartLocalOperation(() => {
+            try
+            {
+                string name = LocalMods.Install(root, path, mod => ModTextures.ValidateTargets(documents, mod));
+                return "Mod imported. Select it for the next launch.\n" + name;
+            }
+            finally { if (staged) SaveZip.RemoveTemporaryZip(path); }
+        }, modImport: true);
     }
 
     private void ShowLaunchConfigs(AcceptDialog page = null)
@@ -746,13 +831,15 @@ public partial class ManagedProbe : Control
         prompt.PopupCentered();
     }
 
-    private void StartLocalOperation(Func<string> operation, Action<string> onSuccess = null, bool diagnostic = false)
+    private void StartLocalOperation(Func<string> operation, Action<string> onSuccess = null, bool diagnostic = false,
+        bool modImport = false)
     {
         _localFiles.Disabled = _check.Disabled = _packButton.Disabled = true;
         _presets.Disabled = true;
         _languageChoice.Disabled = true;
-        _status.Text = L(diagnostic ? "Preparing diagnostic ZIP..." : "Working with local saves...");
-        _localFailureLabel = diagnostic ? "Diagnostic export failed" : "Save operation failed";
+        _returnToMods = modImport;
+        _status.Text = L(modImport ? "Checking Mod package..." : diagnostic ? "Preparing diagnostic ZIP..." : "Working with local saves...");
+        _localFailureLabel = modImport ? "Mod import failed" : diagnostic ? "Diagnostic export failed" : "Save operation failed";
         _onLocalSuccess = onSuccess;
         _localOperation = Task.Run(operation);
     }
@@ -773,6 +860,15 @@ public partial class ManagedProbe : Control
             _localMessage = result;
         }
         catch (Exception ex) { _localMessage = _localFailureLabel + "\n" + Diagnose(ex); }
+        if (_returnToMods)
+        {
+            _returnToMods = false;
+            _modMessage = _localMessage;
+            _localMessage = "";
+            _status.Text = _language.Detail(_modMessage);
+            ShowMods();
+            return;
+        }
         _status.Text = _language.Detail(_localMessage);
         RefreshProfiles();
         ShowLocalFiles();
@@ -861,6 +957,11 @@ public partial class ManagedProbe : Control
         }
         using (var work=MenuOverlay.Build(_documents,_bootLog.Write,_noParticles.ButtonPressed,_noBackground.ButtonPressed,_warm.ButtonPressed))
             while (work.MoveNext()) yield return work.Current;
+        if (ModLab && _launchMod != null)
+        {
+            using var mod = ModTextures.Mount(_documents, ProjectSettings.GlobalizePath("user://"), _launchMod, _bootLog.Write);
+            while (mod.MoveNext()) yield return mod.Current;
+        }
         if (!_warm.ButtonPressed) yield break;
         using var warm=MenuWarmup.Run(this,()=>BootMemoryWarning,_bootLog.Write).GetEnumerator();
         while (true)
@@ -925,6 +1026,7 @@ public partial class ManagedProbe : Control
         WatchStartup = null;
         _bootLog?.Write(error.ToString());
         string message = L("BOOT STOP") + "   " + _language.Detail(error.Message) + "\nAirspire-Boot.txt / Airspire-Code.txt";
+        if (ModLab && _launchMod != null) message += "\n" + L("Reopen Mod Lab to start without a Mod.");
         if (_bootStatus != null) _bootStatus.Text = message;
         _status.Text = message;
     }
@@ -946,7 +1048,7 @@ public partial class ManagedProbe : Control
     private IntPtr _documentPicker;
     private string _pickerPath;
     private bool _pickerCopying;
-    private enum DocumentOperation { GameFolder = 1, SaveImport, SaveExport }
+    private enum DocumentOperation { GameFolder = 1, SaveImport, SaveExport, ModImport }
     private DocumentOperation _pickerOperation;
     private bool _pickerDiagnostic;
     private enum PickerStatus { Picking = 1, Copying, Ready, Cancelled, Failed }
@@ -981,6 +1083,7 @@ public partial class ManagedProbe : Control
                     _status.Text = L(operation switch {
                         DocumentOperation.GameFolder => "Select a game folder in Files.",
                         DocumentOperation.SaveImport => "Select a save ZIP in Files.",
+                        DocumentOperation.ModImport => "Choose a Mod ZIP.",
                         _ => "Choose where to save the ZIP in Files."
                     });
                     return;
@@ -992,6 +1095,12 @@ public partial class ManagedProbe : Control
             LogInput("FILES PICKER " + ex.GetType().Name);
         }
         if (operation != DocumentOperation.GameFolder) SaveZip.RemoveTemporaryZip(path);
+        if (operation == DocumentOperation.ModImport)
+        {
+            _modMessage = "Could not open Files";
+            Callable.From(ShowMods).CallDeferred();
+            return;
+        }
         _localMessage = "Could not open Files";
         Callable.From(ShowLocalFiles).CallDeferred();
     }
@@ -1007,7 +1116,11 @@ public partial class ManagedProbe : Control
             if (status == PickerStatus.Copying && !_pickerCopying)
             {
                 _pickerCopying = true;
-                _status.Text = L(_pickerOperation == DocumentOperation.GameFolder ? "Copying game files..." : "Copying save ZIP...");
+                _status.Text = L(_pickerOperation switch {
+                    DocumentOperation.GameFolder => "Copying game files...",
+                    DocumentOperation.ModImport => "Copying Mod ZIP...",
+                    _ => "Copying save ZIP..."
+                });
             }
             return;
         }
@@ -1015,6 +1128,18 @@ public partial class ManagedProbe : Control
         string path = _pickerPath;
         _pickerPath = null;
         _localFiles.Disabled = _presets.Disabled = _check.Disabled = _packButton.Disabled = _languageChoice.Disabled = false;
+        if (_pickerOperation == DocumentOperation.ModImport)
+        {
+            if (status == PickerStatus.Ready) ImportMod(path, staged: true);
+            else
+            {
+                SaveZip.RemoveTemporaryZip(path);
+                _modMessage = status == PickerStatus.Cancelled ? "CANCELLED" :
+                    Marshal.PtrToStringUTF8((IntPtr)message) ?? "Files operation failed";
+                Callable.From(ShowMods).CallDeferred();
+            }
+            return;
+        }
         if (status == PickerStatus.Ready && _pickerOperation == DocumentOperation.GameFolder)
         {
             _returnToFiles = true;

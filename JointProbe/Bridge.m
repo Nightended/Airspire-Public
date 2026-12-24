@@ -114,6 +114,8 @@ API int airspire_start(void) {
                                                             inDomains:NSUserDomainMask].firstObject;
     if (documents.fileSystemRepresentation)
         setenv("AIRSPIRE_DOCUMENTS", documents.fileSystemRepresentation, 1);
+    BOOL modLab = [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"app.airspire.jointprobe.modlab"];
+    setenv("AIRSPIRE_MOD_LAB", modLab ? "1" : "0", 1);
     // Promote the already loaded engine so the FMOD dynamic lookup can see its callback.
     Dl_info image;
     if (dladdr((void *)&airspire_start, &image))
@@ -181,7 +183,7 @@ API int airspire_phone_landscape(int request) {
 
 // Only the selected inputs cross into our container.
 enum DocumentStatus { DocumentIdle, DocumentPicking, DocumentCopying, DocumentReady, DocumentCancelled, DocumentFailed };
-enum DocumentOperation { PickGame = 1, ImportSave, ExportSave };
+enum DocumentOperation { PickGame = 1, ImportSave, ExportSave, ImportMod };
 static enum DocumentStatus documentStatus;
 static NSString *documentMessage;
 
@@ -224,21 +226,26 @@ static NSString *copy_game_inputs(NSURL *source, NSURL *destination) {
     return nil;
 }
 
-static NSString *copy_save_zip(NSURL *source, NSURL *target) {
-    if ([source.pathExtension caseInsensitiveCompare:@"zip"] != NSOrderedSame) return @"Choose a save ZIP";
+static NSString *copy_import_zip(NSURL *source, NSURL *target, BOOL mod) {
+    if ([source.pathExtension caseInsensitiveCompare:@"zip"] != NSOrderedSame)
+        return mod ? @"Choose a Mod ZIP." : @"Choose a save ZIP";
     NSError *error = nil;
-    __block NSString *failure = @"Could not read selected save ZIP";
+    NSString *badRead = mod ? @"Could not read selected Mod ZIP." : @"Could not read selected save ZIP";
+    __block NSString *failure = badRead;
     NSFileCoordinator *coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
     [coordinator coordinateReadingItemAtURL:source options:0 error:&error byAccessor:^(NSURL *readable) {
         if (!import_item_type(readable, NSURLIsRegularFileKey)) return;
         NSDictionary *values = [readable resourceValuesForKeys:@[NSURLFileSizeKey] error:NULL];
         NSNumber *size = values[NSURLFileSizeKey];
         if (!size) return;
-        if (size.unsignedLongLongValue > (272ULL << 20)) { failure = @"Save ZIP is too large"; return; }
+        if (size.unsignedLongLongValue > ((mod ? 64ULL : 272ULL) << 20)) {
+            failure = mod ? @"Local Mod ZIP exceeds 64 MiB." : @"Save ZIP is too large";
+            return;
+        }
         if ([NSFileManager.defaultManager copyItemAtURL:readable toURL:target error:NULL]) failure = nil;
-        else failure = @"Could not copy selected save ZIP";
+        else failure = mod ? @"Could not copy selected Mod ZIP." : @"Could not copy selected save ZIP";
     }];
-    return error ? @"Could not read selected save ZIP" : failure;
+    return error ? badRead : failure;
 }
 
 @interface AirspireDocumentPicker : NSObject <UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate>
@@ -268,7 +275,8 @@ static void finish_document(enum DocumentStatus status, NSString *message) {
     enum DocumentOperation operation = self.operation;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         BOOL scoped = [source startAccessingSecurityScopedResource];
-        NSString *failure = operation == PickGame ? copy_game_inputs(source, destination) : copy_save_zip(source, destination);
+        NSString *failure = operation == PickGame ? copy_game_inputs(source, destination) :
+            copy_import_zip(source, destination, operation == ImportMod);
         if (scoped) [source stopAccessingSecurityScopedResource];
         dispatch_async(dispatch_get_main_queue(), ^{
             finish_document(failure ? DocumentFailed : DocumentReady, failure);
@@ -296,7 +304,9 @@ API int airspire_documents(enum DocumentOperation operation, const char *path, c
         }
         return result;
     }
-    if (documentStatus != DocumentIdle || operation < PickGame || operation > ExportSave) return -1;
+    if (documentStatus != DocumentIdle || operation < PickGame || operation > ImportMod) return -1;
+    if (operation == ImportMod && ![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"app.airspire.jointprobe.modlab"])
+        return -1;
     NSString *name = [NSString stringWithUTF8String:path];
     NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
     if (!documents || !name) return -1;

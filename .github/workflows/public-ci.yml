@@ -8,12 +8,13 @@ on:
   workflow_dispatch:
     inputs:
       device_family:
-        description: Universal iPhone and iPad test probe or iPad-only probe
+        description: Universal test, iPad-only, or isolated universal Mod Lab
         type: choice
         default: universal
         options:
           - universal
           - ipad
+          - modlab
 
 permissions:
   contents: read
@@ -93,7 +94,7 @@ jobs:
           cp JointProbe/MonoApi/LICENSE "$output/MonoApi-LICENSE.txt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: Airspire-Unsigned-Probe${{ env.AIRSPIRE_DEVICE_FAMILY == 'universal' && '-universal' || '' }}-r${{ github.run_number }}-a${{ github.run_attempt }}
+          name: Airspire-Unsigned-Probe${{ env.AIRSPIRE_DEVICE_FAMILY != 'ipad' && format('-{0}', env.AIRSPIRE_DEVICE_FAMILY) || '' }}-r${{ github.run_number }}-a${{ github.run_attempt }}
           retention-days: 1
           if-no-files-found: error
           path: |

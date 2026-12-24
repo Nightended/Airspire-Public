@@ -2,8 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case "${AIRSPIRE_DEVICE_FAMILY:-ipad}" in
-    ipad|universal) ;;
-    *) echo 'AIRSPIRE_DEVICE_FAMILY must be ipad or universal' >&2; exit 1 ;;
+    ipad|universal|modlab) ;;
+    *) echo 'AIRSPIRE_DEVICE_FAMILY must be ipad, universal or modlab' >&2; exit 1 ;;
 esac
 [[ $# == 1 && "$1" == /* && ! -e "$1" && "$(uname -s)" == Darwin ]]
 export AIRSPIRE_LINK_INVENTORY=true

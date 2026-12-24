@@ -42,6 +42,26 @@ python -B -m JointProbe.repack_ios PUBLIC_ARTIFACT.zip LOCAL_DONOR.ipa NEW_OUTPU
 
 在 iPhone 或 iPad 上点 **导入 ZIP**，从系统「文件」直接选择带 `default/` 根目录的存档 ZIP。选择当前档或任一备份后，点 **导出 ZIP**，在系统「文件」中选择保存位置。导入的 ZIP 会加入存档备份列表。单个 ZIP 最多包含 4096 项，解包后的文件总大小上限为 256 MiB。选择 **恢复备份** 并确认后，当前档会先归档。桌面探针仍从应用目录读取和导出 ZIP。
 
+## 本地 Mod Lab
+
+在同一个公开 Actions 工作流中手动选择 `modlab`，下载名称含 `-modlab-` 的产物。使用相同的本地补包流程，并在签名时保留标识 `app.airspire.jointprobe.modlab`。安装后显示为 **Airspire Mod Lab**，可与原版测试应用并存。它拥有独立的本体目录、存档和缓存，首次使用需在自己的目录中导入游戏和配套依赖。
+
+进入 **游戏文件与存档 → 本地 Mod → 导入 Mod ZIP**，从「文件」选择包。导入通过后选中它，再点 **用于下次启动**，回首页启动游戏。每次可以选择一个包。选择 **关闭** 或彻底退出后重新打开 Mod Lab，即可在独立容器中按原版启动。
+
+首版是 Windows v0.115.0 的独立纹理覆盖。ZIP 根目录包含 `mod.json`，PNG 按原版的 `images/` 或 `animations/` 资源相对路径放置。每张 PNG 的宽高须与原版纹理一致。最多 32 张纹理，每边最多 4096 像素，ZIP 和纹理解码后的总量分别限制在 64 MiB。
+
+```json
+{
+  "schema": 1,
+  "id": "texture-probe",
+  "name": "Texture probe",
+  "gameVersion": "v0.115.0",
+  "requires": []
+}
+```
+
+导入会检查版本、依赖和纹理目标。启动时从已导入的 PNG 生成自己的纹理覆盖包，位于现有性能覆盖层之上。DLL、脚本、任意 PCK 和有依赖的包需要后续适配。公开构建只包含启动器和合成探针。
+
 ## 启动配置
 
 在首页点 **Presets**，选中配置可预览分阶段预加载、并发、特效预热和 Perf HUD，点 **Use selected** 启用。**Default** 使用现有默认选项。**Diagnostics** 开启 Perf HUD 并关闭全量特效预热。选中的配置会写入本机，重开启动器后自动恢复。

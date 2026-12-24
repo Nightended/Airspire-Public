@@ -20,6 +20,7 @@ from csharp_probe_package import inspect_executable
 NAME = "AirspireLab.zip"
 BUNDLE = "app.airspire.jointprobe"
 UNIVERSAL_BUNDLE = BUNDLE + ".universal"
+MOD_LAB_BUNDLE = BUNDLE + ".modlab"
 ASTC = "Frameworks/AirspireAstc.framework/AirspireAstc"
 ENGINE = "Frameworks/AirspireEngine.framework/AirspireEngine"
 AOT = "Frameworks/AirspireManagedProbe.framework/AirspireManagedProbe"
@@ -50,7 +51,9 @@ def device_target(device_family=None):
         return BUNDLE, [2], "Airspire Lab"
     if target == "universal":
         return UNIVERSAL_BUNDLE, [1, 2], "Airspire Test"
-    raise ValueError("device family must be ipad or universal")
+    if target == "modlab":
+        return MOD_LAB_BUNDLE, [1, 2], "Airspire Mod Lab"
+    raise ValueError("device family must be ipad, universal or modlab")
 
 
 def stage_sdk(work, editor):
@@ -230,7 +233,7 @@ def stage_host(work, ios):
 
 
 def stage_godot(work, src):
-    if device_target()[0] == UNIVERSAL_BUNDLE:
+    if device_target()[1] == [1, 2]:
         preset = src / "export_presets.cfg"
         lines = preset.read_text(encoding="utf-8").splitlines()
         ipad = "application/targeted_device_family=1"
@@ -242,7 +245,7 @@ def stage_godot(work, src):
     if settings.is_file():
         with settings.open("a", encoding="utf8") as cfg:
             cfg.write("\n[Fmod]\nGeneral/is_live_update_enabled=false\n")
-    for name in ("ManagedProbe.cs", "LaunchProfiles.cs", "LauncherLanguage.cs", "TouchAssist.cs", "TouchConfirmation.cs", "DiagnosticZip.cs", "MenuOverlay.cs", "OverlayCache.cs", "ParticlePlan.cs", "MenuWarmup.cs", "BootLogger.cs", "ResourceTrace.cs", "RoundNode.cs", "RoundTrip.cs", "InputCheck.cs", "SaveZip.cs", "NativeLab.gd", "PackCheck.gd", "AssetLab.gd", "HostCheck.gd"):
+    for name in ("ManagedProbe.cs", "LaunchProfiles.cs", "LauncherLanguage.cs", "TouchAssist.cs", "TouchConfirmation.cs", "DiagnosticZip.cs", "LocalMods.cs", "ModTextures.cs", "MenuOverlay.cs", "OverlayCache.cs", "ParticlePlan.cs", "MenuWarmup.cs", "BootLogger.cs", "ResourceTrace.cs", "RoundNode.cs", "RoundTrip.cs", "InputCheck.cs", "SaveZip.cs", "NativeLab.gd", "PackCheck.gd", "AssetLab.gd", "HostCheck.gd"):
         shutil.copyfile(HERE / name, src / name)
     shutil.copyfile(work / "Lab.cs", src / "Lab.cs")
     project = src / "AirspireManagedProbe.csproj"

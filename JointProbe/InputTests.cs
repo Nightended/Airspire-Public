@@ -7,6 +7,57 @@ using System.Threading;
 
 internal static class InputTests
 {
+    private static void CheckLocalMods(string documents)
+    {
+        string root = Directory.CreateDirectory(Path.Combine(documents, "mod-test")).FullName;
+        string source = Path.Combine(documents, "test-texture-mod.zip");
+        const string manifest = "{\"schema\":1,\"id\":\"sample\",\"name\":\"Synthetic texture\",\"gameVersion\":\"v0.115.0\",\"requires\":[]}";
+        const string target = "images/test.png";
+        byte[] png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jG8sAAAAASUVORK5CYII=");
+        void Make(string json, params string[] entries)
+        {
+            File.Delete(source);
+            using var zip = ZipFile.Open(source, ZipArchiveMode.Create);
+            using (var writer = new StreamWriter(zip.CreateEntry("mod.json").Open())) writer.Write(json);
+            foreach (string entry in entries)
+                using (var stream = zip.CreateEntry(entry).Open()) stream.Write(png);
+        }
+        void Validate(LocalMods.Manifest mod)
+        {
+            var texture = mod.Textures[0];
+            if (mod.Id != "sample" || texture.File.FullName != target || texture.Width != 1 || texture.Height != 1)
+                throw new InvalidDataException("Unexpected Mod fixture");
+        }
+        Make(manifest, target);
+        string installed = LocalMods.Install(root, source, Validate);
+        if (LocalMods.Install(root, source, Validate) != installed || !File.Exists(source))
+            throw new Exception("Mod import did not preserve or deduplicate the source");
+        string installedPath = LocalMods.InstalledPath(root, installed);
+        string initial = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(installedPath)));
+
+        void Reject(string json, params string[] entries)
+        {
+            Make(json, entries);
+            try { LocalMods.Install(root, source, Validate); }
+            catch (InvalidDataException)
+            {
+                var published = new List<string>(LocalMods.Installed(root));
+                if (published.Count != 1 || published[0] != installed ||
+                    Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(installedPath))) != initial ||
+                    Directory.GetFiles(LocalMods.Store(root), ".import-*").Length != 0)
+                    throw new Exception("Rejected Mod changed the installed packages");
+                return;
+            }
+            throw new Exception("Invalid Mod imported");
+        }
+        Reject(manifest, "../images/test.png");
+        Reject(manifest, target, "images/TEST.png");
+        Reject(manifest, target, "images/script.gd");
+        Reject(manifest.Replace("v0.115.0", "v0.116.0"), target);
+        Reject(manifest.Replace("[]", "[\"base_lib\"]"), target);
+        Reject(manifest, target, "images/other.png.dll");
+    }
+
     private static void CheckDiagnosticZip(string documents)
     {
         string folder = Directory.CreateDirectory(Path.Combine(documents, "diagnostics")).FullName;
@@ -157,6 +208,7 @@ internal static class InputTests
         {
             CheckSaveZip(docs);
             CheckDiagnosticZip(docs);
+            CheckLocalMods(docs);
             if (InputCheck.InputIssues(docs).Count != 4) throw new Exception("Missing input list incomplete");
             var header = new byte[52];
             void Put(int at, int value) => BitConverter.GetBytes(value).CopyTo(header,at);

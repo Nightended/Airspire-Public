@@ -94,8 +94,9 @@ def repack(artifact_path, donor_path, output, artifact_sha, donor_sha, expected_
             app = report["app"]
             require(app == "Payload/iOS.app/", "unexpected public bundle path")
             bundle = report["bundle_id"]
-            require(bundle in (joint.BUNDLE, joint.UNIVERSAL_BUNDLE), "unexpected public bundle identifier")
-            target = "universal" if bundle == joint.UNIVERSAL_BUNDLE else "ipad"
+            targets = {joint.BUNDLE: "ipad", joint.UNIVERSAL_BUNDLE: "universal", joint.MOD_LAB_BUNDLE: "modlab"}
+            require(bundle in targets, "unexpected public bundle identifier")
+            target = targets[bundle]
             version, label = identity
             info_path = work / "Info.plist"
             candidate = delivery / "AirspireLab.ipa"
