@@ -1,11 +1,54 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Threading;
 
 internal static class InputTests
 {
+    private static void CheckSaveZip(string documents)
+    {
+        string root = Directory.CreateDirectory(Path.Combine(documents, "save-zip-test")).FullName;
+        string current = Directory.CreateDirectory(Path.Combine(root, "default")).FullName;
+        string original = Path.Combine(current, "progress.save");
+        File.WriteAllText(original, "old progress");
+        string export = SaveZip.Export(root, documents, null);
+        string input = Path.Combine(documents, SaveZip.ImportName);
+        File.Copy(Path.Combine(documents, export), input);
+        File.WriteAllText(original, "current progress");
+        SaveZip.Import(root, documents);
+        if (File.ReadAllText(original) != "current progress") throw new Exception("Save import replaced the current save");
+        var backup = LabProfile.Backups(root)[0];
+        string backupExport = SaveZip.Export(root, documents, backup.Name);
+        using (var archive = ZipFile.OpenRead(Path.Combine(documents, backupExport)))
+        using (var reader = new StreamReader(archive.GetEntry("default/progress.save")!.Open()))
+            if (reader.ReadToEnd() != "old progress") throw new Exception("Wrong save exported");
+        LabProfile.Restore(root, backup.Name);
+        if (File.ReadAllText(original) != "old progress" || LabProfile.Backups(root).Count != 2)
+            throw new Exception("Imported save could not be restored with rollback");
+
+        void RejectArchive(params string[] names)
+        {
+            File.Delete(input);
+            using (var archive = ZipFile.Open(input, ZipArchiveMode.Create))
+                foreach (string name in names)
+                    using (var writer = new StreamWriter(archive.CreateEntry(name).Open())) writer.Write("bad entry");
+            try { SaveZip.Import(root, documents); }
+            catch (InvalidDataException)
+            {
+                if (LabProfile.Backups(root).Count != 2 || File.ReadAllText(original) != "old progress" ||
+                    Directory.GetDirectories(root, "Airspire-save-import-*").Length != 0)
+                    throw new Exception("Rejected archive changed saves or published a partial backup");
+                return;
+            }
+            throw new Exception("Unsafe save archive accepted");
+        }
+        RejectArchive("default/valid.save", "default/../../outside.save");
+        RejectArchive("default/sub/one.save", "default/SUB/two.save");
+        RejectArchive("default/file", "default/file/child.save");
+    }
+
     // Desktop only. Publish a new folder after verifying the copy with the device scanner.
     internal static void Prepare(string source, string destination)
     {
@@ -61,6 +104,7 @@ internal static class InputTests
         }
         try
         {
+            CheckSaveZip(docs);
             var header = new byte[52];
             void Put(int at, int value) => BitConverter.GetBytes(value).CopyTo(header,at);
             Put(0,0x32545347); Put(4,1); Put(8,119); Put(12,61);

@@ -94,6 +94,7 @@
 !/test_code_probe.py
 !/JointProbe/InputCheck.cs
 !/JointProbe/InputTests.cs
+!/JointProbe/SaveZip.cs
 !/JointProbe/RuntimeChecks.cs
 !/JointProbe/Bindings.cs
 !/JointProbe/BindingCheck.cs

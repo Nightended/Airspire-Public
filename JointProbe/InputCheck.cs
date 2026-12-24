@@ -12,6 +12,7 @@ internal static class InputCheck
     internal const string Profile = "Windows v0.115.0";
     internal const string ImportFolder = "Game Import";
     private const string ActiveFolder = "Game";
+    private const string BackupPrefix = "Game Backup ";
     internal const string PackDigest = "ece1c4fc499c23d9cec69daa54d91be70392bdb3508aaebdb4585e1a8b2d6b8c";
     internal const string Data = "data_sts2_windows_x86_64";
     internal static readonly string[] Names = { "release_info.json", Data + "/sts2.dll", "SlayTheSpire2.pck" };
@@ -24,6 +25,37 @@ internal static class InputCheck
     internal static IEnumerator<string> Start(string documents) => Scan(documents, Windows).GetEnumerator();
     internal static BackgroundInputScan StartBackground(string documents, bool import = false) =>
         new(Scan(documents, Windows, import));
+
+    internal static string CurrentVersion(string documents)
+    {
+        if (!Path.IsPathFullyQualified(documents)) return "App folder unavailable";
+        string root = Path.Combine(documents, ActiveFolder);
+        if (!Directory.Exists(root)) return "No active game folder";
+        try
+        {
+            Inspect(root, 0, Windows[0].Size);
+            using var metadata = File.OpenRead(Path.Combine(root, Names[0]));
+            var bytes = new byte[(int)Windows[0].Size];
+            metadata.ReadExactly(bytes);
+            if (metadata.ReadByte() == -1 && SHA256.HashData(bytes).AsSpan().SequenceEqual(Convert.FromHexString(Windows[0].Digest)))
+                return Profile;
+        }
+        catch (InvalidDataException) { }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        return "Unknown game version";
+    }
+
+    internal static List<DirectoryInfo> GameBackups(string documents)
+    {
+        var list = new List<DirectoryInfo>();
+        if (!Path.IsPathFullyQualified(documents) || !Directory.Exists(documents)) return list;
+        foreach (var folder in new DirectoryInfo(documents).EnumerateDirectories(BackupPrefix + "*"))
+            if (Guid.TryParseExact(folder.Name[BackupPrefix.Length..], "N", out _) &&
+                (folder.Attributes & FileAttributes.ReparsePoint) == 0) list.Add(folder);
+        list.Sort((a,b) => b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc));
+        return list;
+    }
 
     private static FileAttributes Attributes(string path, string name)
     {
@@ -110,7 +142,7 @@ internal static class InputCheck
             if ((flags & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) !=
                 FileAttributes.Directory)
                 throw new InvalidDataException("WRONG TYPE " + ActiveFolder);
-            backup = "Game Backup " + Guid.NewGuid().ToString("N");
+            backup = BackupPrefix + Guid.NewGuid().ToString("N");
             Directory.Move(active, Path.Combine(documents, backup));
         }
 
@@ -176,6 +208,7 @@ internal sealed class BackgroundInputScan : IDisposable
 // Keep the rename on the same volume. Never merge, overwrite, follow a link or delete.
 internal static class LabProfile
 {
+    internal const string BackupPrefix = "Airspire-backup-";
     internal static bool HasDefault(string root)
     {
         if (!Path.IsPathFullyQualified(root) || !Directory.Exists(root))
@@ -194,13 +227,13 @@ internal static class LabProfile
         return found;
     }
 
-    static bool IsBackup(string name) => name.StartsWith("Airspire-backup-",StringComparison.Ordinal)
-        && Guid.TryParseExact(name.Substring("Airspire-backup-".Length),"N",out _);
+    internal static bool IsBackup(string name) => name.StartsWith(BackupPrefix,StringComparison.Ordinal)
+        && Guid.TryParseExact(name[BackupPrefix.Length..],"N",out _);
 
     internal static List<DirectoryInfo> Backups(string root)
     {
         var list = new List<DirectoryInfo>();
-        foreach (var folder in new DirectoryInfo(root).EnumerateDirectories("Airspire-backup-*"))
+        foreach (var folder in new DirectoryInfo(root).EnumerateDirectories(BackupPrefix + "*"))
             if (IsBackup(folder.Name) && (folder.Attributes & FileAttributes.ReparsePoint)==0) list.Add(folder);
         list.Sort((a,b)=>b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc));
         return list;
@@ -239,7 +272,7 @@ internal static class LabProfile
     internal static string ArchiveDefault(string root)
     {
         if (!HasDefault(root)) throw new InvalidDataException("Profile changed");
-        string name = "Airspire-backup-" + Guid.NewGuid().ToString("N");
+        string name = BackupPrefix + Guid.NewGuid().ToString("N");
         Directory.Move(Path.Combine(root,"default"),Path.Combine(root,name));
         return name;
     }
@@ -252,7 +285,7 @@ internal static class LabProfile
         try
         {
             CopyTree(new DirectoryInfo(Path.Combine(root, "default")), staging);
-            Directory.Move(staging, Path.Combine(root, "Airspire-backup-" + id));
+            Directory.Move(staging, Path.Combine(root, BackupPrefix + id));
         }
         finally
         {

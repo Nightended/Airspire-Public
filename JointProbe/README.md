@@ -28,7 +28,9 @@ python -B -m JointProbe.repack_ios PUBLIC_ARTIFACT.zip LOCAL_DONOR.ipa NEW_OUTPU
 
 支持 Windows v0.115.0。把 `release_info.json`、`SlayTheSpire2.pck` 和 `data_sts2_windows_x86_64/sts2.dll` 按原目录结构放到应用目录下的 `Game Import`，在启动器选择 **Game files & saves → Verify & import**。三个文件都须通过大小和 SHA-256 校验。通过后 `Game Import` 成为 `Game`，原有 `Game` 移到 `Game Backup <编号>`。校验失败时可在原导入目录核对并更换输入。需要回退游戏文件时，关闭应用，在文件 App 中移开当前 `Game`，再将对应备份改名为 `Game`。
 
-在同一对话框选择 **Back up save** 可复制当前存档。副本立即出现在存档列表中。要恢复旧档，在列表中选中备份、点 **Boot** 并确认，当前档会先归档。游戏依赖 ZIP 继续放在应用目录下。
+**Game files & saves** 显示当前游戏版本、本次启动器会话最近一次完整校验结果，以及游戏文件备份和存档备份。选择 **Check game** 可重新校验。
+
+选择 **Back up save** 可复制当前存档。选择当前档或任一备份后，点 **Export ZIP** 将文件写到应用在「文件」App 中的目录。将带有 `default/` 根目录的存档 ZIP 命名为 `Airspire-Save-Import.zip`，放入同一目录，再点 **Import ZIP**，即可加入备份列表。单个 ZIP 最多包含 4096 项，解包后的文件总大小上限为 256 MiB。选中备份后点 **Restore backup** 并确认，当前档会先归档。游戏依赖 ZIP 继续放在应用目录下。
 
 ## M2.10 启动诊断
 
