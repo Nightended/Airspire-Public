@@ -2,6 +2,14 @@
 # Run on a Mac with Xcode. Only the synthetic managed fixture is staged.
 set -euo pipefail
 stage=preflight
+stage_started=$SECONDS
+printf 'BUILD START stage=%s\n' "$stage"
+start_stage() {
+    printf 'BUILD END stage=%s elapsed=%ss\n' "$stage" "$((SECONDS-stage_started))"
+    stage=$1
+    stage_started=$SECONDS
+    printf 'BUILD START stage=%s\n' "$stage"
+}
 trap 'rc=$?; printf "Build failed: stage=%s line=%s exit=%s\n" "$stage" "$LINENO" "$rc" >&2' ERR
 cd "$(dirname "$0")"
 work=$(mktemp -d)
@@ -26,7 +34,7 @@ for file in project.godot Main.tscn Fixture.tscn ManagedProbe.cs AirspireManaged
     fi
     cp "CSharpProbe/$file" "$work/src/"
 done
-stage=managed-solution-validation
+start_stage managed-solution-validation
 echo "Validating staged Godot .NET solution"
 (
     cd "$work/src"
@@ -48,9 +56,10 @@ download() {
         --connect-timeout 20 --max-time 240 "$base/$name" -o "$work/$name"
     (cd "$work" && printf '%s  %s\n' "$sha" "$name" | shasum -a 256 -c -)
 }
-stage=godot-download
+start_stage godot-download
 download "$editor" f00ee565e9d3682584117ef8865f5ff6d8f571fbf2733075ee06b9e0953261b8
 download "$templates" c425633061bb49f4390bdcece2b9ce68b3b0be3c71095b40644d8f6f17b1146e
+start_stage godot-editor-setup
 ditto -x -k "$work/$editor" "$work/tools"
 touch "$work/tools/_sc_"
 shopt -s nullglob
@@ -59,12 +68,12 @@ editors=("$work/tools/"*.app/Contents/MacOS/Godot "$work/tools/"*.app/Contents/M
 godot="${editors[0]}"
 "$godot" --version | grep -E '^4\.5\.1\.stable\.mono\.'
 if [[ -n "${AIRSPIRE_JOINT_DIR:-}" ]]; then
-    stage=joint-bindings
+    start_stage joint-bindings
     bash JointProbe/prepare.sh "$AIRSPIRE_JOINT_DIR" "$work/tools"
     python3 -B JointProbe/joint.py godot "$AIRSPIRE_JOINT_DIR" "$work/src"
-    stage=direct-external-script
+    start_stage direct-external-script
     bash JointProbe/desktop-round.sh "$godot" "$AIRSPIRE_JOINT_DIR" "$work/script-round"
-    stage=independent-pck-test
+    start_stage independent-pck-test
     mkdir "$work/pck-test"
     printf 'config_version=5\n' > "$work/pck-test/project.godot"
     cp JointProbe/pack.gd "$work/pck-test/"
@@ -72,6 +81,7 @@ if [[ -n "${AIRSPIRE_JOINT_DIR:-}" ]]; then
         "$AIRSPIRE_JOINT_DIR/A.pck" "$AIRSPIRE_JOINT_DIR/B.pck" | tee "$work/pck-test.log"
     grep -Fq 'AIRSPIRE TWO PCK SCENES OK' "$work/pck-test.log"
 fi
+start_stage godot-template-setup
 dest="$work/tools/editor_data/export_templates/4.5.1.stable.mono"
 mkdir -p "$dest"
 for item in ios.zip version.txt; do
@@ -80,7 +90,7 @@ for item in ios.zip version.txt; do
 done
 grep -Fxq '4.5.1.stable.mono' "$dest/version.txt"
 out="$work/export/CSharpProbe.xcodeproj"
-stage=godot-export
+start_stage godot-export
 echo "Starting Godot managed Xcode-project export"
 if "$godot" --headless --editor --path "$work/src" --export-release iPad "$out" 2>&1 | tee "$work/export.log"; then
     export_status=("${PIPESTATUS[@]}")
@@ -107,7 +117,7 @@ if (( export_status[0] != 0 || export_status[1] != 0 )) ||
     echo "Build failed: stage=$stage; not proceeding to Xcode" >&2
     exit 1
 fi
-stage=xcode-project-validation
+start_stage xcode-project-validation
 echo "Checking generated Xcode project, PCK, icons and AOT reference"
 icons="$work/export/CSharpProbe/Images.xcassets/AppIcon.appiconset"
 for file in "$out/project.pbxproj" "$work/export/CSharpProbe.pck" \
@@ -134,7 +144,7 @@ framework_binary() {
 aot_source="$work/export/CSharpProbe/dylibs/ExportRelease/AirspireManagedProbe_aot.xcframework/ios-arm64/AirspireManagedProbe.framework"
 aot_source_bin=$(framework_binary "$aot_source")
 xcrun lipo "$aot_source_bin" -verify_arch arm64
-stage=xcode-build
+start_stage xcode-build
 if [[ -n "${AIRSPIRE_JOINT_DIR:-}" ]]; then
     device_family=2
     if [[ "${AIRSPIRE_DEVICE_FAMILY:-ipad}" == universal ]]; then device_family=1,2; fi
@@ -148,14 +158,14 @@ if [[ -n "${AIRSPIRE_JOINT_DIR:-}" ]]; then
         'LD_RUNPATH_SEARCH_PATHS=$(inherited) @executable_path/Frameworks' \
         "OTHER_LDFLAGS=\$(inherited) $work/Bridge.o -Wl,-u,_airspire_start -Wl,-u,_airspire_request -Wl,-u,_airspire_move -Wl,-u,_airspire_footprint -Wl,-u,_airspire_available_memory -Wl,-u,_airspire_sample_boot_memory -Wl,-u,_airspire_audio_missing -Wl,-u,_load_all_fmod_plugins -framework AVFAudio -framework AudioToolbox -framework Metal" \
         CONFIGURATION_BUILD_DIR="$work/products" build
-    stage=joint-framework
+    start_stage joint-framework
     product="$work/products/CSharpProbe.app"
     xcrun nm -gU "$product/CSharpProbe" > "$work/symbols"
     for symbol in _airspire_start _airspire_request _airspire_move _airspire_footprint _airspire_available_memory _airspire_sample_boot_memory _airspire_audio_missing _load_all_fmod_plugins; do
         grep -Eq " $symbol$" "$work/symbols" || { echo "Missing $symbol"; exit 1; }
     done
     xcrun otool -L "$product/CSharpProbe"
-    stage=mono-runtime
+    start_stage mono-runtime
     joint="$AIRSPIRE_JOINT_DIR"
     (cd "$work/src" && dotnet build AirspireManagedProbe.csproj -c ExportRelease \
         -p:GodotTargetPlatform=ios -p:PublishAot=false -p:PublishTrimmed=false -o "$work/managed")
@@ -174,6 +184,7 @@ if [[ -n "${AIRSPIRE_JOINT_DIR:-}" ]]; then
     done
     ditto "$product" "$joint/engine.app"
     cp "$joint/MonoEntry" "$joint/engine.app/Frameworks/AirspireManagedProbe.framework/AirspireManagedProbe"
+    printf 'BUILD END stage=%s elapsed=%ss\n' "$stage" "$((SECONDS-stage_started))"
     exit 0
 fi
 echo "Starting unsigned Xcode Release build for iPad (iphoneos arm64)"
@@ -181,7 +192,7 @@ xcodebuild -quiet -project "$out" -target CSharpProbe -sdk iphoneos -configurati
     ARCHS=arm64 TARGETED_DEVICE_FAMILY=2 IPHONEOS_DEPLOYMENT_TARGET=16.0 \
     DEVELOPMENT_TEAM="" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
     CONFIGURATION_BUILD_DIR="$work/products" build
-stage=bundle-validation
+start_stage bundle-validation
 app="$work/Payload/CSharpProbe.app"
 ditto "$work/products/CSharpProbe.app" "$app"
 plutil -lint "$app/Info.plist"
@@ -201,7 +212,7 @@ for bin in "$app/CSharpProbe" "$aot_bin"; do
         exit 1
     fi
 done
-stage=ipa-validation
+start_stage ipa-validation
 (cd "$work" && /usr/bin/zip -q -r CSharpProbe.ipa Payload)
 if ! python3 -B csharp_probe_package.py "$work/CSharpProbe.ipa" --report "$work/csharp-probe-report.json"; then
     echo "IPA validation failed; showing bundled executable and AOT dyld paths"
@@ -213,3 +224,4 @@ if ! python3 -B csharp_probe_package.py "$work/CSharpProbe.ipa" --report "$work/
 fi
 (cd "$work" && shasum -a 256 CSharpProbe.ipa > CSharpProbe.ipa.sha256 && shasum -a 256 -c CSharpProbe.ipa.sha256)
 cp "$work/CSharpProbe.ipa" "$work/CSharpProbe.ipa.sha256" "$work/csharp-probe-report.json" build/
+printf 'BUILD END stage=%s elapsed=%ss\n' "$stage" "$((SECONDS-stage_started))"

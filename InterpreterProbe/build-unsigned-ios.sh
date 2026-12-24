@@ -66,6 +66,7 @@ if [[ "${AIRSPIRE_LINK_INVENTORY:-false}" == true ]]; then
     # Keep the complete inventory for validation, but surface milestones even
     # if the runner cancels before build_ios returns. pipefail preserves errors.
     started=$SECONDS
+    printf 'BUILD START stage=dotnet-ios-host\n'
     build_ios -p:AirspireLinkInventory=true 2>&1 |
         tee "$work/ios-build.log" |
         awk '
@@ -75,7 +76,7 @@ if [[ "${AIRSPIRE_LINK_INVENTORY:-false}" == true ]]; then
                 fflush()
             }
         ' || status=$?
-    printf 'M2.4 iOS build elapsed=%ss exit=%s\n' "$((SECONDS-started))" "$status"
+    printf 'BUILD END stage=dotnet-ios-host elapsed=%ss exit=%s\n' "$((SECONDS-started))" "$status"
     pre_re='^[[:space:]]*M24-LINK PRE runtimeCandidates=[0-9]+ runtimeExact=(true|false) inputCandidates=[0-9]+ inputExact=(true|false)[[:space:]]*$'
     post_re='^[[:space:]]*M24-LINK POST outputCandidates=[0-9]+ outputExact=(true|false) intermediateLinkedFile=(true|false) linkedExact=(true|false) linkedSha256=(none|[0-9A-Fa-f]{64})[[:space:]]*$'
     if [[ -n "${AIRSPIRE_JOINT_DIR:-}" ]]; then
@@ -113,6 +114,8 @@ if [[ "${AIRSPIRE_LINK_INVENTORY:-false}" == true ]]; then
 else
     fail 'positive link inventory must be enabled for package handoff'
 fi
+started=$SECONDS
+printf 'BUILD START stage=ipa-packaging-and-verification\n'
 shopt -s nullglob
 apps=("$work/src/iOS/bin/Release/net9.0-ios/ios-arm64/"*.app)
 [[ "${#apps[@]}" == 1 && -d "${apps[0]}" && ! -L "${apps[0]}" ]] || fail 'expected one device .app in standard Release output'
@@ -172,6 +175,7 @@ if [[ -n "${AIRSPIRE_JOINT_DIR:-}" ]]; then
     cp "$ipa" "$output/AirspireLab.ipa"
     cp "$AIRSPIRE_JOINT_DIR/AirspireLab.zip" "$work/joint-report.json" "$work/verify-report.json" "$output/"
     (cd "$output" && shasum -a 256 AirspireLab.ipa AirspireLab.zip > SHA256SUMS && shasum -a 256 -c SHA256SUMS)
+    printf 'BUILD END stage=ipa-packaging-and-verification elapsed=%ss\n' "$((SECONDS-started))"
     exit 0
 fi
 (cd "$work" && shasum -a 256 M24PinnedInterpreter-unsigned.ipa > M24PinnedInterpreter-unsigned.ipa.sha256)
@@ -180,3 +184,4 @@ mkdir -- "$output"
 cp "$fixture" "$work/AirspirePair.zip.sha256" "$output/"
 cp "$ipa" "$work/M24PinnedInterpreter-unsigned.ipa.sha256" "$work/verify-report.json" "$output/"
 echo 'Verified candidate output written. App not signed, installed or launched by this script.'
+printf 'BUILD END stage=ipa-packaging-and-verification elapsed=%ss\n' "$((SECONDS-started))"

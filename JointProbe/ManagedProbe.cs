@@ -192,6 +192,7 @@ public partial class ManagedProbe : Control
         System.IO.File.AppendAllText(path, $"\n{DateTime.UtcNow:O} {Lab.Label} START\n");
         _bootLog = new BootLogger { LogFile = path };
         OS.AddLogger(_bootLog);
+        LogDisplay("launcher");
         if (_lastInputScanMs>=0) _bootLog.Write($"VERIFY full SHA-256 background ms={_lastInputScanMs}");
         var data = ProjectSettings.GlobalizePath("user://");
         _bootLog.Write(LabProfile.HasDefault(data) ? "PROFILE resume default" : "PROFILE new default");
@@ -585,6 +586,17 @@ public partial class ManagedProbe : Control
         catch (Exception ex) { logger.Write("MENU TRACE unavailable " + ex.GetType().Name); }
     }
 
+    private void LogDisplay(string phase)
+    {
+        if (!OS.HasFeature("ios")) return;
+        var root = GetTree().Root;
+        var safe = DisplayServer.GetDisplaySafeArea();
+        var viewport = root.GetVisibleRect();
+        _bootLog.Write($"DISPLAY phase={phase} model={OS.GetModelName()} os={OS.GetVersion()} " +
+            $"window={root.Size.X}x{root.Size.Y} viewport={viewport.Size.X}x{viewport.Size.Y} " +
+            $"safeOrigin={safe.Position.X},{safe.Position.Y} safeSize={safe.Size.X}x{safe.Size.Y}");
+    }
+
     private void ObserveMenu()
     {
         ulong now = Time.GetTicksMsec();
@@ -598,6 +610,7 @@ public partial class ManagedProbe : Control
         if (_nextMenuSample == 0 || elapsed >= 60000)
         {
             var root = GetTree().Root;
+            if (_nextMenuSample == 0) LogDisplay("menu");
             // Game graphics settings can override the launcher's cap during startup.
             if (_nextMenuSample == 0 && (Engine.MaxFps == 0 || Engine.MaxFps > 30))
             {
