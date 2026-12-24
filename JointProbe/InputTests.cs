@@ -183,6 +183,24 @@ internal static class InputTests
                 File.ReadAllText(Path.Combine(docs, previous, "current.txt")) != "current game")
                 throw new Exception("Game rollback did not preserve the previous game");
             Reject("Invalid game backup", () => InputCheck.ActivateVerifiedGame(docs, "../Game"));
+            string picked = InputCheck.PickedImportPrefix + Guid.NewGuid().ToString("N");
+            string staged = Path.Combine(docs, picked);
+            Directory.CreateDirectory(Path.Combine(staged, InputCheck.Data));
+            Reject("MISSING", () => { foreach (var step in InputCheck.Scan(docs, pins, picked)) { } });
+            InputCheck.CleanPickedImport(docs, picked);
+            if (Directory.Exists(staged)) throw new Exception("Partial game import was not cleaned up");
+            Verify();
+
+            Directory.CreateDirectory(Path.Combine(staged, InputCheck.Data));
+            foreach (string file in InputCheck.Names) File.Copy(Path.Combine(game, file), Path.Combine(staged, file));
+            File.WriteAllText(Path.Combine(game, "before-import.txt"), "original");
+            foreach (var step in InputCheck.Scan(docs, pins, picked)) { }
+            string beforeImport = InputCheck.ActivateVerifiedGame(docs, picked)!;
+            InputCheck.CleanPickedImport(docs, picked);
+            if (Directory.Exists(staged) || File.Exists(Path.Combine(game, "before-import.txt")) ||
+                !File.Exists(Path.Combine(docs, beforeImport, "before-import.txt")))
+                throw new Exception("Selected game import did not preserve the previous game");
+            Verify();
             VerifyBackground();
             using (var entered=new ManualResetEventSlim())
             using (var release=new ManualResetEventSlim())

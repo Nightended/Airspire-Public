@@ -32,7 +32,7 @@ python -B -m JointProbe.repack_ios PUBLIC_ARTIFACT.zip LOCAL_DONOR.ipa NEW_OUTPU
 
 首页显示当前游戏版本、缺少的文件和最近一次完整校验的结果。**Start** 会在启动前再校验游戏文件。当前支持 Windows v0.115.0。
 
-把 `release_info.json`、`SlayTheSpire2.pck` 和 `data_sts2_windows_x86_64/sts2.dll` 按原目录结构放到应用目录下的 `Game Import`，在启动器选择 **Game files & saves → Verify & import game**。三个文件都须通过大小和 SHA-256 校验。通过后 `Game Import` 成为 `Game`，原有 `Game` 移到备份目录。游戏依赖 `AirspireDeps.zip` 放在应用目录下。
+在 iPhone 或 iPad 上选择 **游戏文件与存档 → 导入游戏**，会打开系统「文件」选择器。选择包含 `release_info.json`、`SlayTheSpire2.pck` 和 `data_sts2_windows_x86_64/sts2.dll` 的目录。启动器复制这三个文件，通过大小和 SHA-256 校验后才启用，原有游戏目录会归档为备份。游戏依赖 `AirspireDeps.zip` 放在应用目录下。桌面探针从应用目录下的 `Game Import` 导入。
 
 游戏文件和存档的备份列表显示日期和大小。选择游戏备份后，点 **Roll back game** 并确认，所选备份通过完整校验后才会启用，当前游戏目录会归档为新的备份。
 

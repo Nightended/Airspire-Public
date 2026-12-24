@@ -195,7 +195,7 @@ public partial class ManagedProbe : Control
 
     private void BeginBoot()
     {
-        if (_scan != null || _localOperation != null || _gpuProbe != null || _bootLog != null) return;
+        if (_scan != null || _pickedGame != null || _localOperation != null || _gpuProbe != null || _bootLog != null) return;
         if (InputCheck.InputIssues(OS.GetEnvironment("AIRSPIRE_DOCUMENTS")).Count != 0)
         {
             ShowHomeStatus();
@@ -322,7 +322,7 @@ public partial class ManagedProbe : Control
 
     private void RefreshLaunchSummary()
     {
-        if (_scan == null && _localOperation == null && _bootLog == null && !_packAttempted) ShowHomeStatus();
+        if (_scan == null && _pickedGame == null && _localOperation == null && _bootLog == null && !_packAttempted) ShowHomeStatus();
     }
 
     private void ApplyLaunchOptions(LaunchOptions options)
@@ -366,7 +366,7 @@ public partial class ManagedProbe : Control
 
     private void ShowLocalFiles()
     {
-        if (_scan != null || _localOperation != null || _gpuProbe != null || _bootLog != null || _packAttempted) return;
+        if (_scan != null || _pickedGame != null || _localOperation != null || _gpuProbe != null || _bootLog != null || _packAttempted) return;
         string documents = OS.GetEnvironment("AIRSPIRE_DOCUMENTS");
         string root = ProjectSettings.GlobalizePath("user://");
         var page = new AcceptDialog { Title = L("Game files & saves"), OkButtonText = L("Close") };
@@ -401,9 +401,20 @@ public partial class ManagedProbe : Control
         var gameActions = new HBoxContainer();
         content.AddChild(gameActions);
         AddActionButton(gameActions, "Check game", () => Scan());
-        AddActionButton(gameActions, "Verify & import game", () => Scan(InputCheck.ImportFolder));
+        if (OS.HasFeature("ios"))
+        {
+            AddActionButton(gameActions, "Import game", () => {
+                DismissPage();
+                BeginGamePicker();
+            });
+            Line(L("Choose the folder containing release_info.json and SlayTheSpire2.pck in Files."));
+        }
+        else
+        {
+            AddActionButton(gameActions, "Verify & import game", () => Scan(InputCheck.ImportFolder));
+            Line(L("Place new game files in Game Import."));
+        }
         AddActionButton(gameActions, "Launch configs", () => ShowLaunchConfigs(page));
-        Line(L("Place new game files in Game Import."));
         var backupActions = new HBoxContainer();
         content.AddChild(backupActions);
         var gameBackups = new OptionButton { SizeFlagsHorizontal = SizeFlags.ExpandFill, FitToLongestItem = false };
@@ -488,7 +499,7 @@ public partial class ManagedProbe : Control
 
     private void ShowLaunchConfigs(AcceptDialog page = null)
     {
-        if (_scan != null || _localOperation != null || _bootLog != null || _gpuProbe != null || _packAttempted) return;
+        if (_scan != null || _pickedGame != null || _localOperation != null || _bootLog != null || _gpuProbe != null || _packAttempted) return;
         const int width = 400;
         var dialog = new AcceptDialog { Title = L("Launch presets"), OkButtonText = L("Close") };
         var content = new VBoxContainer { CustomMinimumSize = new Vector2(width, 0) };
@@ -756,10 +767,78 @@ public partial class ManagedProbe : Control
     private string _documents;
     private BackgroundInputScan _scan;
     private string _replacementGame;
+    private IntPtr _gameImporter;
+    private string _pickedGame;
+    private bool _copyingGame;
+    private enum PickerStatus { Picking = 1, Copying, Ready, Cancelled, Failed }
     private long _lastInputScanMs=-1;
     private string ScanHeader => L(_replacementGame == null ? "Read-only check" :
-        _replacementGame == InputCheck.ImportFolder ? "Import" : "Game rollback") + "   /   " + InputCheck.Profile +
-        "\n" + L("App folder") + " / " + (_replacementGame ?? "Game") + "\n";
+        IsGameImport ? "Import" : "Game rollback") + "   /   " + InputCheck.Profile +
+        "\n" + (InputCheck.IsPickedImport(_replacementGame) ? L("Selected game folder") :
+            L("App folder") + " / " + (_replacementGame ?? "Game")) + "\n";
+    private bool IsGameImport => _replacementGame == InputCheck.ImportFolder || InputCheck.IsPickedImport(_replacementGame);
+
+    private unsafe void BeginGamePicker()
+    {
+        string folder = InputCheck.PickedImportPrefix + Guid.NewGuid().ToString("N");
+        try
+        {
+            var engine = NativeLibrary.Load("@executable_path/Frameworks/AirspireEngine.framework/AirspireEngine");
+            _gameImporter = NativeLibrary.GetExport(engine, "airspire_import_game");
+            byte[] name = System.Text.Encoding.UTF8.GetBytes(folder + "\0");
+            fixed (byte* utf8 = name)
+            {
+                var status = ((delegate* unmanaged<byte*, byte*, int, PickerStatus>)_gameImporter)(utf8, null, 0);
+                if (status == PickerStatus.Picking)
+                {
+                    _pickedGame = folder;
+                    _copyingGame = false;
+                    _localFiles.Disabled = _presets.Disabled = _check.Disabled = _packButton.Disabled = _languageChoice.Disabled = true;
+                    _status.Text = L("Select a game folder in Files.");
+                    return;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+        {
+            LogInput("FILES PICKER " + ex.GetType().Name);
+        }
+        _localMessage = "Could not open Files";
+        Callable.From(ShowLocalFiles).CallDeferred();
+    }
+
+    private unsafe void PollGamePicker()
+    {
+        byte* message = stackalloc byte[512];
+        message[0] = 0;
+        var status = ((delegate* unmanaged<byte*, byte*, int, PickerStatus>)_gameImporter)(null, message, 512);
+        if (status is PickerStatus.Picking or PickerStatus.Copying)
+        {
+            if (status == PickerStatus.Copying && !_copyingGame)
+            {
+                _copyingGame = true;
+                _status.Text = L("Copying game files...");
+            }
+            return;
+        }
+
+        string folder = _pickedGame;
+        _pickedGame = null;
+        _localFiles.Disabled = _presets.Disabled = _check.Disabled = _packButton.Disabled = _languageChoice.Disabled = false;
+        if (status == PickerStatus.Ready)
+        {
+            _returnToFiles = true;
+            BeginScan(false, folder);
+            return;
+        }
+
+        InputCheck.CleanPickedImport(OS.GetEnvironment("AIRSPIRE_DOCUMENTS"), folder);
+        _localMessage = status == PickerStatus.Cancelled ? "CANCELLED" :
+            Marshal.PtrToStringUTF8((IntPtr)message);
+        if (string.IsNullOrEmpty(_localMessage)) _localMessage = "Could not read selected game folder";
+        LogInput(_localMessage);
+        Callable.From(ShowLocalFiles).CallDeferred();
+    }
 
     private void ToggleScan()
     {
@@ -769,7 +848,8 @@ public partial class ManagedProbe : Control
 
     private void BeginScan(bool mount, string replacement = null)
     {
-        if (_bootLog != null || _scan != null || _localOperation != null || ((mount || replacement != null) && _packAttempted)) return;
+        if (_bootLog != null || _scan != null || _pickedGame != null || _localOperation != null ||
+            ((mount || replacement != null) && _packAttempted)) return;
         _profiles.Hide();
         _localFiles.Disabled = true;
         _presets.Disabled = true;
@@ -791,6 +871,12 @@ public partial class ManagedProbe : Control
         if (_bootScan && _scan?.IsCompleted==true && result.StartsWith("MATCH",StringComparison.Ordinal))
             _lastInputScanMs=elapsed;
         _scan?.Dispose();
+        if (InputCheck.IsPickedImport(_replacementGame))
+        {
+            string folder = _replacementGame, docs = _documents;
+            if (_scan.IsCompleted) InputCheck.CleanPickedImport(docs, folder);
+            else _ = _scan.Completion.ContinueWith(_ => InputCheck.CleanPickedImport(docs, folder), TaskScheduler.Default);
+        }
         _scan = null;
         _check.Text = L("Check files");
         _check.Disabled = _gpuProbe != null;
@@ -862,7 +948,7 @@ public partial class ManagedProbe : Control
     public override void _Notification(int what)
     {
         if (what == NotificationApplicationResumed && _status != null && _bootLog == null &&
-            _scan == null && _localOperation == null && !_packAttempted) ShowHomeStatus();
+            _scan == null && _pickedGame == null && _localOperation == null && !_packAttempted) ShowHomeStatus();
         if (_bootLog == null || _footprint == IntPtr.Zero) return;
         if (what == NotificationOsMemoryWarning) BootMemoryWarning = true;
         if (what == NotificationOsMemoryWarning || what == NotificationApplicationPaused ||
@@ -1078,6 +1164,11 @@ public partial class ManagedProbe : Control
 
     public override void _Process(double delta)
     {
+        if (_pickedGame != null)
+        {
+            PollGamePicker();
+            return;
+        }
         if (_localOperation != null)
         {
             if (_localOperation.IsCompleted) FinishLocalOperation();
@@ -1235,7 +1326,7 @@ public partial class ManagedProbe : Control
             {
                 string backup = InputCheck.ActivateVerifiedGame(_documents, _replacementGame);
                 RecordGameCheck(true);
-                string result = _replacementGame == InputCheck.ImportFolder ? "Game imported." : "Game backup restored.";
+                string result = IsGameImport ? "Game imported." : "Game backup restored.";
                 if (backup != null) result += "\nPrevious folder   " + backup;
                 EndScan(result);
                 return;
@@ -1284,7 +1375,7 @@ public partial class ManagedProbe : Control
         BindHome(button, label);
         button.Pressed += () =>
         {
-            if (_scan != null || _gpuProbe != null) return;
+            if (_scan != null || _pickedGame != null || _gpuProbe != null) return;
             if (_nativeLab != null && !_nativeLab.Call("hide_assets_if_idle").AsBool()) return;
             try
             {
@@ -1461,7 +1552,7 @@ public partial class ManagedProbe : Control
 
     private void Run(int input)
     {
-        if (_gpuProbe != null) return;
+        if (_gpuProbe != null || _pickedGame != null) return;
         if (_nativeLab != null && _nativeLab.Call("hide_assets_if_idle").AsBool() == false) return;
         if (_scan != null) EndScan("CANCELLED");
         string id = input == 8 ? "A" : "B";

@@ -1,5 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import <UIKit/UIKit.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <string.h>
 #include <dlfcn.h>
 #include <mach/mach.h>
@@ -151,4 +153,122 @@ API int airspire_request(int input, int mode, char *output, int capacity, SceneM
         if (strlcpy(output, text.UTF8String, (size_t)capacity) >= (size_t)capacity) return -3;
         return [request[@"value"] intValue];
     }
+}
+
+// UIKit owns the picker. Only the three supported game inputs cross into our container.
+enum GameImportStatus { ImportIdle, ImportPicking, ImportCopying, ImportReady, ImportCancelled, ImportFailed };
+static enum GameImportStatus importStatus;
+static NSString *importMessage;
+
+static BOOL import_item_type(NSURL *url, NSURLResourceKey expected) {
+    NSDictionary *values = [url resourceValuesForKeys:@[expected, NSURLIsSymbolicLinkKey] error:NULL];
+    return [values[expected] boolValue] && ![values[NSURLIsSymbolicLinkKey] boolValue];
+}
+
+static NSString *copy_game_inputs(NSURL *source, NSURL *destination) {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSArray<NSString *> *inputs = @[@"release_info.json", @"data_sts2_windows_x86_64/sts2.dll", @"SlayTheSpire2.pck"];
+    NSString *data = [inputs[1] stringByDeletingLastPathComponent];
+    if (!import_item_type(source, NSURLIsDirectoryKey)) return @"Choose the game folder";
+    if (![files createDirectoryAtURL:destination withIntermediateDirectories:NO attributes:nil error:NULL])
+        return @"Cannot create temporary import folder";
+    if (![files createDirectoryAtURL:[destination URLByAppendingPathComponent:data isDirectory:YES]
+        withIntermediateDirectories:NO attributes:nil error:NULL]) return @"Cannot create temporary import folder";
+
+    for (NSString *name in inputs) {
+        NSURL *file = [source URLByAppendingPathComponent:name isDirectory:NO];
+        NSURL *target = [destination URLByAppendingPathComponent:name isDirectory:NO];
+        NSError *coordinationError = nil;
+        __block NSString *failure = nil;
+        NSFileCoordinator *coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+        [coordinator coordinateReadingItemAtURL:file options:0 error:&coordinationError byAccessor:^(NSURL *readable) {
+            if (([name containsString:@"/"] &&
+                 !import_item_type(readable.URLByDeletingLastPathComponent, NSURLIsDirectoryKey)) ||
+                !import_item_type(readable, NSURLIsRegularFileKey)) {
+                failure = [@"Cannot read " stringByAppendingString:name];
+                return;
+            }
+            if (![files copyItemAtURL:readable toURL:target error:NULL])
+                failure = [@"Cannot copy " stringByAppendingString:name];
+        }];
+        if (coordinationError.code == NSFileNoSuchFileError || coordinationError.code == NSFileReadNoSuchFileError)
+            return [@"MISSING " stringByAppendingString:name];
+        if (coordinationError) return [@"Cannot read " stringByAppendingString:name];
+        if (failure) return failure;
+    }
+    return nil;
+}
+
+@interface AirspireGamePicker : NSObject <UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate>
+@property(nonatomic, strong) NSURL *destination;
+@end
+
+static AirspireGamePicker *gamePicker;
+
+@implementation AirspireGamePicker
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    if (importStatus != ImportPicking) return;
+    NSURL *source = urls.firstObject;
+    if (!source.isFileURL) { importStatus = ImportCancelled; gamePicker = nil; return; }
+    importStatus = ImportCopying;
+    NSURL *destination = self.destination;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        BOOL scoped = [source startAccessingSecurityScopedResource];
+        NSString *failure = copy_game_inputs(source, destination);
+        if (scoped) [source stopAccessingSecurityScopedResource];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            importMessage = failure;
+            importStatus = failure ? ImportFailed : ImportReady;
+            gamePicker = nil;
+        });
+    });
+}
+
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
+    if (importStatus != ImportPicking) return;
+    importStatus = ImportCancelled;
+    gamePicker = nil;
+}
+
+- (void)presentationControllerDidDismiss:(UIPresentationController *)presentationController {
+    if (importStatus != ImportPicking) return;
+    importStatus = ImportCancelled;
+    gamePicker = nil;
+}
+@end
+
+API int airspire_import_game(const char *folder, char *message, int capacity) {
+    if (!NSThread.isMainThread) return -1;
+    if (!folder) {
+        enum GameImportStatus result = importStatus;
+        if (result >= ImportReady) {
+            if (message && capacity > 0) strlcpy(message, importMessage.UTF8String ?: "", (size_t)capacity);
+            importMessage = nil;
+            importStatus = ImportIdle;
+        }
+        return result;
+    }
+    if (importStatus != ImportIdle) return -1;
+    NSString *name = [NSString stringWithUTF8String:folder];
+    if (![name hasPrefix:@".Airspire-import-"] || ![name isEqualToString:name.lastPathComponent]) return -1;
+    UIViewController *presenter = nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class] || scene.activationState != UISceneActivationStateForegroundActive) continue;
+        for (UIWindow *window in ((UIWindowScene *)scene).windows)
+            if (window.isKeyWindow) { presenter = window.rootViewController; break; }
+        if (presenter) break;
+    }
+    if (!presenter || presenter.presentedViewController) return -1;
+    NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    if (!documents) return -1;
+    gamePicker = [AirspireGamePicker new];
+    gamePicker.destination = [documents URLByAppendingPathComponent:name isDirectory:YES];
+    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
+        initForOpeningContentTypes:@[UTTypeFolder] asCopy:NO];
+    picker.delegate = gamePicker;
+    picker.directoryURL = documents;
+    importStatus = ImportPicking;
+    [presenter presentViewController:picker animated:YES completion:nil];
+    picker.presentationController.delegate = gamePicker;
+    return importStatus;
 }

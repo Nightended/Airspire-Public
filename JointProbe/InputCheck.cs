@@ -11,6 +11,7 @@ internal static class InputCheck
 {
     internal const string Profile = "Windows v0.115.0";
     internal const string ImportFolder = "Game Import";
+    internal const string PickedImportPrefix = ".Airspire-import-";
     internal const string DependenciesFile = "AirspireDeps.zip";
     private const string ActiveFolder = "Game";
     internal const string GameBackupPrefix = "Game Backup ";
@@ -98,11 +99,15 @@ internal static class InputCheck
     private static bool IsGameBackup(string name) => name.StartsWith(GameBackupPrefix, StringComparison.Ordinal) &&
         Guid.TryParseExact(name[GameBackupPrefix.Length..], "N", out _);
 
+    internal static bool IsPickedImport(string? name) => name != null &&
+        name.StartsWith(PickedImportPrefix, StringComparison.Ordinal) &&
+        Guid.TryParseExact(name[PickedImportPrefix.Length..], "N", out _);
+
     private static string GameFolder(string? replacement) => replacement switch
     {
         null => ActiveFolder,
         ImportFolder => ImportFolder,
-        _ when IsGameBackup(replacement) => replacement,
+        _ when IsGameBackup(replacement) || IsPickedImport(replacement) => replacement,
         _ => throw new InvalidDataException("Invalid game backup")
     };
 
@@ -206,6 +211,20 @@ internal static class InputCheck
         if (backup != null) LabProfile.StampBackup(Path.Combine(documents, backup));
         return backup;
     }
+
+    internal static void CleanPickedImport(string documents, string? folder)
+    {
+        if (!Path.IsPathFullyQualified(documents) || !IsPickedImport(folder)) return;
+        string path = Path.Combine(documents, folder!);
+        try
+        {
+            if (Directory.Exists(path) &&
+                (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0)
+                Directory.Delete(path, recursive: true);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
 }
 
 // The worker only reads files and publishes progress. The main thread alone
@@ -235,6 +254,7 @@ internal sealed class BackgroundInputScan : IDisposable
 
     internal string Current => Volatile.Read(ref _progress);
     internal bool IsCompleted => _worker.IsCompleted;
+    internal Task Completion => _worker;
     internal long ElapsedMs
     {
         get

@@ -156,12 +156,12 @@ if [[ -n "${AIRSPIRE_JOINT_DIR:-}" ]]; then
         DEVELOPMENT_TEAM="" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
         MACH_O_TYPE=mh_dylib LD_DYLIB_INSTALL_NAME='@rpath/AirspireEngine.framework/AirspireEngine' \
         'LD_RUNPATH_SEARCH_PATHS=$(inherited) @executable_path/Frameworks' \
-        "OTHER_LDFLAGS=\$(inherited) $work/Bridge.o -Wl,-u,_airspire_start -Wl,-u,_airspire_request -Wl,-u,_airspire_move -Wl,-u,_airspire_footprint -Wl,-u,_airspire_available_memory -Wl,-u,_airspire_sample_boot_memory -Wl,-u,_airspire_audio_missing -Wl,-u,_load_all_fmod_plugins -framework AVFAudio -framework AudioToolbox -framework Metal" \
+        "OTHER_LDFLAGS=\$(inherited) $work/Bridge.o -Wl,-u,_airspire_start -Wl,-u,_airspire_request -Wl,-u,_airspire_move -Wl,-u,_airspire_import_game -Wl,-u,_airspire_footprint -Wl,-u,_airspire_available_memory -Wl,-u,_airspire_sample_boot_memory -Wl,-u,_airspire_audio_missing -Wl,-u,_load_all_fmod_plugins -framework AVFAudio -framework AudioToolbox -framework Metal -framework UniformTypeIdentifiers" \
         CONFIGURATION_BUILD_DIR="$work/products" build
     start_stage joint-framework
     product="$work/products/CSharpProbe.app"
     xcrun nm -gU "$product/CSharpProbe" > "$work/symbols"
-    for symbol in _airspire_start _airspire_request _airspire_move _airspire_footprint _airspire_available_memory _airspire_sample_boot_memory _airspire_audio_missing _load_all_fmod_plugins; do
+    for symbol in _airspire_start _airspire_request _airspire_move _airspire_import_game _airspire_footprint _airspire_available_memory _airspire_sample_boot_memory _airspire_audio_missing _load_all_fmod_plugins; do
         grep -Eq " $symbol$" "$work/symbols" || { echo "Missing $symbol"; exit 1; }
     done
     xcrun otool -L "$product/CSharpProbe"
