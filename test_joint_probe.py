@@ -128,7 +128,7 @@ class JointTest(unittest.TestCase):
         project.write_bytes((joint.ROOT / "CSharpProbe" / project.name).read_bytes())
         joint.stage_godot(self.work, godot)
         self.assertIn("AllowUnsafeBlocks", project.read_text())
-        script = (godot / "ManagedProbe.cs").read_text()
+        script = (godot / "ManagedProbe.cs").read_text(encoding="utf-8")
         self.assertTrue((godot / "RoundNode.cs").is_file())
         self.assertTrue((godot / "RoundTrip.cs").is_file())
         self.assertTrue((godot / "InputCheck.cs").is_file())
@@ -162,7 +162,7 @@ class JointTest(unittest.TestCase):
         self.assertRegex(script, r"static class NativeCallbacks\s*\{\s*\[UnmanagedCallersOnly\]")
         self.assertIn("&NativeCallbacks.MoveLabel;", script)
         self.assertIn(self.pin, (ios / "Lab.cs").read_text())
-        self.assertNotIn("Assembly.Load", (godot / "ManagedProbe.cs").read_text())
+        self.assertNotIn("Assembly.Load", script)
 
     def test_universal_staging(self):
         ios = self.work / "ios"

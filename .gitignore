@@ -103,6 +103,7 @@
 !/JointProbe/prepare.sh
 !/JointProbe/ManagedProbe.cs
 !/JointProbe/LaunchProfiles.cs
+!/JointProbe/LauncherLanguage.cs
 !/JointProbe/RoundNode.cs
 !/JointProbe/RoundTrip.cs
 !/JointProbe/DesktopRound.cs

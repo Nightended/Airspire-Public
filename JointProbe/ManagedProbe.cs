@@ -64,15 +64,22 @@ public partial class ManagedProbe : Control
 
     public override unsafe void _Ready()
     {
+        _language.Load();
         _status = GetNode<Label>("Status");
         _status.Position = new Vector2(32, 126);
         _status.Size = new Vector2(576, 174);
         _status.AddThemeFontSizeOverride("font_size", 14);
         _status.AddThemeConstantOverride("line_spacing", 0);
         LoadLastGameCheck();
-        var title = new Label { Position = new Vector2(32, 24), Text = Lab.Label };
+        var title = new Label { Position = new Vector2(32, 13), Text = Lab.Label };
         title.AddThemeFontSizeOverride("font_size", 16);
         AddChild(title);
+        _languageChoice = new OptionButton { Position = new Vector2(32, 37), Size = new Vector2(132, 24) };
+        _languageChoice.AddItem("简体中文", 0);
+        _languageChoice.AddItem("English", 1);
+        _languageChoice.Select(_language.IsChinese ? 0 : 1);
+        _languageChoice.ItemSelected += SelectLanguage;
+        AddChild(_languageChoice);
         AddRun("A", 32, 8);
         AddRun("B", 80, 9);
         AddCode("PE", 128, 2);
@@ -81,11 +88,13 @@ public partial class ManagedProbe : Control
         AddCode("Steam", 368, 5);
         AddCode("Map", 448, 6);
         var boot = new Button { Text = "Start", Position = new Vector2(528,72), Size = new Vector2(80,50) };
+        BindHome(boot, "Start");
         boot.Pressed += BeginBoot;
         AddChild(boot);
         CheckButton Option(string text,int x,int y)
         {
             var box = new CheckButton {Text=text, Position=new Vector2(x,y), Size=new Vector2(274,42)};
+            BindHome(box, text);
             AddChild(box);
             return box;
         }
@@ -100,13 +109,14 @@ public partial class ManagedProbe : Control
         _preloadLimit.Selected=1;
         AddChild(_preloadLimit);
         _performanceHudToggle=new CheckButton {Text="Perf HUD",Position=new Vector2(482,408),Size=new Vector2(126,40)};
+        BindHome(_performanceHudToggle, "Perf HUD");
         _performanceHudToggle.TooltipText="Show available process memory and frames per second during play.";
         AddChild(_performanceHudToggle);
         _launchProfiles = new LaunchProfiles(ProjectSettings.GlobalizePath("user://Airspire-launch.cfg"));
         try { _launchProfiles.Load(); }
         catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
         {
-            _launchConfigMessage = "Using Default. " + ex.Message;
+            _launchConfigMessage = "Using Default.\n" + ex.Message;
         }
         ApplyLaunchOptions(_launchProfiles.Active.Options);
         ShowHomeStatus();
@@ -114,9 +124,11 @@ public partial class ManagedProbe : Control
         RefreshProfiles();
         AddChild(_profiles);
         _localFiles = new Button { Text = "Game files & saves", Position = new Vector2(32,448), Size = new Vector2(160,32) };
+        BindHome(_localFiles, "Game files & saves");
         _localFiles.Pressed += ShowLocalFiles;
         AddChild(_localFiles);
         _presets = new Button { Text = "Presets", Position = new Vector2(200, 448), Size = new Vector2(106, 32) };
+        BindHome(_presets, "Presets");
         _presets.Pressed += () => ShowLaunchConfigs();
         AddChild(_presets);
         AddCode("Unified", 378, 9);
@@ -130,6 +142,7 @@ public partial class ManagedProbe : Control
             else BeginScan(true);
         };
         AddChild(_packButton);
+        RefreshLanguage();
         Verified += Receive;
         foreach (var flag in new[] { _delayDraw, _noParticles, _noBackground, _warm, _preload, _performanceHudToggle })
             flag.Toggled += _ => RefreshLaunchSummary();
@@ -164,7 +177,8 @@ public partial class ManagedProbe : Control
             return;
         }
         _nativeLab.Call("enable_assets", Callable.From<long>(ReadFootprint));
-        _packButton.Text = "Resources";
+        _resourcesEnabled = true;
+        _packButton.Text = L("Resources");
         _packButton.Disabled = false;
     }
 
@@ -189,7 +203,7 @@ public partial class ManagedProbe : Control
         }
         if (_nativeLab == null || !_nativeLab.Call("hide_assets_if_idle").AsBool() || _packAttempted)
         {
-            _status.Text = "Boot needs native plugins and a clean launch. Restart app.";
+            _status.Text = L("Boot needs native plugins and a clean launch. Restart app.");
             return;
         }
         _bootScan = true;
@@ -221,11 +235,14 @@ public partial class ManagedProbe : Control
     private Button _localFiles;
     private Task<string> _localOperation;
     private LaunchProfiles _launchProfiles;
+    private readonly LauncherLanguage _language = new();
+    private readonly System.Collections.Generic.List<(Button Button, string English)> _homeLabels = new();
+    private OptionButton _languageChoice;
     private Button _presets;
     private string _launchConfigMessage = "";
     private string _localMessage = "";
     private const string CheckRecord = "user://Airspire-game-check.cfg";
-    private string _lastGameCheck = "Pending";
+    private (bool Passed, DateTimeOffset Time)? _lastGameCheck;
     private bool _returnToFiles;
 
     private void LoadLastGameCheck()
@@ -235,16 +252,17 @@ public partial class ManagedProbe : Control
         var date = record.GetValue("verification", "timestamp", "").AsString();
         if (DateTimeOffset.TryParseExact(date, "O", System.Globalization.CultureInfo.InvariantCulture,
                 System.Globalization.DateTimeStyles.None, out var timestamp))
-            _lastGameCheck = FormatGameCheck(record.GetValue("verification", "passed", false).AsBool(), timestamp);
+            _lastGameCheck = (record.GetValue("verification", "passed", false).AsBool(), timestamp);
     }
 
-    private static string FormatGameCheck(bool passed, DateTimeOffset timestamp) =>
-        (passed ? "SHA-256 passed (3/3)" : "Failed") + "   " + timestamp.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+    private string LastGameCheck => _lastGameCheck is { } check
+        ? L(check.Passed ? "SHA-256 passed (3/3)" : "Failed") + "   " + check.Time.ToLocalTime().ToString("yyyy-MM-dd HH:mm")
+        : L("Pending");
 
     private void RecordGameCheck(bool passed)
     {
         var timestamp = DateTimeOffset.UtcNow;
-        _lastGameCheck = FormatGameCheck(passed, timestamp);
+        _lastGameCheck = (passed, timestamp);
         var record = new ConfigFile();
         record.SetValue("verification", "timestamp", timestamp.ToString("O"));
         record.SetValue("verification", "passed", passed);
@@ -255,18 +273,52 @@ public partial class ManagedProbe : Control
     {
         string documents = OS.GetEnvironment("AIRSPIRE_DOCUMENTS");
         var issues = InputCheck.InputIssues(documents);
-        _status.Text = "Current game   " + InputCheck.CurrentVersion(documents) +
+        _status.Text = L("Current game") + "   " + L(InputCheck.CurrentVersion(documents)) +
             "   |   " + LaunchConfigurationLabel() +
-            "\nLast full check   " + _lastGameCheck + "\n" +
-            (issues.Count == 0 ? "Required files present" : string.Join("  ·  ", issues));
+            "\n" + L("Last full check") + "   " + LastGameCheck + "\n" +
+            (issues.Count == 0 ? L("Required files present") : _language.Detail(string.Join("\n", issues)).Replace("\n", "  ·  "));
         if (detail.Length > 0 && issues.Count == 0) _status.Text += "\n" + detail;
+    }
+
+    private string L(string english) => _language.Get(english);
+    private string ProfileName(LaunchProfile profile) => profile.BuiltIn ? L(profile.Name) : profile.Name;
+
+    private void BindHome(Button button, string english) => _homeLabels.Add((button, english));
+
+    private void SelectLanguage(long index)
+    {
+        if (_scan != null || _localOperation != null || _gpuProbe != null || _bootLog != null ||
+            _language.Select(index == 0) != Error.Ok)
+        {
+            _languageChoice.Select(_language.IsChinese ? 0 : 1);
+            if (_scan == null && _localOperation == null && _gpuProbe == null && _bootLog == null)
+                _status.Text = L("Could not save language preference.");
+            return;
+        }
+        _localMessage = "";
+        RefreshLanguage();
+    }
+
+    private void RefreshLanguage()
+    {
+        foreach (var (button, english) in _homeLabels) button.Text = L(english);
+        _languageChoice.TooltipText = L("Language");
+        _preloadLimit.SetItemText(0, L("1 request"));
+        _preloadLimit.SetItemText(1, L("2 requests"));
+        _performanceHudToggle.TooltipText = L("Show available process memory and frames per second during play.");
+        _check.Text = L("Check files");
+        _packButton.Text = L(_resourcesEnabled ? "Resources" : _packAttempted ? "Mount used" : "Mount PCK");
+        int selectedSave = _profiles.Selected;
+        RefreshProfiles();
+        if (selectedSave > 0 && selectedSave < _profiles.ItemCount) _profiles.Select(selectedSave);
+        ShowHomeStatus();
     }
 
     private LaunchOptions ReadLaunchOptions() => new(_delayDraw.ButtonPressed, _noParticles.ButtonPressed,
         _noBackground.ButtonPressed, _warm.ButtonPressed, StagedPreload, PreloadRequestLimit, _performanceHudToggle.ButtonPressed);
 
-    private string LaunchConfigurationLabel() => "Config " + _launchProfiles.Active.Name +
-        (ReadLaunchOptions() == _launchProfiles.Active.Options ? "" : " (edited)");
+    private string LaunchConfigurationLabel() => L("Config") + " " + ProfileName(_launchProfiles.Active) +
+        (ReadLaunchOptions() == _launchProfiles.Active.Options ? "" : L(" (edited)"));
 
     private void RefreshLaunchSummary()
     {
@@ -287,19 +339,19 @@ public partial class ManagedProbe : Control
     private void RefreshProfiles()
     {
         _profiles.Clear();
-        _profiles.AddItem("Current save");
+        _profiles.AddItem(L("Current save"));
         string root = ProjectSettings.GlobalizePath("user://");
         if (Directory.Exists(root))
             foreach (var dir in LabProfile.Backups(root))
             {
-                _profiles.AddItem("Backup " + dir.LastWriteTime.ToString("MM-dd HH:mm") + " " +
+                _profiles.AddItem(L("Backup") + " " + dir.LastWriteTime.ToString("MM-dd HH:mm") + " " +
                     dir.Name.Substring(LabProfile.BackupPrefix.Length, 6));
                 _profiles.SetItemMetadata(_profiles.ItemCount - 1, dir.Name);
             }
         _profiles.Selected = 0;
     }
 
-    private static string BackupLabel(DirectoryInfo dir, int prefixLength)
+    private string BackupLabel(DirectoryInfo dir, int prefixLength)
     {
         string label = dir.LastWriteTime.ToString("yyyy-MM-dd HH:mm") + "   " + dir.Name.Substring(prefixLength, 6);
         try
@@ -309,7 +361,7 @@ public partial class ManagedProbe : Control
                 bytes >= 1L << 20 ? $"   {bytes / (double)(1L << 20):0.##} MiB" :
                 bytes >= 1024 ? $"   {bytes / 1024.0:0.##} KiB" : $"   {bytes} B");
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return label + "   Size unavailable"; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return label + "   " + L("Size unavailable"); }
     }
 
     private void ShowLocalFiles()
@@ -317,7 +369,7 @@ public partial class ManagedProbe : Control
         if (_scan != null || _localOperation != null || _gpuProbe != null || _bootLog != null || _packAttempted) return;
         string documents = OS.GetEnvironment("AIRSPIRE_DOCUMENTS");
         string root = ProjectSettings.GlobalizePath("user://");
-        var page = new AcceptDialog { Title = "Game files & saves", OkButtonText = "Close" };
+        var page = new AcceptDialog { Title = L("Game files & saves"), OkButtonText = L("Close") };
         const int pageWidth = 440;
         var content = new VBoxContainer { CustomMinimumSize = new Vector2(pageWidth, 0) };
         content.AddThemeConstantOverride("separation", 7);
@@ -344,18 +396,18 @@ public partial class ManagedProbe : Control
             StartLocalOperation(operation);
         }
 
-        Line("Current game   " + InputCheck.CurrentVersion(documents));
-        Line("Last full check   " + _lastGameCheck);
+        Line(L("Current game") + "   " + L(InputCheck.CurrentVersion(documents)));
+        Line(L("Last full check") + "   " + LastGameCheck);
         var gameActions = new HBoxContainer();
         content.AddChild(gameActions);
         AddActionButton(gameActions, "Check game", () => Scan());
         AddActionButton(gameActions, "Verify & import game", () => Scan(InputCheck.ImportFolder));
         AddActionButton(gameActions, "Launch configs", () => ShowLaunchConfigs(page));
-        Line("Place new game files in Game Import.");
+        Line(L("Place new game files in Game Import."));
         var backupActions = new HBoxContainer();
         content.AddChild(backupActions);
         var gameBackups = new OptionButton { SizeFlagsHorizontal = SizeFlags.ExpandFill, FitToLongestItem = false };
-        gameBackups.AddItem("Game backups");
+        gameBackups.AddItem(L("Game backups"));
         gameBackups.SetItemDisabled(0, true);
         foreach (var folder in InputCheck.GameBackups(documents))
         {
@@ -364,16 +416,16 @@ public partial class ManagedProbe : Control
         }
         gameBackups.Selected = 0;
         gameBackups.Disabled = gameBackups.ItemCount == 1;
-        if (gameBackups.Disabled) gameBackups.SetItemText(0, "No game backups");
+        if (gameBackups.Disabled) gameBackups.SetItemText(0, L("No game backups"));
         backupActions.AddChild(gameBackups);
         var backupVersion = new Label { Visible = false };
         content.AddChild(backupVersion);
         var rollback = AddActionButton(backupActions, "Roll back game", () => {
             string folder = gameBackups.GetItemMetadata(gameBackups.Selected).AsString();
             var confirm = new ConfirmationDialog {
-                Title = "Roll back game files?",
-                DialogText = "Check the selected backup and keep the current game files as a new backup.",
-                OkButtonText = "Verify & roll back"
+                Title = L("Roll back game files?"),
+                DialogText = L("Check the selected backup and keep the current game files as a new backup."),
+                OkButtonText = L("Verify & roll back"), CancelButtonText = L("Cancel")
             };
             confirm.Confirmed += () => { confirm.Hide(); confirm.QueueFree(); Scan(folder); };
             confirm.Canceled += confirm.QueueFree;
@@ -387,16 +439,16 @@ public partial class ManagedProbe : Control
             if (index > 0)
             {
                 string folder = gameBackups.GetItemMetadata((int)index).AsString();
-                backupVersion.Text = "Backup version   " + InputCheck.BackupVersion(documents, folder);
+                backupVersion.Text = L("Backup version") + "   " + L(InputCheck.BackupVersion(documents, folder));
             }
         };
 
         var saves = new OptionButton();
-        saves.AddItem("Current save");
+        saves.AddItem(L("Current save"));
         if (Directory.Exists(root))
             foreach (var folder in LabProfile.Backups(root))
             {
-                saves.AddItem("Backup " + BackupLabel(folder, LabProfile.BackupPrefix.Length));
+                saves.AddItem(L("Backup") + " " + BackupLabel(folder, LabProfile.BackupPrefix.Length));
                 saves.SetItemMetadata(saves.ItemCount - 1, folder.Name);
             }
         saves.Selected = 0;
@@ -420,15 +472,15 @@ public partial class ManagedProbe : Control
             Run(() => "Exported to Files\n" + SaveZip.Export(root, documents, backup));
         });
         AddActionButton(saveActions, "Import ZIP", () => PickSaveZip(page, documents, root));
-        Line("Copy a save ZIP to the Airspire folder in Files, then select it here.");
-        if (_localMessage.Length > 0) Line(_localMessage);
+        Line(L("Copy a save ZIP to the Airspire folder in Files, then select it here."));
+        if (_localMessage.Length > 0) Line(_language.Detail(_localMessage));
         AddChild(page);
         page.PopupCentered();
     }
 
-    private static Button AddActionButton(Container row, string label, Action action)
+    private Button AddActionButton(Container row, string label, Action action)
     {
-        var button = new Button { Text = label };
+        var button = new Button { Text = L(label) };
         button.Pressed += action;
         row.AddChild(button);
         return button;
@@ -438,7 +490,7 @@ public partial class ManagedProbe : Control
     {
         if (_scan != null || _localOperation != null || _bootLog != null || _gpuProbe != null || _packAttempted) return;
         const int width = 400;
-        var dialog = new AcceptDialog { Title = "Launch presets", OkButtonText = "Close" };
+        var dialog = new AcceptDialog { Title = L("Launch presets"), OkButtonText = L("Close") };
         var content = new VBoxContainer { CustomMinimumSize = new Vector2(width, 0) };
         content.AddThemeConstantOverride("separation", 8);
         dialog.AddChild(content);
@@ -450,13 +502,13 @@ public partial class ManagedProbe : Control
         var message = new Label {
             CustomMinimumSize = new Vector2(width, 0), AutowrapMode = TextServer.AutowrapMode.WordSmart
         };
-        var name = new LineEdit { PlaceholderText = "New configuration name", MaxLength = 28 };
+        var name = new LineEdit { PlaceholderText = L("New configuration name"), MaxLength = 28 };
         content.AddChild(active);
         content.AddChild(choices);
         content.AddChild(preview);
         content.AddChild(row);
         content.AddChild(name);
-        var update = new Button { Text = "Update active from home" };
+        var update = new Button { Text = L("Update active from home") };
         AddActionButton(row, "Use selected", () => Change(() => {
             _launchProfiles.Use(_launchProfiles.Entries[choices.Selected]);
             ApplyLaunchOptions(_launchProfiles.Active.Options);
@@ -472,8 +524,8 @@ public partial class ManagedProbe : Control
         void Preview()
         {
             var options = _launchProfiles.Entries[choices.Selected].Options;
-            preview.Text = $"Staged preload {(options.StagedPreload ? "on" : "off")} · Concurrency {options.RequestLimit}" +
-                $"\nWarm all effects {(options.WarmEffects ? "on" : "off")} · Perf HUD {(options.PerfHud ? "on" : "off")}";
+            preview.Text = $"{L("Staged preload")} {L(options.StagedPreload ? "on" : "off")} · {L("Concurrency")} {options.RequestLimit}" +
+                $"\n{L("Warm all effects")} {L(options.WarmEffects ? "on" : "off")} · {L("Perf HUD")} {L(options.PerfHud ? "on" : "off")}";
         }
         choices.ItemSelected += _ => Preview();
 
@@ -482,11 +534,11 @@ public partial class ManagedProbe : Control
             choices.Clear();
             foreach (var item in _launchProfiles.Entries)
             {
-                choices.AddItem(item.Name);
+                choices.AddItem(ProfileName(item));
                 if (item.Id == _launchProfiles.Active.Id) choices.Select(choices.ItemCount - 1);
             }
             active.Text = LaunchConfigurationLabel();
-            message.Text = text;
+            message.Text = _language.Detail(text);
             Preview();
             update.Disabled = _launchProfiles.Active.BuiltIn || ReadLaunchOptions() == _launchProfiles.Active.Options;
         }
@@ -501,7 +553,7 @@ public partial class ManagedProbe : Control
             }
             catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
             {
-                message.Text = ex.Message;
+                message.Text = _language.Detail(ex.Message);
             }
         }
 
@@ -514,7 +566,9 @@ public partial class ManagedProbe : Control
 
     private void PickSaveZip(AcceptDialog page, string documents, string root)
     {
-        var prompt = new ConfirmationDialog { Title = "Import save ZIP from Files", OkButtonText = "Import as backup" };
+        var prompt = new ConfirmationDialog {
+            Title = L("Import save ZIP from Files"), OkButtonText = L("Import as backup"), CancelButtonText = L("Cancel")
+        };
         var archives = new OptionButton { FitToLongestItem = false, CustomMinimumSize = new Vector2(390, 36) };
         if (Path.IsPathFullyQualified(documents) && Directory.Exists(documents))
             foreach (string path in Directory.EnumerateFiles(documents, "*"))
@@ -525,7 +579,7 @@ public partial class ManagedProbe : Control
             }
         if (archives.ItemCount == 0)
         {
-            archives.AddItem("Copy a save ZIP to the Airspire folder in Files");
+            archives.AddItem(L("Copy a save ZIP to the Airspire folder in Files"));
             archives.Disabled = true;
         }
         archives.Selected = 0;
@@ -550,7 +604,8 @@ public partial class ManagedProbe : Control
     {
         _localFiles.Disabled = _check.Disabled = _packButton.Disabled = true;
         _presets.Disabled = true;
-        _status.Text = "Working with local saves...";
+        _languageChoice.Disabled = true;
+        _status.Text = L("Working with local saves...");
         _localOperation = Task.Run(operation);
     }
 
@@ -561,7 +616,8 @@ public partial class ManagedProbe : Control
         _localOperation = null;
         _localFiles.Disabled = _check.Disabled = _packButton.Disabled = false;
         _presets.Disabled = false;
-        _status.Text = _localMessage;
+        _languageChoice.Disabled = false;
+        _status.Text = _language.Detail(_localMessage);
         RefreshProfiles();
         ShowLocalFiles();
     }
@@ -577,11 +633,11 @@ public partial class ManagedProbe : Control
     {
         string root = ProjectSettings.GlobalizePath("user://");
         var prompt=new ConfirmationDialog {
-            Title="Restore " + label + "?",
-            DialogText="Keep the current save as a backup and restore a copy of the selected save.",
-            OkButtonText=boot ? "Restore & Boot" : "Restore backup", CancelButtonText="Cancel"
+            Title=string.Format(L("Restore {0}?"), label),
+            DialogText=L("Keep the current save as a backup and restore a copy of the selected save."),
+            OkButtonText=L(boot ? "Restore & Boot" : "Restore backup"), CancelButtonText=L("Cancel")
         };
-        prompt.Canceled += () => { prompt.QueueFree(); _profiles.Selected=0; _status.Text="Restore cancelled."; };
+        prompt.Canceled += () => { prompt.QueueFree(); _profiles.Selected=0; _status.Text=L("Restore cancelled."); };
         prompt.Confirmed += () => {
             prompt.QueueFree();
             if (!boot)
@@ -610,7 +666,7 @@ public partial class ManagedProbe : Control
         _bootStatus.AddThemeFontSizeOverride("font_size", 26);
         _bootStatus.AddThemeColorOverride("font_outline_color", Colors.Black);
         _bootStatus.AddThemeConstantOverride("outline_size", 6);
-        _bootStatus.Text = Lab.Label + "   Loading NGame";
+        _bootStatus.Text = Lab.Label + "   " + L("Loading NGame");
         _bootStatus.MouseFilter = MouseFilterEnum.Ignore;
         layer.AddChild(_bootStatus);
         Hide();
@@ -618,7 +674,7 @@ public partial class ManagedProbe : Control
             if (child is CanvasItem item) item.Hide();
         if (_sampleBoot != IntPtr.Zero) ((delegate* unmanaged<void>)_sampleBoot)();
         _bootLog.Write("Before textures footprint bytes=" + ReadFootprint());
-        _bootLog.Write($"OPTIONS early={_delayDraw.ButtonPressed} particlesOff={_noParticles.ButtonPressed} backgroundOff={_noBackground.ButtonPressed} warm={_warm.ButtonPressed} stagedPreload={StagedPreload} ordinaryLimit={PreloadRequestLimit} perfHud={_performanceHudToggle.ButtonPressed} {LaunchConfigurationLabel()}");
+        _bootLog.Write($"OPTIONS early={_delayDraw.ButtonPressed} particlesOff={_noParticles.ButtonPressed} backgroundOff={_noBackground.ButtonPressed} warm={_warm.ButtonPressed} stagedPreload={StagedPreload} ordinaryLimit={PreloadRequestLimit} perfHud={_performanceHudToggle.ButtonPressed} Config {_launchProfiles.Active.Name}{(ReadLaunchOptions() == _launchProfiles.Active.Options ? "" : " (edited)")}");
         _textures = PrepareEffects().GetEnumerator();
     }
 
@@ -680,7 +736,7 @@ public partial class ManagedProbe : Control
         _nextPerformanceHud=now+250;
         long available=BootAvailable();
         string memory=available<0 ? "n/a" : $"{available/1048576} MiB";
-        _performanceHud.Text=$"Avail {memory}   |   FPS {Engine.GetFramesPerSecond():F0}";
+        _performanceHud.Text=$"{L("Avail")} {memory}   |   FPS {Engine.GetFramesPerSecond():F0}";
     }
 
     private void BootError(Exception error)
@@ -688,22 +744,22 @@ public partial class ManagedProbe : Control
         EndTrace();
         WatchStartup = null;
         _bootLog?.Write(error.ToString());
-        string message = "BOOT STOP   " + error.Message + "\nAirspire-Boot.txt / Airspire-Code.txt";
+        string message = L("BOOT STOP") + "   " + _language.Detail(error.Message) + "\nAirspire-Boot.txt / Airspire-Code.txt";
         if (_bootStatus != null) _bootStatus.Text = message;
         _status.Text = message;
     }
 
     private Button _check, _packButton;
-    private bool _wantPack, _packAttempted;
+    private bool _wantPack, _packAttempted, _resourcesEnabled;
     private Node _gpuProbe;
     private ulong _gpuStarted;
     private string _documents;
     private BackgroundInputScan _scan;
     private string _replacementGame;
     private long _lastInputScanMs=-1;
-    private string ScanHeader => (_replacementGame == null ? "Read-only check" :
+    private string ScanHeader => L(_replacementGame == null ? "Read-only check" :
         _replacementGame == InputCheck.ImportFolder ? "Import" : "Game rollback") + "   /   " + InputCheck.Profile +
-        "\nApp folder / " + (_replacementGame ?? "Game") + "\n";
+        "\n" + L("App folder") + " / " + (_replacementGame ?? "Game") + "\n";
 
     private void ToggleScan()
     {
@@ -717,14 +773,15 @@ public partial class ManagedProbe : Control
         _profiles.Hide();
         _localFiles.Disabled = true;
         _presets.Disabled = true;
+        _languageChoice.Disabled = true;
         _replacementGame = replacement;
         _wantPack = mount;
         _packButton.Disabled = true;
         _documents = OS.GetEnvironment("AIRSPIRE_DOCUMENTS");
         _lastInputScanMs=-1;
         _scan = InputCheck.StartBackground(_documents, replacement);
-        _check.Text = "Cancel";
-        _status.Text = ScanHeader + "Checking folder...";
+        _check.Text = L("Cancel");
+        _status.Text = ScanHeader + L("Checking folder...");
         LogInput("VERIFY start background full SHA-256 for " + (replacement ?? "Game"));
     }
 
@@ -735,19 +792,21 @@ public partial class ManagedProbe : Control
             _lastInputScanMs=elapsed;
         _scan?.Dispose();
         _scan = null;
-        _check.Text = "Check files";
+        _check.Text = L("Check files");
         _check.Disabled = _gpuProbe != null;
-        _packButton.Disabled = _packAttempted && _packButton.Text != "Resources";
+        _packButton.Disabled = _packAttempted && !_resourcesEnabled;
+        _languageChoice.Disabled = _gpuProbe != null;
         _localFiles.Disabled = _packAttempted;
         _presets.Disabled = _packAttempted;
         _profiles.Show();
         _wantPack = false;
         _bootScan = false;
-        _status.Text = ScanHeader + result;
+        string displayed = _language.Detail(result);
+        _status.Text = ScanHeader + displayed;
         _replacementGame = null;
         GD.Print(_status.Text);
         LogInput(elapsed>=0 ? result+$"\nVERIFY elapsedMs={elapsed} background=true" : result);
-        if (!_packAttempted) ShowHomeStatus(result.Split('\n')[0]);
+        if (!_packAttempted) ShowHomeStatus(displayed.Split('\n')[0]);
         if (_returnToFiles)
         {
             _returnToFiles = false;
@@ -772,7 +831,7 @@ public partial class ManagedProbe : Control
     {
         // Godot has no per-pack unload. Do not mount a second copy into the same process.
         _packAttempted = true;
-        _packButton.Text = "Mount used";
+        _packButton.Text = L("Mount used");
         string path = Path.Combine(_documents, "Game", InputCheck.Names[2]);
         LogInput("MATCH 3/3   starting PCK mount");
         var script = GD.Load<GDScript>("res://PackCheck.gd");
@@ -1006,8 +1065,8 @@ public partial class ManagedProbe : Control
             _bootLog.Write($"RENDER mode={root.ContentScaleMode} size={root.ContentScaleSize} window={root.Size} fpsLimit={Engine.MaxFps} msaa={root.Msaa2D}/{root.Msaa3D} hdr={root.UseHdr2D} textureBytes={RenderingServer.GetRenderingInfo(RenderingServer.RenderingInfo.TextureMemUsed)} bufferBytes={RenderingServer.GetRenderingInfo(RenderingServer.RenderingInfo.BufferMemUsed)}");
             MenuOverlay.Report(_bootLog.Write);
         }
-        _bootStatus.Text = $"MENU READY   +{elapsed/1000}s   {bytes/1048576} MiB" +
-            (_bootLog.SaveError ? "   SAVE ERROR" : "");
+        _bootStatus.Text = $"{L("MENU READY")}   +{elapsed/1000}s   {bytes/1048576} MiB" +
+            (_bootLog.SaveError ? "   " + L("SAVE ERROR") : "");
         _nextMenuSample = now + (elapsed < 2500 ? 100UL : elapsed < 10000 ? 500UL : 2000UL);
         if (elapsed >= 60000)
         {
@@ -1030,7 +1089,7 @@ public partial class ManagedProbe : Control
             if (_bootLog.SaveError)
             {
                 _bootLog.WriteQuit("QUIT blocked by reported save error");
-                _bootStatus.Text = "SAVE ERROR / EXIT CANCELLED";
+                _bootStatus.Text = L("SAVE ERROR / EXIT CANCELLED");
                 _bootStatus.Show();
                 return;
             }
@@ -1084,7 +1143,7 @@ public partial class ManagedProbe : Control
         {
             try
             {
-                if (_textures.MoveNext()) { _bootStatus.Text = _textures.Current; return; }
+                if (_textures.MoveNext()) { _bootStatus.Text = _language.Detail(_textures.Current); return; }
                 _textures.Dispose();
                 _textures = null;
                 StartGame();
@@ -1106,7 +1165,7 @@ public partial class ManagedProbe : Control
                 if (_bootLog.StartupFailed)
                 {
                     WatchStartup = null;
-                    _bootStatus.Text = "Startup failed / Airspire-Boot.txt";
+                    _bootStatus.Text = L("Startup failed / Airspire-Boot.txt");
                     EndTrace();
                     _bootLog.Write("Observation stopped: game reported startup failure");
                     return;
@@ -1114,7 +1173,7 @@ public partial class ManagedProbe : Control
                 if (ready)
                 {
                     WatchStartup = null;
-                    _bootStatus.Text = Lab.Label + "   MENU READY";
+                    _bootStatus.Text = Lab.Label + "   " + L("MENU READY");
                     _bootLog.Write("MENU READY footprint bytes=" + ReadFootprint());
                     _menuStart = Time.GetTicksMsec();
                     if (MenuCounters != null) BeginDrawTrace();
@@ -1130,8 +1189,8 @@ public partial class ManagedProbe : Control
                         _bootLog.Write($"Waiting {seconds}s footprint bytes={ReadFootprint()}");
                         _nextSample = seconds + 1;
                     }
-                    _bootStatus.Text = "First boot   " + seconds + "s" +
-                        (_bootLog.MissingApi == null ? "" : "\nMissing runtime API / Airspire-Boot.txt");
+                    _bootStatus.Text = L("First boot") + "   " + seconds + "s" +
+                        (_bootLog.MissingApi == null ? "" : "\n" + L("Missing runtime API / Airspire-Boot.txt"));
                     if (seconds >= (StagedPreload ? 300UL : 120UL)) throw new TimeoutException($"No menu after {seconds}s");
                 }
             }
@@ -1155,6 +1214,7 @@ public partial class ManagedProbe : Control
             _gpuProbe.QueueFree();
             _gpuProbe = null;
             _check.Disabled = false;
+            _languageChoice.Disabled = false;
             _status.Text += "\n" + result;
             LogInput(result);
             EnableAssets();
@@ -1166,7 +1226,7 @@ public partial class ManagedProbe : Control
         {
             if (!_scan.IsCompleted)
             {
-                _status.Text = ScanHeader + _scan.Current;
+                _status.Text = ScanHeader + _language.Detail(_scan.Current);
                 return;
             }
             _scan.Complete();
@@ -1221,6 +1281,7 @@ public partial class ManagedProbe : Control
     {
         var button = new Button { Text = label, Position = new Vector2(x, mode >= 8 ? 16 : 72),
             Size = mode >= 8 ? new Vector2(96, 42) : new Vector2(74, 50) };
+        BindHome(button, label);
         button.Pressed += () =>
         {
             if (_scan != null || _gpuProbe != null) return;

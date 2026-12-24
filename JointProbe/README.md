@@ -24,6 +24,10 @@ python -B -m JointProbe.repack_ios PUBLIC_ARTIFACT.zip LOCAL_DONOR.ipa NEW_OUTPU
 
 用同一份公开包和本地供体重做时，可加 `--expected-ipa-sha256 BASELINE_SHA256` 核对产物。Actions 将构建编号和尝试次数写入应用和样本。从同一提交重新构建后，使用新一轮的公开包与配套样本验收。
 
+## 启动器语言
+
+启动器首次打开使用简体中文。可在首页的语言下拉框切换到 **English**，选择会保存在本机。游戏本体的语言继续在游戏设置中选择。
+
 ## 本地游戏版本与存档
 
 首页显示当前游戏版本、缺少的文件和最近一次完整校验的结果。**Start** 会在启动前再校验游戏文件。当前支持 Windows v0.115.0。

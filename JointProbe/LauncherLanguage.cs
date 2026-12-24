@@ -1,0 +1,193 @@
+using System;
+using System.Collections.Generic;
+using Godot;
+
+internal sealed class LauncherLanguage
+{
+    private const string Path = "user://Airspire-language.cfg";
+    internal bool IsChinese { get; private set; } = true;
+
+    internal void Load()
+    {
+        if (!FileAccess.FileExists(Path)) return;
+        using var config = new ConfigFile();
+        if (config.Load(Path) == Error.Ok)
+            IsChinese = config.GetValue("launcher", "language", "zh_CN").AsString() != "en";
+    }
+
+    internal Error Select(bool chinese)
+    {
+        using var config = new ConfigFile();
+        config.SetValue("launcher", "language", chinese ? "zh_CN" : "en");
+        var result = config.Save(Path);
+        if (result == Error.Ok) IsChinese = chinese;
+        return result;
+    }
+
+    internal string Get(string english) =>
+        IsChinese && Chinese.TryGetValue(english, out string translated) ? translated : english;
+
+    // Keep diagnostic text and paths intact after translating their visible status prefixes.
+    internal string Detail(string text)
+    {
+        if (!IsChinese || text.Length == 0) return text;
+        string[] lines = text.Split('\n');
+        for (int i = 0; i < lines.Length; i++)
+        {
+            foreach (var (prefix, translated) in Prefixes)
+            {
+                if (!lines[i].StartsWith(prefix, StringComparison.Ordinal)) continue;
+                lines[i] = translated + (prefix is "REJECTED   " or "PACK ERROR   "
+                    ? Detail(lines[i][prefix.Length..]) : lines[i][prefix.Length..]);
+                break;
+            }
+            lines[i] = Get(lines[i]);
+        }
+        return string.Join("\n", lines);
+    }
+
+    private static readonly (string Prefix, string Chinese)[] Prefixes = {
+        ("REJECTED   ", "校验失败："), ("PACK ERROR   ", "资源包错误："),
+        ("MISSING ", "缺少 "), ("Missing ", "缺少 "), ("Cannot read ", "无法读取 "),
+        ("SIZE ", "文件大小不符："), ("Expected ", "预期大小 "),
+        ("SHA256 MISMATCH ", "SHA-256 不匹配："), ("CHANGED ", "文件已更改："),
+        ("WRONG TYPE ", "文件类型错误："), ("LINK OR DEVICE ", "文件类型不受支持："),
+        ("Previous folder   ", "原游戏备份："),
+        ("Preparing game textures ", "正在准备游戏纹理 "),
+        ("Encoding texture ", "正在转换纹理 "),
+        ("Preparing effects ", "正在准备特效 "),
+        ("Drawing effects ", "正在绘制特效 ")
+    };
+
+    private static readonly Dictionary<string, string> Chinese = new(StringComparer.Ordinal) {
+        ["Start"] = "启动游戏",
+        ["Pause before menu"] = "菜单绘制前暂停",
+        ["Menu particles off"] = "关闭菜单粒子",
+        ["Animated backdrop off"] = "关闭动态背景",
+        ["Warm all effects"] = "预热全部特效",
+        ["Staged preload"] = "分阶段预加载",
+        ["1 request"] = "并发 1",
+        ["2 requests"] = "并发 2",
+        ["Perf HUD"] = "性能监测",
+        ["Show available process memory and frames per second during play."] = "游玩时显示进程可用内存和帧率。",
+        ["Game files & saves"] = "游戏文件与存档",
+        ["Presets"] = "启动预设",
+        ["Check files"] = "校验文件",
+        ["Mount PCK"] = "挂载资源包",
+        ["Mount used"] = "已挂载",
+        ["Resources"] = "资源测试",
+        ["Types"] = "类型",
+        ["Map"] = "映射",
+        ["Unified"] = "联合探针",
+        ["Language"] = "语言",
+        ["Could not save language preference."] = "无法保存语言设置。",
+        ["Close"] = "关闭",
+        ["Cancel"] = "取消",
+        ["Current game"] = "当前游戏版本",
+        ["Last full check"] = "最近完整校验",
+        ["Required files present"] = "所需文件齐全",
+        ["Pending"] = "尚未校验",
+        ["Failed"] = "失败",
+        ["SHA-256 passed (3/3)"] = "SHA-256 校验通过（3/3）",
+        ["App folder unavailable"] = "无法访问应用目录",
+        ["No active game folder"] = "未导入游戏",
+        ["Unknown game version"] = "未知游戏版本",
+        ["Config"] = "预设",
+        [" (edited)"] = "（有未保存的调整）",
+        ["Current save"] = "当前存档",
+        ["Backup"] = "备份",
+        ["Size unavailable"] = "大小未知",
+        ["Check game"] = "校验游戏",
+        ["Verify & import game"] = "校验并导入游戏",
+        ["Launch configs"] = "启动预设",
+        ["Place new game files in Game Import."] = "请将要导入的游戏文件放入 Game Import 目录。",
+        ["Game backups"] = "选择游戏备份",
+        ["No game backups"] = "暂无游戏备份",
+        ["Roll back game"] = "回退游戏版本",
+        ["Roll back game files?"] = "回退游戏文件？",
+        ["Check the selected backup and keep the current game files as a new backup."] = "校验所选备份，并将当前游戏文件保留为新备份。",
+        ["Verify & roll back"] = "校验并回退",
+        ["Backup version"] = "备份版本",
+        ["Back up save"] = "备份存档",
+        ["Restore backup"] = "恢复备份",
+        ["Export ZIP"] = "导出 ZIP",
+        ["Import ZIP"] = "导入 ZIP",
+        ["Copy a save ZIP to the Airspire folder in Files, then select it here."] = "在「文件」App 中将存档 ZIP 复制到 Airspire 目录，再在此选择。",
+        ["Launch presets"] = "启动预设",
+        ["Default"] = "默认",
+        ["Diagnostics"] = "性能诊断",
+        ["New configuration name"] = "新预设名称",
+        ["Use selected"] = "应用所选",
+        ["Update active from home"] = "用首页设置更新预设",
+        ["Save home switches as new"] = "将首页设置另存为新预设",
+        ["Configuration applied to home switches."] = "已将预设应用到首页。",
+        ["Active configuration updated."] = "已更新当前预设。",
+        ["Configuration saved and selected."] = "已保存并启用预设。",
+        ["Could not read saved launch configurations"] = "无法读取已保存的启动预设。",
+        ["Enter a name of 1–28 characters."] = "请输入 1 至 28 个字符的名称。",
+        ["A configuration already uses that name."] = "已有同名预设。",
+        ["Save a copy to customize this configuration."] = "请另存为新预设后再自定义。",
+        ["Using Default."] = "已使用默认预设。",
+        ["Concurrency"] = "并发",
+        ["on"] = "开",
+        ["off"] = "关",
+        ["Import save ZIP from Files"] = "从「文件」导入存档 ZIP",
+        ["Import as backup"] = "导入为备份",
+        ["Copy a save ZIP to the Airspire folder in Files"] = "请先将存档 ZIP 复制到「文件」中的 Airspire 目录",
+        ["Imported as a save backup. Select it to restore."] = "已导入为存档备份，可选择恢复。",
+        ["Save backup created."] = "已创建存档备份。",
+        ["Exported to Files"] = "已导出到「文件」",
+        ["Working with local saves..."] = "正在处理本地存档…",
+        ["Save operation failed"] = "存档操作失败",
+        ["Save backup restored."] = "已恢复存档备份。",
+        ["Restore cancelled."] = "已取消恢复。",
+        ["Keep the current save as a backup and restore a copy of the selected save."] = "将当前存档归档，然后恢复所选备份的副本。",
+        ["Restore & Boot"] = "恢复并启动",
+        ["Restore {0}?"] = "恢复 {0}？",
+        ["No current save to export"] = "没有可导出的当前存档。",
+        ["No current save to back up"] = "没有可备份的当前存档。",
+        ["Invalid save backup"] = "无效的存档备份。",
+        ["Choose a ZIP from the app folder"] = "请选择应用目录中的 ZIP 文件。",
+        ["Save ZIP is too large"] = "存档 ZIP 过大。",
+        ["Too many save ZIP entries"] = "存档 ZIP 包含过多项目。",
+        ["Invalid save ZIP entry type"] = "存档 ZIP 包含无效的文件类型。",
+        ["Invalid save file type"] = "存档文件类型无效。",
+        ["Save ZIP exceeds 256 MiB"] = "存档解包后超过 256 MiB。",
+        ["Save folder is empty"] = "存档目录为空。",
+        ["Truncated save file"] = "存档文件不完整。",
+        ["Save file length changed"] = "存档文件大小发生变化。",
+        ["Save ZIP must contain a default folder"] = "存档 ZIP 须包含 default 目录。",
+        ["Invalid or repeated save ZIP path"] = "存档 ZIP 中有无效或重复路径。",
+        ["Save folder nesting is too deep"] = "存档目录嵌套过深。",
+        ["Invalid save ZIP path"] = "存档 ZIP 路径无效。",
+        ["Conflicting save ZIP paths"] = "存档 ZIP 路径冲突。",
+        ["Boot needs native plugins and a clean launch. Restart app."] = "启动需要原生插件。请确认插件已补齐后重开应用。",
+        ["Loading NGame"] = "正在启动游戏",
+        ["Checking folder..."] = "正在检查文件…",
+        ["Read-only check"] = "只读校验",
+        ["Import"] = "导入",
+        ["Game rollback"] = "游戏回退",
+        ["App folder"] = "应用目录",
+        ["CANCELLED"] = "已取消",
+        ["Game imported."] = "游戏已导入。",
+        ["Game backup restored."] = "已恢复游戏备份。",
+        ["MATCH 3/3   Starting..."] = "三个文件均通过校验，正在启动…",
+        ["MATCH   3/3   SHA-256 OK"] = "三个文件均通过 SHA-256 校验。",
+        ["Game files verified."] = "游戏文件校验通过。",
+        ["Checking texture overlay cache"] = "正在检查纹理覆盖缓存",
+        ["Finishing game textures"] = "正在完成游戏纹理处理",
+        ["Verifying texture overlay"] = "正在校验纹理覆盖包",
+        ["Checking scene overlay cache"] = "正在检查场景覆盖缓存",
+        ["Preparing scene overlay"] = "正在准备场景覆盖包",
+        ["Verifying scene overlay"] = "正在校验场景覆盖包",
+        ["Releasing effects"] = "正在释放预热特效",
+        ["BOOT STOP"] = "启动中止",
+        ["Avail"] = "可用内存",
+        ["MENU READY"] = "主菜单已就绪",
+        ["SAVE ERROR"] = "存档失败",
+        ["First boot"] = "正在启动",
+        ["Missing runtime API / Airspire-Boot.txt"] = "缺少运行时接口，请查看 Airspire-Boot.txt",
+        ["Startup failed / Airspire-Boot.txt"] = "启动失败，请查看 Airspire-Boot.txt",
+        ["SAVE ERROR / EXIT CANCELLED"] = "存档失败，已取消退出"
+    };
+}
