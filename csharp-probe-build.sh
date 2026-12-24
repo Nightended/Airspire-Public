@@ -136,11 +136,13 @@ aot_source_bin=$(framework_binary "$aot_source")
 xcrun lipo "$aot_source_bin" -verify_arch arm64
 stage=xcode-build
 if [[ -n "${AIRSPIRE_JOINT_DIR:-}" ]]; then
+    device_family=2
+    if [[ "${AIRSPIRE_DEVICE_FAMILY:-ipad}" == universal ]]; then device_family=1,2; fi
     # Link the original engine entry into a framework. The .NET iOS process calls it once.
     xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -fobjc-arc \
         -c JointProbe/Bridge.m -o "$work/Bridge.o"
     xcodebuild -quiet -project "$out" -target CSharpProbe -sdk iphoneos -configuration Release \
-        ARCHS=arm64 TARGETED_DEVICE_FAMILY=2 IPHONEOS_DEPLOYMENT_TARGET=16.0 \
+        ARCHS=arm64 "TARGETED_DEVICE_FAMILY=$device_family" IPHONEOS_DEPLOYMENT_TARGET=16.0 \
         DEVELOPMENT_TEAM="" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
         MACH_O_TYPE=mh_dylib LD_DYLIB_INSTALL_NAME='@rpath/AirspireEngine.framework/AirspireEngine' \
         'LD_RUNPATH_SEARCH_PATHS=$(inherited) @executable_path/Frameworks' \

@@ -1,4 +1,4 @@
-"""Stage only the synthetic inputs for the joint iPad probe."""
+"""Stage only the synthetic inputs for the joint iOS probe."""
 import hashlib
 import json
 import os
@@ -19,6 +19,7 @@ from csharp_probe_package import inspect_executable
 
 NAME = "AirspireLab.zip"
 BUNDLE = "app.airspire.jointprobe"
+UNIVERSAL_BUNDLE = BUNDLE + ".universal"
 ASTC = "Frameworks/AirspireAstc.framework/AirspireAstc"
 ENGINE = "Frameworks/AirspireEngine.framework/AirspireEngine"
 AOT = "Frameworks/AirspireManagedProbe.framework/AirspireManagedProbe"
@@ -41,6 +42,15 @@ BASELINE = tuple("System." + part for part in (
     "Runtime.Loader", "Diagnostics.StackTrace", "Threading.Thread",
     "Threading", "Memory",
 ))
+
+
+def device_target(device_family=None):
+    target = device_family if device_family is not None else os.getenv("AIRSPIRE_DEVICE_FAMILY") or "ipad"
+    if target == "ipad":
+        return BUNDLE, [2], "Airspire Lab"
+    if target == "universal":
+        return UNIVERSAL_BUNDLE, [1, 2], "Airspire Test"
+    raise ValueError("device family must be ipad or universal")
 
 
 def stage_sdk(work, editor):
@@ -214,11 +224,20 @@ def stage_host(work, ios):
     </Target>"""
     project.write_text(text.replace("</Project>", "<ItemGroup>" + roots + "</ItemGroup>" + inventory + "</Project>"))
     info = plistlib.loads((ios / "Info.plist").read_bytes())
-    info.update(CFBundleIdentifier=BUNDLE, CFBundleDisplayName="Airspire Lab", CFBundleName="Airspire Lab")
+    bundle, family, name = device_target()
+    info.update(CFBundleIdentifier=bundle, CFBundleDisplayName=name, CFBundleName=name, UIDeviceFamily=family)
     (ios / "Info.plist").write_bytes(plistlib.dumps(info))
 
 
 def stage_godot(work, src):
+    if device_target()[0] == UNIVERSAL_BUNDLE:
+        preset = src / "export_presets.cfg"
+        lines = preset.read_text(encoding="utf-8").splitlines()
+        ipad = "application/targeted_device_family=1"
+        if lines.count(ipad) != 1:
+            raise ValueError("unexpected Godot iPad export preset")
+        lines[lines.index(ipad)] = "application/targeted_device_family=2"
+        preset.write_text("\n".join(lines) + "\n", encoding="utf-8")
     settings = src / "project.godot"
     if settings.is_file():
         with settings.open("a", encoding="utf8") as cfg:
@@ -236,9 +255,13 @@ def stage_godot(work, src):
 def embed(work, app):
     src = work / "engine.app"
     info = plistlib.loads((app / "Info.plist").read_bytes())
-    if info["CFBundleIdentifier"] != BUNDLE or info["CFBundleExecutable"] != "iOS":
+    bundle, family, _ = device_target()
+    if (info["CFBundleIdentifier"] != bundle or info.get("UIDeviceFamily") != family or
+            info["CFBundleExecutable"] != "iOS"):
         raise ValueError("incorrect joint host")
     original = plistlib.loads((src / "Info.plist").read_bytes())
+    if original.get("UIDeviceFamily") != family:
+        raise ValueError("Godot export device family does not match the joint host")
     for key in ("UISupportedInterfaceOrientations", "UISupportedInterfaceOrientations~ipad",
                 "UIRequiresFullScreen", "UIStatusBarHidden", "CADisableMinimumFrameDurationOnPhone",
                 "CFBundleIcons", "CFBundleIcons~ipad", "UILaunchStoryboardName"):
@@ -299,7 +322,8 @@ def verify_unified(z, base, work):
         raise ValueError("unadapted GodotSharp")
 
 
-def verify(work, archive, *, build_identity=None, native_pack=None):
+def verify(work, archive, *, build_identity=None, native_pack=None, device_family=None):
+    bundle, family, _ = device_target(device_family)
     sample = work / NAME
     digest = sha(sample.read_bytes())
     proofs = {NAME: (sample.stat().st_size, digest.lower())}
@@ -321,7 +345,9 @@ def verify(work, archive, *, build_identity=None, native_pack=None):
             raise ValueError("sample bundled")
         info = plistlib.loads(z.read(base + "Info.plist"))
         version, label = identity() if build_identity is None else build_identity
-        if (info["CFBundleIdentifier"] != BUNDLE or info["CFBundleVersion"] != version or
+        if info.get("UIDeviceFamily") != family:
+            raise ValueError("wrong IPA device family")
+        if (info["CFBundleIdentifier"] != bundle or info["CFBundleVersion"] != version or
                 not info.get("UIFileSharingEnabled") or not info.get("LSSupportsOpeningDocumentsInPlace")):
             raise ValueError("wrong host identity or sharing settings")
         host = z.read(base + "iOS.dll")
@@ -360,6 +386,7 @@ def verify(work, archive, *, build_identity=None, native_pack=None):
                                    "@executable_path/Frameworks" not in paths):
                 raise ValueError("engine cannot locate managed framework")
     return dict(native_plugins=native, runtime="Mono + Godot relay", label=label, lab_sha256=digest, pck_members=proofs, godotsharp_sha256=api,
+                bundle_id=bundle, device_family=family,
                 retained_runtime_files=list(BCL + BASELINE), on_device_runtime_verified=False)
 
 

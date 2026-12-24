@@ -93,6 +93,9 @@ def repack(artifact_path, donor_path, output, artifact_sha, donor_sha, expected_
             report, joint_report, identity = read_public(artifact, work)
             app = report["app"]
             require(app == "Payload/iOS.app/", "unexpected public bundle path")
+            bundle = report["bundle_id"]
+            require(bundle in (joint.BUNDLE, joint.UNIVERSAL_BUNDLE), "unexpected public bundle identifier")
+            target = "universal" if bundle == joint.UNIVERSAL_BUNDLE else "ipad"
             version, label = identity
             info_path = work / "Info.plist"
             candidate = delivery / "AirspireLab.ipa"
@@ -125,7 +128,7 @@ def repack(artifact_path, donor_path, output, artifact_sha, donor_sha, expected_
                 (work / "MonoEntry").write_bytes(source.read(app + joint.AOT))
                 write_ipa(source, candidate, app, additions, frameworks)
 
-            joint_check = joint.verify(work, candidate, build_identity=identity, native_pack=native_pack)
+            joint_check = joint.verify(work, candidate, build_identity=identity, native_pack=native_pack, device_family=target)
             device_check = ipa.inspect_ipa(candidate, info_path, fixture)
             require(device_check["pair_members_sha256"] == report["pair_members_sha256"], "sample assemblies changed")
             require(device_check["mach_o_signature_command"] == report["mach_o_signature_command"], "executable signing state changed")

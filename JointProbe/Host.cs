@@ -157,7 +157,7 @@ internal static class Host
                 result = 1;
             }
         }
-        catch (FileNotFoundException) { message = "COPY AirspireLab.zip TO MY IPAD > Airspire Lab"; }
+        catch (FileNotFoundException) { message = "COPY AirspireLab.zip TO THE APP FOLDER IN FILES"; }
         catch (InvalidDataException ex) { message = "REJECTED: " + ex.Message; }
         catch (Exception ex) { message = $"{ex.GetType().Name} 0x{ex.HResult:X8}"; }
         request[KeyText] = new NSString(message);

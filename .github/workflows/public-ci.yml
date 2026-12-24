@@ -6,6 +6,14 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      device_family:
+        description: iPad probe or universal iPhone and iPad test probe
+        type: choice
+        default: ipad
+        options:
+          - ipad
+          - universal
 
 permissions:
   contents: read
@@ -39,6 +47,7 @@ jobs:
     timeout-minutes: 35
     env:
       AIRSPIRE_NATIVE: 'false'
+      AIRSPIRE_DEVICE_FAMILY: ${{ inputs.device_family || 'ipad' }}
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE: 'true'
     steps:
@@ -66,7 +75,7 @@ jobs:
           test "$(dotnet workload --version)" = '9.0.313'
           dotnet workload list > installed-workloads.txt
           grep -Eq '^[[:space:]]*ios[[:space:]]+26\.2\.9008([/[:space:]]|$)' installed-workloads.txt
-      - name: Build the unsigned synthetic iPad probe
+      - name: Build the unsigned synthetic iOS probe
         run: bash JointProbe/build.sh "$RUNNER_TEMP/airspire-probe"
       - name: Verify public artifact contents
         run: python3 -B .github/verify-public-probe.py "$RUNNER_TEMP/airspire-probe"
@@ -83,7 +92,7 @@ jobs:
           cp JointProbe/MonoApi/LICENSE "$output/MonoApi-LICENSE.txt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: Airspire-Unsigned-Probe-r${{ github.run_number }}-a${{ github.run_attempt }}
+          name: Airspire-Unsigned-Probe${{ inputs.device_family == 'universal' && '-universal' || '' }}-r${{ github.run_number }}-a${{ github.run_attempt }}
           retention-days: 1
           if-no-files-found: error
           path: |

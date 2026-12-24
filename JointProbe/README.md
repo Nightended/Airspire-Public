@@ -4,7 +4,13 @@
 
 产物包含未签名的 `AirspireLab.ipa`、合成样本 `AirspireLab.zip`、校验和、验包报告及依赖许可。先验证 `SHA256SUMS`，再将匹配的样本 ZIP 用于对应版本的探针。使用自己的设备进行签名和安装。
 
-公开构建只验证软件包。iPad 上可单独验证合成场景 A → B → A、托管脚本回读和输入。Spine、FMOD 和原版游戏文件不随公开探针分发。
+公开构建只验证软件包。真机上可单独验证合成场景 A → B → A、托管脚本回读和输入。Spine、FMOD 和原版游戏文件不随公开探针分发。
+
+## iPhone 和 iPad 测试版
+
+日常构建沿用 `ipad`，应用名为 `Airspire Lab`。在 GitHub Actions 的 **Airspire Public CI → Run workflow** 选择 `device_family` 为 `universal`，下载名称含 `-universal-` 的产物。测试版 `Airspire Test` 面向 iOS / iPadOS 16.0 及以上的 arm64 设备。
+
+测试版使用独立标识 `app.airspire.jointprobe.universal`。签名时保留与稳定版不同的标识，两版可在同一台 iPad 并存，各自使用独立的存档和缓存。将测试版配套的样本 ZIP 和本地测试输入放入文件 App 中的 `Airspire Test` 目录。
 
 ## 本地补包与复现
 

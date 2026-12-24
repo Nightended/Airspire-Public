@@ -4,6 +4,7 @@ import plistlib
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 import xml.etree.ElementTree as ET
 
@@ -91,6 +92,8 @@ class JointTest(unittest.TestCase):
         for name in ("GodotSharp.dll", "AirspireManagedProbe.dll"):
             (self.work / name).write_bytes(b"MZ" + name.encode())
         joint.stage_host(self.work, ios)
+        info = plistlib.loads((ios / "Info.plist").read_bytes())
+        self.assertEqual((info["CFBundleIdentifier"], info["UIDeviceFamily"]), (joint.BUNDLE, [2]))
         for name in ("GodotSharp.dll", "AirspireManagedProbe.dll"):
             self.assertEqual((ios / "runtime" / name).read_bytes(), (self.work / name).read_bytes())
         project_xml = ET.parse(ios / "iOS.csproj")
@@ -161,7 +164,27 @@ class JointTest(unittest.TestCase):
         self.assertIn(self.pin, (ios / "Lab.cs").read_text())
         self.assertNotIn("Assembly.Load", (godot / "ManagedProbe.cs").read_text())
 
-    def package(self, wrong_pin=False, leak=False, broken_link=False, missing=None, wrong_api=False):
+    def test_universal_staging(self):
+        ios = self.work / "ios"
+        ios.mkdir()
+        for name in ("Info.plist", "iOS.csproj"):
+            (ios / name).write_bytes((joint.PROBE / "iOS" / name).read_bytes())
+        for name in ("GodotSharp.dll", "AirspireManagedProbe.dll"):
+            (self.work / name).write_bytes(b"MZ synthetic")
+        godot = self.work / "godot"
+        godot.mkdir()
+        for name in ("AirspireManagedProbe.csproj", "export_presets.cfg"):
+            (godot / name).write_bytes((joint.ROOT / "CSharpProbe" / name).read_bytes())
+        with patch.dict("os.environ", AIRSPIRE_DEVICE_FAMILY="universal"):
+            joint.stage_host(self.work, ios)
+            joint.stage_godot(self.work, godot)
+        info = plistlib.loads((ios / "Info.plist").read_bytes())
+        self.assertEqual(info["CFBundleIdentifier"], "app.airspire.jointprobe.universal")
+        self.assertEqual(info["UIDeviceFamily"], [1, 2])
+        self.assertEqual(info["CFBundleDisplayName"], "Airspire Test")
+        self.assertIn("application/targeted_device_family=2", (godot / "export_presets.cfg").read_text())
+
+    def package(self, wrong_pin=False, leak=False, broken_link=False, missing=None, wrong_api=False, engine_family=None):
         src = self.work / "engine.app"
         app = self.work / "iOS.app"
         app.mkdir()
@@ -174,8 +197,9 @@ class JointTest(unittest.TestCase):
         (aot.parent / "Info.plist").write_bytes(plistlib.dumps(dict(CFBundleExecutable=aot.name)))
         (src / "CSharpProbe").write_bytes(framework(not broken_link))
         (src / "CSharpProbe.pck").write_bytes(struct.pack("<4s4I", b"GDPC", 3, 4, 5, 1))
-        (src / "Info.plist").write_bytes(plistlib.dumps({}))
-        info = dict(CFBundleIdentifier=joint.BUNDLE, CFBundleVersion=joint.identity()[0], CFBundleExecutable="iOS",
+        bundle, family, _ = joint.device_target()
+        (src / "Info.plist").write_bytes(plistlib.dumps(dict(UIDeviceFamily=family if engine_family is None else engine_family)))
+        info = dict(CFBundleIdentifier=bundle, CFBundleVersion=joint.identity()[0], CFBundleExecutable="iOS", UIDeviceFamily=family,
                     UIFileSharingEnabled=True, LSSupportsOpeningDocumentsInPlace=True)
         (app / "Info.plist").write_bytes(plistlib.dumps(info))
         for lib in joint.BCL + joint.BASELINE:
@@ -194,7 +218,6 @@ class JointTest(unittest.TestCase):
         return ipa
 
     def test_encoder_packaging(self):
-        from unittest.mock import patch
         from JointProbe import native_lab
         (self.work / "AirspireAstc").write_bytes(framework())
         license_file = self.work / "AstcLicense.txt"
@@ -214,7 +237,22 @@ class JointTest(unittest.TestCase):
     def test_verify_combined(self):
         result = joint.verify(self.work, self.package())
         self.assertEqual(result["lab_sha256"], self.pin)
+        self.assertEqual(result["device_family"], [2])
         self.assertFalse(result["on_device_runtime_verified"])
+
+    def test_verify_universal_package(self):
+        with patch.dict("os.environ", AIRSPIRE_DEVICE_FAMILY="universal"):
+            package = self.package()
+        result = joint.verify(self.work, package, device_family="universal")
+        self.assertEqual(result["device_family"], [1, 2])
+        self.assertEqual(result["bundle_id"], "app.airspire.jointprobe.universal")
+        with self.assertRaisesRegex(ValueError, "wrong IPA device family"):
+            joint.verify(self.work, package, device_family="ipad")
+
+    def test_reject_ipad_only_engine_for_universal(self):
+        with patch.dict("os.environ", AIRSPIRE_DEVICE_FAMILY="universal"):
+            with self.assertRaisesRegex(ValueError, "Godot export device family"):
+                self.package(engine_family=[2])
 
     def test_reject_deflated_joint_binary(self):
         package = self.package()

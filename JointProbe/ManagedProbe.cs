@@ -331,7 +331,7 @@ public partial class ManagedProbe : Control
     private string _documents;
     private BackgroundInputScan _scan;
     private long _lastInputScanMs=-1;
-    private const string ScanHeader = "Read-only check   /   " + InputCheck.Profile + "\nAirspire Lab / Game\n";
+    private const string ScanHeader = "Read-only check   /   " + InputCheck.Profile + "\nApp folder / Game\n";
 
     private void ToggleScan()
     {

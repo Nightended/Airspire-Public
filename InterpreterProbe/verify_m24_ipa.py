@@ -238,7 +238,7 @@ def inspect_ipa(path, info_plist, fixture, minimum_os="16.0", linked_netstandard
     with path.open("rb") as stream:
         ipa_sha = digest(stream)
     report = dict(bundle_id=bundle, app=app, executable=executable, architecture="arm64",
-                platform="iOS device", minimum_os=minimum_os, ipa_sha256=ipa_sha,
+                platform="iOS device", device_family=family, minimum_os=minimum_os, ipa_sha256=ipa_sha,
                 external_fixture_sha256=fixture_sha, exact_or_named_fixture_in_bundle=False,
                 linked_netstandard_bytes_verified_in_ipa=(True if linked_netstandard_sha256 else None),
                 bundle_signature_material_present=False, mach_o_signature_command=linker_blob,
