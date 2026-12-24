@@ -11,8 +11,9 @@ internal static class InputCheck
 {
     internal const string Profile = "Windows v0.115.0";
     internal const string ImportFolder = "Game Import";
+    internal const string DependenciesFile = "AirspireDeps.zip";
     private const string ActiveFolder = "Game";
-    private const string BackupPrefix = "Game Backup ";
+    internal const string GameBackupPrefix = "Game Backup ";
     internal const string PackDigest = "ece1c4fc499c23d9cec69daa54d91be70392bdb3508aaebdb4585e1a8b2d6b8c";
     internal const string Data = "data_sts2_windows_x86_64";
     internal static readonly string[] Names = { "release_info.json", Data + "/sts2.dll", "SlayTheSpire2.pck" };
@@ -23,8 +24,35 @@ internal static class InputCheck
     };
 
     internal static IEnumerator<string> Start(string documents) => Scan(documents, Windows).GetEnumerator();
-    internal static BackgroundInputScan StartBackground(string documents, bool import = false) =>
-        new(Scan(documents, Windows, import));
+    internal static BackgroundInputScan StartBackground(string documents, string? replacement = null) =>
+        new(Scan(documents, Windows, replacement));
+
+    internal static List<string> InputIssues(string documents)
+    {
+        var issues = new List<string>();
+        if (!Path.IsPathFullyQualified(documents))
+        {
+            issues.Add("App folder unavailable");
+            return issues;
+        }
+        foreach (string name in Names)
+            Check(Path.Combine(documents, ActiveFolder), name);
+        Check(documents, DependenciesFile);
+        return issues;
+
+        void Check(string root, string name)
+        {
+            try { InspectFile(root, name); }
+            catch (InvalidDataException ex) when (ex.Message.StartsWith("MISSING ", StringComparison.Ordinal))
+            {
+                issues.Add("Missing " + name);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+            {
+                issues.Add("Cannot read " + name);
+            }
+        }
+    }
 
     internal static string CurrentVersion(string documents)
     {
@@ -33,7 +61,7 @@ internal static class InputCheck
         if (!Directory.Exists(root)) return "No active game folder";
         try
         {
-            Inspect(root, 0, Windows[0].Size);
+            InspectFile(root, Names[0], Windows[0].Size);
             using var metadata = File.OpenRead(Path.Combine(root, Names[0]));
             var bytes = new byte[(int)Windows[0].Size];
             metadata.ReadExactly(bytes);
@@ -50,12 +78,23 @@ internal static class InputCheck
     {
         var list = new List<DirectoryInfo>();
         if (!Path.IsPathFullyQualified(documents) || !Directory.Exists(documents)) return list;
-        foreach (var folder in new DirectoryInfo(documents).EnumerateDirectories(BackupPrefix + "*"))
-            if (Guid.TryParseExact(folder.Name[BackupPrefix.Length..], "N", out _) &&
+        foreach (var folder in new DirectoryInfo(documents).EnumerateDirectories(GameBackupPrefix + "*"))
+            if (IsGameBackup(folder.Name) &&
                 (folder.Attributes & FileAttributes.ReparsePoint) == 0) list.Add(folder);
         list.Sort((a,b) => b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc));
         return list;
     }
+
+    private static bool IsGameBackup(string name) => name.StartsWith(GameBackupPrefix, StringComparison.Ordinal) &&
+        Guid.TryParseExact(name[GameBackupPrefix.Length..], "N", out _);
+
+    private static string GameFolder(string? replacement) => replacement switch
+    {
+        null => ActiveFolder,
+        ImportFolder => ImportFolder,
+        _ when IsGameBackup(replacement) => replacement,
+        _ => throw new InvalidDataException("Invalid game backup")
+    };
 
     private static FileAttributes Attributes(string path, string name)
     {
@@ -68,9 +107,8 @@ internal static class InputCheck
         return flags;
     }
 
-    private static DateTime Inspect(string root, int i, long size)
+    private static DateTime InspectFile(string root, string name, long? size = null)
     {
-        string name = Names[i];
         if ((Attributes(root, Path.GetFileName(root)) & FileAttributes.Directory) == 0)
             throw new InvalidDataException("WRONG TYPE " + Path.GetFileName(root));
         string path = root;
@@ -82,19 +120,20 @@ internal static class InputCheck
                 throw new InvalidDataException("WRONG TYPE " + part);
         }
         var file = new FileInfo(path);
-        if (file.Length != size) throw new InvalidDataException($"SIZE {name}\nExpected {size}, found {file.Length}");
+        if (size.HasValue && file.Length != size.Value)
+            throw new InvalidDataException($"SIZE {name}\nExpected {size.Value}, found {file.Length}");
         return file.LastWriteTimeUtc;
     }
 
     // Each yield is a progress/cancellation boundary. Disposal closes a partially read pack.
-    internal static IEnumerable<string> Scan(string documents, (long Size, string Digest)[] pins, bool import = false)
+    internal static IEnumerable<string> Scan(string documents, (long Size, string Digest)[] pins, string? replacement = null)
     {
         if (string.IsNullOrEmpty(documents) || !Path.IsPathFullyQualified(documents))
             throw new InvalidDataException("Documents unavailable");
-        string root = Path.Combine(documents, import ? ImportFolder : ActiveFolder);
+        string root = Path.Combine(documents, GameFolder(replacement));
         var stamps = new DateTime[Names.Length];
         for (int i = 0; i < Names.Length; i++)
-            stamps[i] = Inspect(root, i, pins[i].Size);
+            stamps[i] = InspectFile(root, Names[i], pins[i].Size);
         var buffer = new byte[1 << 20];
         for (int i = 0; i < Names.Length; i++)
         {
@@ -119,17 +158,18 @@ internal static class InputCheck
                 throw new InvalidDataException("SHA256 MISMATCH " + name);
         }
         for (int i = 0; i < Names.Length; i++)
-            if (Inspect(root, i, pins[i].Size) != stamps[i])
+            if (InspectFile(root, Names[i], pins[i].Size) != stamps[i])
                 throw new InvalidDataException("CHANGED " + Names[i]);
     }
 
-    // Called on the launcher thread after the import scan has completed successfully.
-    internal static string? ActivateVerifiedImport(string documents)
+    // Called on the launcher thread only after the selected folder passes the full scan.
+    internal static string? ActivateVerifiedGame(string documents, string replacement)
     {
-        string incoming = Path.Combine(documents, ImportFolder);
+        string folder = GameFolder(replacement);
+        string incoming = Path.Combine(documents, folder);
         string active = Path.Combine(documents, ActiveFolder);
-        if ((Attributes(incoming, ImportFolder) & FileAttributes.Directory) == 0)
-            throw new InvalidDataException("WRONG TYPE " + ImportFolder);
+        if ((Attributes(incoming, folder) & FileAttributes.Directory) == 0)
+            throw new InvalidDataException("WRONG TYPE " + folder);
 
         FileAttributes? activeFlags;
         try { activeFlags = File.GetAttributes(active); }
@@ -142,7 +182,7 @@ internal static class InputCheck
             if ((flags & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) !=
                 FileAttributes.Directory)
                 throw new InvalidDataException("WRONG TYPE " + ActiveFolder);
-            backup = BackupPrefix + Guid.NewGuid().ToString("N");
+            backup = GameBackupPrefix + Guid.NewGuid().ToString("N");
             Directory.Move(active, Path.Combine(documents, backup));
         }
 
@@ -153,6 +193,7 @@ internal static class InputCheck
                 Directory.Move(Path.Combine(documents, backup), active);
             throw;
         }
+        if (backup != null) LabProfile.StampBackup(Path.Combine(documents, backup));
         return backup;
     }
 }
@@ -239,6 +280,25 @@ internal static class LabProfile
         return list;
     }
 
+    internal static long BackupSize(DirectoryInfo folder)
+    {
+        long bytes = 0;
+        var options = new EnumerationOptions {
+            RecurseSubdirectories = true,
+            IgnoreInaccessible = false,
+            AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.Device
+        };
+        foreach (var file in folder.EnumerateFiles("*", options)) bytes += file.Length;
+        return bytes;
+    }
+
+    internal static void StampBackup(string path)
+    {
+        try { Directory.SetLastWriteTimeUtc(path, DateTime.UtcNow); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
     static void CopyTree(DirectoryInfo source, string target)
     {
         if ((source.Attributes & FileAttributes.ReparsePoint)!=0) throw new InvalidDataException("Profile link");
@@ -273,7 +333,9 @@ internal static class LabProfile
     {
         if (!HasDefault(root)) throw new InvalidDataException("Profile changed");
         string name = BackupPrefix + Guid.NewGuid().ToString("N");
-        Directory.Move(Path.Combine(root,"default"),Path.Combine(root,name));
+        string backup = Path.Combine(root, name);
+        Directory.Move(Path.Combine(root, "default"), backup);
+        StampBackup(backup);
         return name;
     }
 

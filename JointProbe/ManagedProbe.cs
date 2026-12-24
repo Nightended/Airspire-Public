@@ -65,11 +65,12 @@ public partial class ManagedProbe : Control
     public override unsafe void _Ready()
     {
         _status = GetNode<Label>("Status");
-        _status.Position = new Vector2(32, 142);
+        _status.Position = new Vector2(32, 126);
         _status.Size = new Vector2(576, 174);
         _status.AddThemeFontSizeOverride("font_size", 14);
         _status.AddThemeConstantOverride("line_spacing", 0);
-        _status.Text = "Boot resumes the current save. Select a backup to restore.";
+        LoadLastGameCheck();
+        ShowHomeStatus();
         var title = new Label { Position = new Vector2(32, 24), Text = Lab.Label };
         title.AddThemeFontSizeOverride("font_size", 16);
         AddChild(title);
@@ -80,7 +81,7 @@ public partial class ManagedProbe : Control
         AddCode("Mono", 288, 4);
         AddCode("Steam", 368, 5);
         AddCode("Map", 448, 6);
-        var boot = new Button { Text = "Boot", Position = new Vector2(528,72), Size = new Vector2(80,50) };
+        var boot = new Button { Text = "Start", Position = new Vector2(528,72), Size = new Vector2(80,50) };
         boot.Pressed += BeginBoot;
         AddChild(boot);
         CheckButton Option(string text,int x,int y)
@@ -106,7 +107,7 @@ public partial class ManagedProbe : Control
         _warm.ButtonPressed=true;
         _noParticles.ButtonPressed=true;
         _delayDraw.ButtonPressed=true;
-        _profiles=new OptionButton { Position=new Vector2(332,169),Size=new Vector2(274,41) };
+        _profiles=new OptionButton { Position=new Vector2(332,448),Size=new Vector2(274,32),FitToLongestItem=false };
         RefreshProfiles();
         AddChild(_profiles);
         _localFiles = new Button { Text = "Game files & saves", Position = new Vector2(32,448), Size = new Vector2(274,32) };
@@ -172,6 +173,11 @@ public partial class ManagedProbe : Control
     private void BeginBoot()
     {
         if (_scan != null || _localOperation != null || _gpuProbe != null || _bootLog != null) return;
+        if (InputCheck.InputIssues(OS.GetEnvironment("AIRSPIRE_DOCUMENTS")).Count != 0)
+        {
+            ShowHomeStatus();
+            return;
+        }
         if (_nativeLab == null || !_nativeLab.Call("hide_assets_if_idle").AsBool() || _packAttempted)
         {
             _status.Text = "Boot needs native plugins and a clean launch. Restart app.";
@@ -206,8 +212,42 @@ public partial class ManagedProbe : Control
     private Button _localFiles;
     private Task<string> _localOperation;
     private string _localMessage = "";
+    private const string CheckRecord = "user://Airspire-game-check.cfg";
     private string _lastGameCheck = "Pending";
     private bool _returnToFiles;
+
+    private void LoadLastGameCheck()
+    {
+        var record = new ConfigFile();
+        if (!Godot.FileAccess.FileExists(CheckRecord) || record.Load(CheckRecord) != Error.Ok) return;
+        var date = record.GetValue("verification", "timestamp", "").AsString();
+        if (DateTimeOffset.TryParseExact(date, "O", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var timestamp))
+            _lastGameCheck = FormatGameCheck(record.GetValue("verification", "passed", false).AsBool(), timestamp);
+    }
+
+    private static string FormatGameCheck(bool passed, DateTimeOffset timestamp) =>
+        (passed ? "SHA-256 passed (3/3)" : "Failed") + "   " + timestamp.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+
+    private void RecordGameCheck(bool passed)
+    {
+        var timestamp = DateTimeOffset.UtcNow;
+        _lastGameCheck = FormatGameCheck(passed, timestamp);
+        var record = new ConfigFile();
+        record.SetValue("verification", "timestamp", timestamp.ToString("O"));
+        record.SetValue("verification", "passed", passed);
+        if (record.Save(CheckRecord) != Error.Ok) GD.Print("Could not save game check history");
+    }
+
+    private void ShowHomeStatus(string detail = "")
+    {
+        string documents = OS.GetEnvironment("AIRSPIRE_DOCUMENTS");
+        var issues = InputCheck.InputIssues(documents);
+        _status.Text = "Current game   " + InputCheck.CurrentVersion(documents) +
+            "\nLast full check   " + _lastGameCheck + "\n" +
+            (issues.Count == 0 ? "Required files present" : string.Join("  ·  ", issues));
+        if (detail.Length > 0 && issues.Count == 0) _status.Text += "\n" + detail;
+    }
 
     private void RefreshProfiles()
     {
@@ -217,14 +257,25 @@ public partial class ManagedProbe : Control
         if (Directory.Exists(root))
             foreach (var dir in LabProfile.Backups(root))
             {
-                _profiles.AddItem(SaveBackupLabel(dir));
+                _profiles.AddItem("Backup " + dir.LastWriteTime.ToString("MM-dd HH:mm") + " " +
+                    dir.Name.Substring(LabProfile.BackupPrefix.Length, 6));
                 _profiles.SetItemMetadata(_profiles.ItemCount - 1, dir.Name);
             }
         _profiles.Selected = 0;
     }
 
-    private static string SaveBackupLabel(DirectoryInfo dir) =>
-        "Backup " + dir.LastWriteTime.ToString("MM-dd HH:mm") + " " + dir.Name.Substring(LabProfile.BackupPrefix.Length, 6);
+    private static string BackupLabel(DirectoryInfo dir, int prefixLength)
+    {
+        string label = dir.LastWriteTime.ToString("yyyy-MM-dd HH:mm") + "   " + dir.Name.Substring(prefixLength, 6);
+        try
+        {
+            long bytes = LabProfile.BackupSize(dir);
+            return label + (bytes >= 1L << 30 ? $"   {bytes / (double)(1L << 30):0.##} GiB" :
+                bytes >= 1L << 20 ? $"   {bytes / (double)(1L << 20):0.##} MiB" :
+                bytes >= 1024 ? $"   {bytes / 1024.0:0.##} KiB" : $"   {bytes} B");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return label + "   Size unavailable"; }
+    }
 
     private void ShowLocalFiles()
     {
@@ -236,8 +287,10 @@ public partial class ManagedProbe : Control
         var content = new VBoxContainer { CustomMinimumSize = new Vector2(pageWidth, 0) };
         content.AddThemeConstantOverride("separation", 7);
         page.AddChild(content);
-        page.Confirmed += page.QueueFree;
-        page.Canceled += page.QueueFree;
+        void DismissPage() { page.Hide(); page.QueueFree(); }
+        void ClosePage() { DismissPage(); ShowHomeStatus(); }
+        page.Confirmed += ClosePage;
+        page.Canceled += ClosePage;
 
         void Line(string text) => content.AddChild(new Label {
             Text = text,
@@ -251,41 +304,60 @@ public partial class ManagedProbe : Control
             row.AddChild(button);
             return button;
         }
-        void Scan(bool import)
+        void Scan(string replacement = null)
         {
-            page.QueueFree();
+            DismissPage();
             _returnToFiles = true;
-            BeginScan(false, import);
+            BeginScan(false, replacement);
         }
         void Run(Func<string> operation)
         {
-            page.QueueFree();
+            DismissPage();
             StartLocalOperation(operation);
         }
 
         Line("Current game   " + InputCheck.CurrentVersion(documents));
-        Line("Last full check this session   " + _lastGameCheck);
+        Line("Last full check   " + _lastGameCheck);
         var gameActions = new HBoxContainer();
         content.AddChild(gameActions);
-        ActionButton(gameActions, "Check game", () => Scan(false));
-        ActionButton(gameActions, "Verify & import game", () => Scan(true));
+        ActionButton(gameActions, "Check game", () => Scan());
+        ActionButton(gameActions, "Verify & import game", () => Scan(InputCheck.ImportFolder));
         Line("Place new game files in Game Import.");
-        var gameBackups = new OptionButton();
-        gameBackups.AddItem("Game backups in Files");
+        var backupActions = new HBoxContainer();
+        content.AddChild(backupActions);
+        var gameBackups = new OptionButton { SizeFlagsHorizontal = SizeFlags.ExpandFill, FitToLongestItem = false };
+        gameBackups.AddItem("Game backups");
         gameBackups.SetItemDisabled(0, true);
-        foreach (var folder in InputCheck.GameBackups(documents)) gameBackups.AddItem(folder.Name);
+        foreach (var folder in InputCheck.GameBackups(documents))
+        {
+            gameBackups.AddItem(BackupLabel(folder, InputCheck.GameBackupPrefix.Length));
+            gameBackups.SetItemMetadata(gameBackups.ItemCount - 1, folder.Name);
+        }
         gameBackups.Selected = 0;
         gameBackups.Disabled = gameBackups.ItemCount == 1;
         if (gameBackups.Disabled) gameBackups.SetItemText(0, "No game backups");
-        content.AddChild(gameBackups);
-        if (!gameBackups.Disabled) Line("To roll back, close Airspire and replace Game with the backup in Files.");
+        backupActions.AddChild(gameBackups);
+        var rollback = ActionButton(backupActions, "Roll back game", () => {
+            string folder = gameBackups.GetItemMetadata(gameBackups.Selected).AsString();
+            var confirm = new ConfirmationDialog {
+                Title = "Roll back game files?",
+                DialogText = "Check the selected backup and keep the current game files as a new backup.",
+                OkButtonText = "Verify & roll back"
+            };
+            confirm.Confirmed += () => { confirm.Hide(); confirm.QueueFree(); Scan(folder); };
+            confirm.Canceled += confirm.QueueFree;
+            page.AddChild(confirm);
+            confirm.PopupCentered();
+        });
+        rollback.Disabled = true;
+        gameBackups.ItemSelected += index => rollback.Disabled = index <= 0;
 
         var saves = new OptionButton();
         saves.AddItem("Current save");
         if (Directory.Exists(root))
             foreach (var folder in LabProfile.Backups(root))
             {
-                saves.AddItem(SaveBackupLabel(folder));
+                saves.AddItem("Backup " + BackupLabel(folder, LabProfile.BackupPrefix.Length));
                 saves.SetItemMetadata(saves.ItemCount - 1, folder.Name);
             }
         saves.Selected = 0;
@@ -299,7 +371,7 @@ public partial class ManagedProbe : Control
         var restore = ActionButton(saveActions, "Restore backup", () => {
             string name = saves.GetItemMetadata(saves.Selected).AsString();
             string label = saves.GetItemText(saves.Selected);
-            page.QueueFree();
+            DismissPage();
             ConfirmSaveRestore(name, label, boot: false);
         });
         restore.Disabled = true;
@@ -308,14 +380,45 @@ public partial class ManagedProbe : Control
             string backup = saves.Selected > 0 ? saves.GetItemMetadata(saves.Selected).AsString() : null;
             Run(() => "Exported to Files\n" + SaveZip.Export(root, documents, backup));
         });
-        ActionButton(saveActions, "Import ZIP", () => Run(() => {
-            SaveZip.Import(root, documents);
-            return "Imported as a save backup. Select it to restore.";
-        }));
-        Line("To import, place " + SaveZip.ImportName + " in the app folder in Files.");
+        ActionButton(saveActions, "Import ZIP", () => PickSaveZip(page, documents, root));
+        Line("Copy a save ZIP to the Airspire folder in Files, then select it here.");
         if (_localMessage.Length > 0) Line(_localMessage);
         AddChild(page);
         page.PopupCentered();
+    }
+
+    private void PickSaveZip(AcceptDialog page, string documents, string root)
+    {
+        var prompt = new ConfirmationDialog { Title = "Import save ZIP from Files", OkButtonText = "Import as backup" };
+        var archives = new OptionButton { FitToLongestItem = false, CustomMinimumSize = new Vector2(390, 36) };
+        if (Path.IsPathFullyQualified(documents) && Directory.Exists(documents))
+            foreach (string path in Directory.EnumerateFiles(documents, "*"))
+            {
+                string name = Path.GetFileName(path);
+                if (name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) &&
+                    name != "AirspireLab.zip" && name != InputCheck.DependenciesFile) archives.AddItem(name);
+            }
+        if (archives.ItemCount == 0)
+        {
+            archives.AddItem("Copy a save ZIP to the Airspire folder in Files");
+            archives.Disabled = true;
+        }
+        archives.Selected = 0;
+        prompt.GetOkButton().Disabled = archives.Disabled;
+        prompt.AddChild(archives);
+        prompt.Canceled += prompt.QueueFree;
+        prompt.Confirmed += () => {
+            string selected = archives.GetItemText(archives.Selected);
+            prompt.Hide();
+            page.Hide();
+            page.QueueFree();
+            StartLocalOperation(() => {
+                SaveZip.Import(root, documents, selected);
+                return "Imported as a save backup. Select it to restore.";
+            });
+        };
+        page.AddChild(prompt);
+        prompt.PopupCentered();
     }
 
     private void StartLocalOperation(Func<string> operation)
@@ -469,10 +572,11 @@ public partial class ManagedProbe : Control
     private ulong _gpuStarted;
     private string _documents;
     private BackgroundInputScan _scan;
-    private bool _importScan;
+    private string _replacementGame;
     private long _lastInputScanMs=-1;
-    private string ScanHeader => (_importScan ? "Import" : "Read-only check") + "   /   " + InputCheck.Profile +
-        "\nApp folder / " + (_importScan ? InputCheck.ImportFolder : "Game") + "\n";
+    private string ScanHeader => (_replacementGame == null ? "Read-only check" :
+        _replacementGame == InputCheck.ImportFolder ? "Import" : "Game rollback") + "   /   " + InputCheck.Profile +
+        "\nApp folder / " + (_replacementGame ?? "Game") + "\n";
 
     private void ToggleScan()
     {
@@ -480,20 +584,20 @@ public partial class ManagedProbe : Control
         BeginScan(false);
     }
 
-    private void BeginScan(bool mount, bool import = false)
+    private void BeginScan(bool mount, string replacement = null)
     {
-        if (_bootLog != null || _scan != null || _localOperation != null || ((mount || import) && _packAttempted)) return;
+        if (_bootLog != null || _scan != null || _localOperation != null || ((mount || replacement != null) && _packAttempted)) return;
         _profiles.Hide();
         _localFiles.Disabled = true;
-        _importScan = import;
+        _replacementGame = replacement;
         _wantPack = mount;
         _packButton.Disabled = true;
         _documents = OS.GetEnvironment("AIRSPIRE_DOCUMENTS");
         _lastInputScanMs=-1;
-        _scan = InputCheck.StartBackground(_documents, import);
+        _scan = InputCheck.StartBackground(_documents, replacement);
         _check.Text = "Cancel";
         _status.Text = ScanHeader + "Checking folder...";
-        LogInput(import ? "IMPORT verify background full SHA-256" : "VERIFY start background full SHA-256");
+        LogInput("VERIFY start background full SHA-256 for " + (replacement ?? "Game"));
     }
 
     private void EndScan(string result)
@@ -511,9 +615,10 @@ public partial class ManagedProbe : Control
         _wantPack = false;
         _bootScan = false;
         _status.Text = ScanHeader + result;
-        _importScan = false;
+        _replacementGame = null;
         GD.Print(_status.Text);
         LogInput(elapsed>=0 ? result+$"\nVERIFY elapsedMs={elapsed} background=true" : result);
+        if (!_packAttempted) ShowHomeStatus(result.Split('\n')[0]);
         if (_returnToFiles)
         {
             _returnToFiles = false;
@@ -568,6 +673,8 @@ public partial class ManagedProbe : Control
 
     public override void _Notification(int what)
     {
+        if (what == NotificationApplicationResumed && _status != null && _bootLog == null &&
+            _scan == null && _localOperation == null && !_packAttempted) ShowHomeStatus();
         if (_bootLog == null || _footprint == IntPtr.Zero) return;
         if (what == NotificationOsMemoryWarning) BootMemoryWarning = true;
         if (what == NotificationOsMemoryWarning || what == NotificationApplicationPaused ||
@@ -935,16 +1042,16 @@ public partial class ManagedProbe : Control
             }
             _scan.Complete();
             scanPassed = true;
-            if (_importScan)
+            if (_replacementGame != null)
             {
-                string backup = InputCheck.ActivateVerifiedImport(_documents);
-                _lastGameCheck = "SHA-256 passed (3/3) at " + DateTime.Now.ToString("HH:mm:ss");
-                string result = "IMPORTED   Ready to boot from Game.";
+                string backup = InputCheck.ActivateVerifiedGame(_documents, _replacementGame);
+                RecordGameCheck(true);
+                string result = _replacementGame == InputCheck.ImportFolder ? "Game imported." : "Game backup restored.";
                 if (backup != null) result += "\nPrevious folder   " + backup;
                 EndScan(result);
                 return;
             }
-            _lastGameCheck = "SHA-256 passed (3/3) at " + DateTime.Now.ToString("HH:mm:ss");
+            RecordGameCheck(true);
             if (_bootScan)
             {
                 EndScan("MATCH 3/3   Starting...");
@@ -952,13 +1059,13 @@ public partial class ManagedProbe : Control
                 catch (Exception ex) { BootError(ex); }
                 return;
             }
-            string detail = _wantPack ? MountVerifiedPack() : "No files installed or executed.";
+            string detail = _wantPack ? MountVerifiedPack() : "Game files verified.";
             EndScan("MATCH   3/3   SHA-256 OK\n" + detail);
         }
         catch (Exception ex)
         {
-            if (!_importScan && !scanPassed) _lastGameCheck = "Failed at " + DateTime.Now.ToString("HH:mm:ss");
-            string prefix = _importScan ? "IMPORT REJECTED   " : _wantPack && _packAttempted ? "PACK ERROR   " : "REJECTED   ";
+            if (_replacementGame == null && !scanPassed) RecordGameCheck(false);
+            string prefix = _wantPack && _packAttempted ? "PACK ERROR   " : "REJECTED   ";
             EndScan(prefix + Diagnose(ex));
         }
     }

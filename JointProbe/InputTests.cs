@@ -14,10 +14,11 @@ internal static class InputTests
         string original = Path.Combine(current, "progress.save");
         File.WriteAllText(original, "old progress");
         string export = SaveZip.Export(root, documents, null);
-        string input = Path.Combine(documents, SaveZip.ImportName);
+        const string importName = "other-device-save.zip";
+        string input = Path.Combine(documents, importName);
         File.Copy(Path.Combine(documents, export), input);
         File.WriteAllText(original, "current progress");
-        SaveZip.Import(root, documents);
+        SaveZip.Import(root, documents, importName);
         if (File.ReadAllText(original) != "current progress") throw new Exception("Save import replaced the current save");
         var backup = LabProfile.Backups(root)[0];
         string backupExport = SaveZip.Export(root, documents, backup.Name);
@@ -34,7 +35,7 @@ internal static class InputTests
             using (var archive = ZipFile.Open(input, ZipArchiveMode.Create))
                 foreach (string name in names)
                     using (var writer = new StreamWriter(archive.CreateEntry(name).Open())) writer.Write("bad entry");
-            try { SaveZip.Import(root, documents); }
+            try { SaveZip.Import(root, documents, importName); }
             catch (InvalidDataException)
             {
                 if (LabProfile.Backups(root).Count != 2 || File.ReadAllText(original) != "old progress" ||
@@ -105,6 +106,7 @@ internal static class InputTests
         try
         {
             CheckSaveZip(docs);
+            if (InputCheck.InputIssues(docs).Count != 4) throw new Exception("Missing input list incomplete");
             var header = new byte[52];
             void Put(int at, int value) => BitConverter.GetBytes(value).CopyTo(header,at);
             Put(0,0x32545347); Put(4,1); Put(8,119); Put(12,61);
@@ -164,6 +166,23 @@ internal static class InputTests
                 pins[i] = (bytes.Length, Convert.ToHexString(SHA256.HashData(bytes)));
             }
             Verify();
+            var missing = InputCheck.InputIssues(docs);
+            if (missing.Count != 1 || missing[0] != "Missing " + InputCheck.DependenciesFile)
+                throw new Exception("Incomplete dependency status");
+            File.WriteAllText(Path.Combine(docs, InputCheck.DependenciesFile), "synthetic");
+            if (InputCheck.InputIssues(docs).Count != 0) throw new Exception("Present files reported missing");
+            string old = InputCheck.GameBackupPrefix + Guid.NewGuid().ToString("N");
+            string backupPath = Path.Combine(docs, old);
+            Directory.Move(game, backupPath);
+            Directory.CreateDirectory(game);
+            File.WriteAllText(Path.Combine(game, "current.txt"), "current game");
+            foreach (var step in InputCheck.Scan(docs, pins, old)) { }
+            string previous = InputCheck.ActivateVerifiedGame(docs, old)!;
+            Verify();
+            if (Directory.Exists(backupPath) || InputCheck.GameBackups(docs).Count != 1 ||
+                File.ReadAllText(Path.Combine(docs, previous, "current.txt")) != "current game")
+                throw new Exception("Game rollback did not preserve the previous game");
+            Reject("Invalid game backup", () => InputCheck.ActivateVerifiedGame(docs, "../Game"));
             VerifyBackground();
             using (var entered=new ManualResetEventSlim())
             using (var release=new ManualResetEventSlim())

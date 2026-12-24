@@ -33,12 +33,15 @@ internal static class SaveZip
         finally { File.Delete(staging); }
     }
 
-    internal static void Import(string root, string documents)
+    internal static void Import(string root, string documents, string name = ImportName)
     {
         CheckDocuments(documents);
-        string path = Path.Combine(documents, ImportName);
+        if (name != Path.GetFileName(name) || name.Contains('\\') || name.Contains(':') ||
+            !name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Choose a ZIP from the app folder");
+        string path = Path.Combine(documents, name);
         try { CheckType(File.GetAttributes(path), false); }
-        catch (FileNotFoundException) { throw new InvalidDataException("Missing " + ImportName); }
+        catch (FileNotFoundException) { throw new InvalidDataException("Missing " + name); }
         string id = Guid.NewGuid().ToString("N");
         string staging = Path.Combine(root, "Airspire-save-import-" + id);
         var budget = new SaveBudget();
