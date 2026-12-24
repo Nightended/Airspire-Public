@@ -106,16 +106,11 @@ public partial class ManagedProbe : Control
         _noParticles.ButtonPressed=true;
         _delayDraw.ButtonPressed=true;
         _profiles=new OptionButton { Position=new Vector2(332,169),Size=new Vector2(274,41) };
-        _profiles.AddItem("Current save");
-        string saveRoot=ProjectSettings.GlobalizePath("user://");
-        if (Directory.Exists(saveRoot))
-            foreach (var dir in LabProfile.Backups(saveRoot))
-            {
-                _profiles.AddItem("Backup "+dir.LastWriteTime.ToString("MM-dd HH:mm")+" "+dir.Name.Substring(16,6));
-                _profiles.SetItemMetadata(_profiles.ItemCount-1,dir.Name);
-            }
-        _profiles.Selected=0;
+        RefreshProfiles();
         AddChild(_profiles);
+        _localFiles = new Button { Text = "Game files & saves", Position = new Vector2(32,448), Size = new Vector2(274,32) };
+        _localFiles.Pressed += ShowLocalFiles;
+        AddChild(_localFiles);
         AddCode("Unified", 378, 9);
         _check = new Button { Text = "Check files", Position = new Vector2(482, 319), Size = new Vector2(126, 40) };
         _check.Pressed += ToggleScan;
@@ -207,6 +202,50 @@ public partial class ManagedProbe : Control
     }
 
     private OptionButton _profiles;
+    private Button _localFiles;
+
+    private void RefreshProfiles()
+    {
+        _profiles.Clear();
+        _profiles.AddItem("Current save");
+        string root = ProjectSettings.GlobalizePath("user://");
+        if (Directory.Exists(root))
+            foreach (var dir in LabProfile.Backups(root))
+            {
+                _profiles.AddItem("Backup " + dir.LastWriteTime.ToString("MM-dd HH:mm") + " " + dir.Name.Substring(16,6));
+                _profiles.SetItemMetadata(_profiles.ItemCount - 1, dir.Name);
+            }
+        _profiles.Selected = 0;
+    }
+
+    private void ShowLocalFiles()
+    {
+        if (_scan != null || _gpuProbe != null || _bootLog != null || _packAttempted) return;
+        var prompt = new ConfirmationDialog {
+            Title = "Local game files & saves",
+            DialogText = "Supported game " + InputCheck.Profile + "\n\n" +
+                "Place the game files in Game Import\ninside the app folder.\n\n" +
+                "Import verifies the files and backs up\nthe previous Game folder.",
+            OkButtonText = "Verify & import",
+            CancelButtonText = "Close"
+        };
+        prompt.AddButton("Back up save", true, "backup");
+        prompt.Canceled += prompt.QueueFree;
+        prompt.Confirmed += () => { prompt.QueueFree(); BeginScan(false, import: true); };
+        prompt.CustomAction += action => {
+            if (action != "backup") return;
+            prompt.QueueFree();
+            try
+            {
+                LabProfile.BackupDefault(ProjectSettings.GlobalizePath("user://"));
+                RefreshProfiles();
+                _status.Text = "Save backup created. Select it from the save list to restore.";
+            }
+            catch (Exception ex) { _status.Text = "SAVE BACKUP   " + Diagnose(ex); }
+        };
+        AddChild(prompt);
+        prompt.PopupCentered();
+    }
 
     private void ConfirmProfileAndLaunch()
     {
@@ -218,7 +257,7 @@ public partial class ManagedProbe : Control
             DialogText="Keep the current save as a backup and play a copy of the selected save.",
             OkButtonText="Restore & Boot", CancelButtonText="Cancel"
         };
-        prompt.Canceled += () => { prompt.QueueFree(); _profiles.Selected=0; _status.Text="Current save unchanged."; };
+        prompt.Canceled += () => { prompt.QueueFree(); _profiles.Selected=0; _status.Text="Restore cancelled."; };
         prompt.Confirmed += () => {
             prompt.QueueFree();
             try { LabProfile.Restore(root,name); _profiles.Selected=0; LaunchVerified(); }
@@ -331,8 +370,10 @@ public partial class ManagedProbe : Control
     private ulong _gpuStarted;
     private string _documents;
     private BackgroundInputScan _scan;
+    private bool _importScan;
     private long _lastInputScanMs=-1;
-    private const string ScanHeader = "Read-only check   /   " + InputCheck.Profile + "\nApp folder / Game\n";
+    private string ScanHeader => (_importScan ? "Import" : "Read-only check") + "   /   " + InputCheck.Profile +
+        "\nApp folder / " + (_importScan ? InputCheck.ImportFolder : "Game") + "\n";
 
     private void ToggleScan()
     {
@@ -340,18 +381,20 @@ public partial class ManagedProbe : Control
         BeginScan(false);
     }
 
-    private void BeginScan(bool mount)
+    private void BeginScan(bool mount, bool import = false)
     {
-        if (_bootLog != null || _scan != null || (mount && _packAttempted)) return;
+        if (_bootLog != null || _scan != null || ((mount || import) && _packAttempted)) return;
         _profiles.Hide();
+        _localFiles.Disabled = true;
+        _importScan = import;
         _wantPack = mount;
         _packButton.Disabled = true;
         _documents = OS.GetEnvironment("AIRSPIRE_DOCUMENTS");
         _lastInputScanMs=-1;
-        _scan = InputCheck.StartBackground(_documents);
+        _scan = InputCheck.StartBackground(_documents, import);
         _check.Text = "Cancel";
         _status.Text = ScanHeader + "Checking folder...";
-        LogInput("VERIFY start background full SHA-256");
+        LogInput(import ? "IMPORT verify background full SHA-256" : "VERIFY start background full SHA-256");
     }
 
     private void EndScan(string result)
@@ -364,10 +407,12 @@ public partial class ManagedProbe : Control
         _check.Text = "Check files";
         _check.Disabled = _gpuProbe != null;
         _packButton.Disabled = _packAttempted && _packButton.Text != "Resources";
+        _localFiles.Disabled = _packAttempted;
         _profiles.Show();
         _wantPack = false;
         _bootScan = false;
         _status.Text = ScanHeader + result;
+        _importScan = false;
         GD.Print(_status.Text);
         LogInput(elapsed>=0 ? result+$"\nVERIFY elapsedMs={elapsed} background=true" : result);
     }
@@ -778,6 +823,14 @@ public partial class ManagedProbe : Control
                 return;
             }
             _scan.Complete();
+            if (_importScan)
+            {
+                string backup = InputCheck.ActivateVerifiedImport(_documents);
+                string result = "IMPORTED   Ready to boot from Game.";
+                if (backup != null) result += "\nPrevious folder   " + backup;
+                EndScan(result);
+                return;
+            }
             if (_bootScan)
             {
                 EndScan("MATCH 3/3   Starting...");
@@ -790,7 +843,8 @@ public partial class ManagedProbe : Control
         }
         catch (Exception ex)
         {
-            EndScan((_wantPack && _packAttempted ? "PACK ERROR   " : "REJECTED   ") + Diagnose(ex));
+            string prefix = _importScan ? "IMPORT REJECTED   " : _wantPack && _packAttempted ? "PACK ERROR   " : "REJECTED   ";
+            EndScan(prefix + Diagnose(ex));
         }
     }
 

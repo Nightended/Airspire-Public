@@ -24,6 +24,12 @@ python -B -m JointProbe.repack_ios PUBLIC_ARTIFACT.zip LOCAL_DONOR.ipa NEW_OUTPU
 
 用同一份公开包和本地供体重做时，可加 `--expected-ipa-sha256 BASELINE_SHA256` 核对产物。Actions 将构建编号和尝试次数写入应用和样本。从同一提交重新构建后，使用新一轮的公开包与配套样本验收。
 
+## 本地游戏版本与存档
+
+支持 Windows v0.115.0。把 `release_info.json`、`SlayTheSpire2.pck` 和 `data_sts2_windows_x86_64/sts2.dll` 按原目录结构放到应用目录下的 `Game Import`，在启动器选择 **Game files & saves → Verify & import**。三个文件都须通过大小和 SHA-256 校验。通过后 `Game Import` 成为 `Game`，原有 `Game` 移到 `Game Backup <编号>`。校验失败时可在原导入目录核对并更换输入。需要回退游戏文件时，关闭应用，在文件 App 中移开当前 `Game`，再将对应备份改名为 `Game`。
+
+在同一对话框选择 **Back up save** 可复制当前存档。副本立即出现在存档列表中。要恢复旧档，在列表中选中备份、点 **Boot** 并确认，当前档会先归档。游戏依赖 ZIP 继续放在应用目录下。
+
 ## M2.10 启动诊断
 
 `Staged preload` 默认开启。`1 request` 和 `2 requests` 选择普通资源队列的在途请求上限，默认 2。特效保留游戏原有队列。关闭预载开关可以对照后续按需加载。
