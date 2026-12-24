@@ -382,6 +382,19 @@ public partial class ManagedProbe : Control
             assist.QueueFree();
             _bootLog.Write("TOUCH unavailable " + ex.GetType().Name);
         }
+        var confirmation = new TouchConfirmation();
+        try
+        {
+            confirmation.Bind(game.GetType().Assembly, L, _bootLog.Write);
+            GetTree().Root.AddChild(confirmation);
+            game.TreeExiting += confirmation.QueueFree;
+            _bootLog.Write("TOUCH CONFIRM ready");
+        }
+        catch (Exception ex)
+        {
+            confirmation.QueueFree();
+            _bootLog.Write("TOUCH CONFIRM unavailable " + ex.GetType().Name);
+        }
     }
 
     private void RefreshProfiles()

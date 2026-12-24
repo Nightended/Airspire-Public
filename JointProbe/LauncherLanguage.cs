@@ -147,6 +147,8 @@ internal sealed class LauncherLanguage
         ["Read hand"] = "查看手牌",
         ["Back to hand"] = "返回手牌",
         ["Cancel card"] = "取消出牌",
+        ["Confirm card"] = "确认选牌",
+        ["Buy relic"] = "确认购买",
         ["No hand cards to read."] = "当前没有可查看的手牌。",
         ["Default"] = "默认",
         ["Diagnostics"] = "性能诊断",

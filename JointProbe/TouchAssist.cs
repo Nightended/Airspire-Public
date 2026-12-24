@@ -91,7 +91,13 @@ internal partial class TouchAssist : CanvasLayer
         _cancelButton.Visible = playing;
 
         if (!usable) return;
-        var window = GetTree().Root;
+        var area = SafeGameplayArea(GetTree().Root);
+        _read.Position = _cancelButton.Position =
+            area.Position + new Vector2(18, Mathf.Round(area.Size.Y * 0.61f));
+    }
+
+    internal static Rect2 SafeGameplayArea(Window window)
+    {
         Rect2 area = window.GetVisibleRect();
         if (OS.HasFeature("ios"))
         {
@@ -99,8 +105,7 @@ internal partial class TouchAssist : CanvasLayer
             var inside = area.Intersection(window.GetScreenTransform().AffineInverse() * safe);
             if (inside.HasArea()) area = inside;
         }
-        _read.Position = _cancelButton.Position =
-            area.Position + new Vector2(18, Mathf.Round(area.Size.Y * 0.61f));
+        return area;
     }
 
     private bool HandUsable() => !GetTree().Paused && IsInstanceValid(_hand) &&
