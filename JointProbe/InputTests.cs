@@ -21,6 +21,16 @@ internal static class InputTests
         SaveZip.Import(root, documents, importName);
         if (File.ReadAllText(original) != "current progress") throw new Exception("Save import replaced the current save");
         var backup = LabProfile.Backups(root)[0];
+        string temporaryZip = SaveZip.PrepareExport(root, backup.Name);
+        string temporaryDirectory = Path.GetDirectoryName(temporaryZip)!;
+        try
+        {
+            using var archive = ZipFile.OpenRead(temporaryZip);
+            using var reader = new StreamReader(archive.GetEntry("default/progress.save")!.Open());
+            if (reader.ReadToEnd() != "old progress") throw new Exception("Picker export did not contain the selected backup");
+        }
+        finally { SaveZip.RemoveTemporaryZip(temporaryZip); }
+        if (Directory.Exists(temporaryDirectory)) throw new Exception("Picker export was not cleaned up");
         string backupExport = SaveZip.Export(root, documents, backup.Name);
         using (var archive = ZipFile.OpenRead(Path.Combine(documents, backupExport)))
         using (var reader = new StreamReader(archive.GetEntry("default/progress.save")!.Open()))

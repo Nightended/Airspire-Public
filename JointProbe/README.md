@@ -38,7 +38,7 @@ python -B -m JointProbe.repack_ios PUBLIC_ARTIFACT.zip LOCAL_DONOR.ipa NEW_OUTPU
 
 选择游戏备份时，页面会根据该目录的版本文件识别版本。回退时仍会完整校验游戏文件。当前兼容 Windows v0.115.0。
 
-选择当前档或任一备份后，点 **Export ZIP** 将文件写入「文件」App 中的 Airspire 目录。导入时，将带 `default/` 根目录的 ZIP 复制到同一目录，点 **Import ZIP** 并选择文件。导入的 ZIP 会加入存档备份列表。单个 ZIP 最多包含 4096 项，解包后的文件总大小上限为 256 MiB。选择 **Restore backup** 并确认后，当前档会先归档。
+在 iPhone 或 iPad 上点 **导入 ZIP**，从系统「文件」直接选择带 `default/` 根目录的存档 ZIP。选择当前档或任一备份后，点 **导出 ZIP**，在系统「文件」中选择保存位置。导入的 ZIP 会加入存档备份列表。单个 ZIP 最多包含 4096 项，解包后的文件总大小上限为 256 MiB。选择 **恢复备份** 并确认后，当前档会先归档。桌面探针仍从应用目录读取和导出 ZIP。
 
 ## 启动配置
 

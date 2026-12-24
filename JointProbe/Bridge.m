@@ -155,10 +155,11 @@ API int airspire_request(int input, int mode, char *output, int capacity, SceneM
     }
 }
 
-// UIKit owns the picker. Only the three supported game inputs cross into our container.
-enum GameImportStatus { ImportIdle, ImportPicking, ImportCopying, ImportReady, ImportCancelled, ImportFailed };
-static enum GameImportStatus importStatus;
-static NSString *importMessage;
+// Only the selected inputs cross into our container.
+enum DocumentStatus { DocumentIdle, DocumentPicking, DocumentCopying, DocumentReady, DocumentCancelled, DocumentFailed };
+enum DocumentOperation { PickGame = 1, ImportSave, ExportSave };
+static enum DocumentStatus documentStatus;
+static NSString *documentMessage;
 
 static BOOL import_item_type(NSURL *url, NSURLResourceKey expected) {
     NSDictionary *values = [url resourceValuesForKeys:@[expected, NSURLIsSymbolicLinkKey] error:NULL];
@@ -199,58 +200,90 @@ static NSString *copy_game_inputs(NSURL *source, NSURL *destination) {
     return nil;
 }
 
-@interface AirspireGamePicker : NSObject <UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate>
-@property(nonatomic, strong) NSURL *destination;
+static NSString *copy_save_zip(NSURL *source, NSURL *target) {
+    if ([source.pathExtension caseInsensitiveCompare:@"zip"] != NSOrderedSame) return @"Choose a save ZIP";
+    NSError *error = nil;
+    __block NSString *failure = @"Could not read selected save ZIP";
+    NSFileCoordinator *coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+    [coordinator coordinateReadingItemAtURL:source options:0 error:&error byAccessor:^(NSURL *readable) {
+        if (!import_item_type(readable, NSURLIsRegularFileKey)) return;
+        NSDictionary *values = [readable resourceValuesForKeys:@[NSURLFileSizeKey] error:NULL];
+        NSNumber *size = values[NSURLFileSizeKey];
+        if (!size) return;
+        if (size.unsignedLongLongValue > (272ULL << 20)) { failure = @"Save ZIP is too large"; return; }
+        if ([NSFileManager.defaultManager copyItemAtURL:readable toURL:target error:NULL]) failure = nil;
+        else failure = @"Could not copy selected save ZIP";
+    }];
+    return error ? @"Could not read selected save ZIP" : failure;
+}
+
+@interface AirspireDocumentPicker : NSObject <UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate>
+@property(nonatomic, strong) NSURL *file;
+@property(nonatomic) enum DocumentOperation operation;
 @end
 
-static AirspireGamePicker *gamePicker;
+static AirspireDocumentPicker *documentPicker;
 
-@implementation AirspireGamePicker
+static void finish_document(enum DocumentStatus status, NSString *message) {
+    documentMessage = message;
+    documentStatus = status;
+    documentPicker = nil;
+}
+
+@implementation AirspireDocumentPicker
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-    if (importStatus != ImportPicking) return;
+    if (documentStatus != DocumentPicking) return;
+    if (self.operation == ExportSave) {
+        finish_document(urls.count ? DocumentReady : DocumentCancelled, nil);
+        return;
+    }
     NSURL *source = urls.firstObject;
-    if (!source.isFileURL) { importStatus = ImportCancelled; gamePicker = nil; return; }
-    importStatus = ImportCopying;
-    NSURL *destination = self.destination;
+    if (!source.isFileURL) { finish_document(DocumentCancelled, nil); return; }
+    documentStatus = DocumentCopying;
+    NSURL *destination = self.file;
+    enum DocumentOperation operation = self.operation;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         BOOL scoped = [source startAccessingSecurityScopedResource];
-        NSString *failure = copy_game_inputs(source, destination);
+        NSString *failure = operation == PickGame ? copy_game_inputs(source, destination) : copy_save_zip(source, destination);
         if (scoped) [source stopAccessingSecurityScopedResource];
         dispatch_async(dispatch_get_main_queue(), ^{
-            importMessage = failure;
-            importStatus = failure ? ImportFailed : ImportReady;
-            gamePicker = nil;
+            finish_document(failure ? DocumentFailed : DocumentReady, failure);
         });
     });
 }
 
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
-    if (importStatus != ImportPicking) return;
-    importStatus = ImportCancelled;
-    gamePicker = nil;
+    if (documentStatus == DocumentPicking) finish_document(DocumentCancelled, nil);
 }
 
 - (void)presentationControllerDidDismiss:(UIPresentationController *)presentationController {
-    if (importStatus != ImportPicking) return;
-    importStatus = ImportCancelled;
-    gamePicker = nil;
+    if (documentStatus == DocumentPicking) finish_document(DocumentCancelled, nil);
 }
 @end
 
-API int airspire_import_game(const char *folder, char *message, int capacity) {
+API int airspire_documents(enum DocumentOperation operation, const char *path, char *message, int capacity) {
     if (!NSThread.isMainThread) return -1;
-    if (!folder) {
-        enum GameImportStatus result = importStatus;
-        if (result >= ImportReady) {
-            if (message && capacity > 0) strlcpy(message, importMessage.UTF8String ?: "", (size_t)capacity);
-            importMessage = nil;
-            importStatus = ImportIdle;
+    if (!path) {
+        enum DocumentStatus result = documentStatus;
+        if (result >= DocumentReady) {
+            if (message && capacity > 0) strlcpy(message, documentMessage.UTF8String ?: "", (size_t)capacity);
+            documentMessage = nil;
+            documentStatus = DocumentIdle;
         }
         return result;
     }
-    if (importStatus != ImportIdle) return -1;
-    NSString *name = [NSString stringWithUTF8String:folder];
-    if (![name hasPrefix:@".Airspire-import-"] || ![name isEqualToString:name.lastPathComponent]) return -1;
+    if (documentStatus != DocumentIdle || operation < PickGame || operation > ExportSave) return -1;
+    NSString *name = [NSString stringWithUTF8String:path];
+    NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    if (!documents || !name) return -1;
+    NSURL *file;
+    if (operation == PickGame) {
+        if (![name hasPrefix:@".Airspire-import-"] || ![name isEqualToString:name.lastPathComponent]) return -1;
+        file = [documents URLByAppendingPathComponent:name isDirectory:YES];
+    } else {
+        if (!name.isAbsolutePath || [name.pathExtension caseInsensitiveCompare:@"zip"] != NSOrderedSame) return -1;
+        file = [NSURL fileURLWithPath:name isDirectory:NO];
+    }
     UIViewController *presenter = nil;
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
         if (![scene isKindOfClass:UIWindowScene.class] || scene.activationState != UISceneActivationStateForegroundActive) continue;
@@ -259,16 +292,20 @@ API int airspire_import_game(const char *folder, char *message, int capacity) {
         if (presenter) break;
     }
     if (!presenter || presenter.presentedViewController) return -1;
-    NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
-    if (!documents) return -1;
-    gamePicker = [AirspireGamePicker new];
-    gamePicker.destination = [documents URLByAppendingPathComponent:name isDirectory:YES];
-    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
-        initForOpeningContentTypes:@[UTTypeFolder] asCopy:NO];
-    picker.delegate = gamePicker;
+    documentPicker = [AirspireDocumentPicker new];
+    documentPicker.file = file;
+    documentPicker.operation = operation;
+    UIDocumentPickerViewController *picker;
+    if (operation == ExportSave)
+        picker = [[UIDocumentPickerViewController alloc] initForExportingURLs:@[file] asCopy:YES];
+    else {
+        UTType *type = operation == PickGame ? UTTypeFolder : UTTypeZIP;
+        picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[type] asCopy:NO];
+    }
+    picker.delegate = documentPicker;
     picker.directoryURL = documents;
-    importStatus = ImportPicking;
+    documentStatus = DocumentPicking;
     [presenter presentViewController:picker animated:YES completion:nil];
-    picker.presentationController.delegate = gamePicker;
-    return importStatus;
+    picker.presentationController.delegate = documentPicker;
+    return documentStatus;
 }

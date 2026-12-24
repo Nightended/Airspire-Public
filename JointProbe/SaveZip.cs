@@ -11,6 +11,31 @@ internal static class SaveZip
     private const long MaxBytes = 256L << 20;
     private const string Prefix = "default/";
 
+    internal static string CreatePickerStaging(string root) =>
+        Directory.CreateDirectory(Path.Combine(root, ".Airspire-save-picker-" + Guid.NewGuid().ToString("N"))).FullName;
+
+    internal static string PrepareExport(string root, string? backup)
+    {
+        string directory = CreatePickerStaging(root);
+        try { return Path.Combine(directory, Export(root, directory, backup)); }
+        catch
+        {
+            Directory.Delete(directory);
+            throw;
+        }
+    }
+
+    internal static void RemoveTemporaryZip(string path)
+    {
+        try
+        {
+            File.Delete(path);
+            Directory.Delete(Path.GetDirectoryName(path)!);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
     internal static string Export(string root, string documents, string? backup)
     {
         CheckDocuments(documents);
