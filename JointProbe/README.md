@@ -32,7 +32,15 @@ python -B -m JointProbe.repack_ios PUBLIC_ARTIFACT.zip LOCAL_DONOR.ipa NEW_OUTPU
 
 游戏文件和存档的备份列表显示日期和大小。选择游戏备份后，点 **Roll back game** 并确认，所选备份通过完整校验后才会启用，当前游戏目录会归档为新的备份。
 
+选择游戏备份时，页面会根据该目录的版本文件识别版本。回退时仍会完整校验游戏文件。当前兼容 Windows v0.115.0。
+
 选择当前档或任一备份后，点 **Export ZIP** 将文件写入「文件」App 中的 Airspire 目录。导入时，将带 `default/` 根目录的 ZIP 复制到同一目录，点 **Import ZIP** 并选择文件。导入的 ZIP 会加入存档备份列表。单个 ZIP 最多包含 4096 项，解包后的文件总大小上限为 256 MiB。选择 **Restore backup** 并确认后，当前档会先归档。
+
+## 启动配置
+
+在 **Game files & saves → Launch configs** 选择配置并点 **Use selected**。**Default** 使用现有默认选项。**Diagnostics** 开启 Perf HUD 并关闭全量特效预热。选中的配置会写入本机，重开启动器后自动恢复。
+
+先调整首页开关，再输入配置名，点 **Save home switches as new** 创建并启用一套配置。自定义配置可以用 **Update active from home** 保存后续调整。配置保存预载开关和 1／2 路并发、特效预热、菜单粒子和背景、菜单绘制暂停及 Perf HUD。首页临时改动会立即用于本次启动，保存后可在下次复用。同一份游戏文件和存档可以配合多套配置使用。
 
 ## M2.10 启动诊断
 

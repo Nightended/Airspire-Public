@@ -70,7 +70,6 @@ public partial class ManagedProbe : Control
         _status.AddThemeFontSizeOverride("font_size", 14);
         _status.AddThemeConstantOverride("line_spacing", 0);
         LoadLastGameCheck();
-        ShowHomeStatus();
         var title = new Label { Position = new Vector2(32, 24), Text = Lab.Label };
         title.AddThemeFontSizeOverride("font_size", 16);
         AddChild(title);
@@ -103,10 +102,14 @@ public partial class ManagedProbe : Control
         _performanceHudToggle=new CheckButton {Text="Perf HUD",Position=new Vector2(482,408),Size=new Vector2(126,40)};
         _performanceHudToggle.TooltipText="Show available process memory and frames per second during play.";
         AddChild(_performanceHudToggle);
-        _preload.ButtonPressed=true;
-        _warm.ButtonPressed=true;
-        _noParticles.ButtonPressed=true;
-        _delayDraw.ButtonPressed=true;
+        _launchProfiles = new LaunchProfiles(ProjectSettings.GlobalizePath("user://Airspire-launch.cfg"));
+        try { _launchProfiles.Load(); }
+        catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+        {
+            _launchConfigMessage = "Using Default. " + ex.Message;
+        }
+        ApplyLaunchOptions(_launchProfiles.Active.Options);
+        ShowHomeStatus();
         _profiles=new OptionButton { Position=new Vector2(332,448),Size=new Vector2(274,32),FitToLongestItem=false };
         RefreshProfiles();
         AddChild(_profiles);
@@ -125,6 +128,9 @@ public partial class ManagedProbe : Control
         };
         AddChild(_packButton);
         Verified += Receive;
+        foreach (var flag in new[] { _delayDraw, _noParticles, _noBackground, _warm, _preload, _performanceHudToggle })
+            flag.Toggled += _ => RefreshLaunchSummary();
+        _preloadLimit.ItemSelected += _ => RefreshLaunchSummary();
         if (System.IO.File.Exists(Path.Combine(Path.GetDirectoryName(OS.GetExecutablePath())!, "Native.pck")))
         {
             var lab = GD.Load<GDScript>("res://NativeLab.gd").Call("new").AsGodotObject() as Node;
@@ -211,6 +217,8 @@ public partial class ManagedProbe : Control
     private OptionButton _profiles;
     private Button _localFiles;
     private Task<string> _localOperation;
+    private LaunchProfiles _launchProfiles;
+    private string _launchConfigMessage = "";
     private string _localMessage = "";
     private const string CheckRecord = "user://Airspire-game-check.cfg";
     private string _lastGameCheck = "Pending";
@@ -244,9 +252,32 @@ public partial class ManagedProbe : Control
         string documents = OS.GetEnvironment("AIRSPIRE_DOCUMENTS");
         var issues = InputCheck.InputIssues(documents);
         _status.Text = "Current game   " + InputCheck.CurrentVersion(documents) +
+            "   |   " + LaunchConfigurationLabel() +
             "\nLast full check   " + _lastGameCheck + "\n" +
             (issues.Count == 0 ? "Required files present" : string.Join("  ·  ", issues));
         if (detail.Length > 0 && issues.Count == 0) _status.Text += "\n" + detail;
+    }
+
+    private LaunchOptions ReadLaunchOptions() => new(_delayDraw.ButtonPressed, _noParticles.ButtonPressed,
+        _noBackground.ButtonPressed, _warm.ButtonPressed, StagedPreload, PreloadRequestLimit, _performanceHudToggle.ButtonPressed);
+
+    private string LaunchConfigurationLabel() => "Config " + _launchProfiles.Active.Name +
+        (ReadLaunchOptions() == _launchProfiles.Active.Options ? "" : " (edited)");
+
+    private void RefreshLaunchSummary()
+    {
+        if (_scan == null && _localOperation == null && _bootLog == null && !_packAttempted) ShowHomeStatus();
+    }
+
+    private void ApplyLaunchOptions(LaunchOptions options)
+    {
+        _delayDraw.SetPressedNoSignal(options.PauseBeforeMenu);
+        _noParticles.SetPressedNoSignal(options.MenuParticlesOff);
+        _noBackground.SetPressedNoSignal(options.AnimatedBackdropOff);
+        _warm.SetPressedNoSignal(options.WarmEffects);
+        _preload.SetPressedNoSignal(options.StagedPreload);
+        _preloadLimit.Select(_preloadLimit.GetItemIndex(options.RequestLimit));
+        _performanceHudToggle.SetPressedNoSignal(options.PerfHud);
     }
 
     private void RefreshProfiles()
@@ -297,13 +328,6 @@ public partial class ManagedProbe : Control
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
             CustomMinimumSize = new Vector2(pageWidth, 0)
         });
-        Button ActionButton(Container row, string label, Action action)
-        {
-            var button = new Button { Text = label };
-            button.Pressed += action;
-            row.AddChild(button);
-            return button;
-        }
         void Scan(string replacement = null)
         {
             DismissPage();
@@ -320,8 +344,9 @@ public partial class ManagedProbe : Control
         Line("Last full check   " + _lastGameCheck);
         var gameActions = new HBoxContainer();
         content.AddChild(gameActions);
-        ActionButton(gameActions, "Check game", () => Scan());
-        ActionButton(gameActions, "Verify & import game", () => Scan(InputCheck.ImportFolder));
+        AddActionButton(gameActions, "Check game", () => Scan());
+        AddActionButton(gameActions, "Verify & import game", () => Scan(InputCheck.ImportFolder));
+        AddActionButton(gameActions, "Launch configs", () => ShowLaunchConfigs(page));
         Line("Place new game files in Game Import.");
         var backupActions = new HBoxContainer();
         content.AddChild(backupActions);
@@ -337,7 +362,9 @@ public partial class ManagedProbe : Control
         gameBackups.Disabled = gameBackups.ItemCount == 1;
         if (gameBackups.Disabled) gameBackups.SetItemText(0, "No game backups");
         backupActions.AddChild(gameBackups);
-        var rollback = ActionButton(backupActions, "Roll back game", () => {
+        var backupVersion = new Label { Visible = false };
+        content.AddChild(backupVersion);
+        var rollback = AddActionButton(backupActions, "Roll back game", () => {
             string folder = gameBackups.GetItemMetadata(gameBackups.Selected).AsString();
             var confirm = new ConfirmationDialog {
                 Title = "Roll back game files?",
@@ -350,7 +377,15 @@ public partial class ManagedProbe : Control
             confirm.PopupCentered();
         });
         rollback.Disabled = true;
-        gameBackups.ItemSelected += index => rollback.Disabled = index <= 0;
+        gameBackups.ItemSelected += index => {
+            rollback.Disabled = index <= 0;
+            backupVersion.Visible = index > 0;
+            if (index > 0)
+            {
+                string folder = gameBackups.GetItemMetadata((int)index).AsString();
+                backupVersion.Text = "Backup version   " + InputCheck.BackupVersion(documents, folder);
+            }
+        };
 
         var saves = new OptionButton();
         saves.AddItem("Current save");
@@ -364,11 +399,11 @@ public partial class ManagedProbe : Control
         content.AddChild(saves);
         var saveActions = new HBoxContainer();
         content.AddChild(saveActions);
-        ActionButton(saveActions, "Back up save", () => Run(() => {
+        AddActionButton(saveActions, "Back up save", () => Run(() => {
             LabProfile.BackupDefault(root);
             return "Save backup created.";
         }));
-        var restore = ActionButton(saveActions, "Restore backup", () => {
+        var restore = AddActionButton(saveActions, "Restore backup", () => {
             string name = saves.GetItemMetadata(saves.Selected).AsString();
             string label = saves.GetItemText(saves.Selected);
             DismissPage();
@@ -376,15 +411,89 @@ public partial class ManagedProbe : Control
         });
         restore.Disabled = true;
         saves.ItemSelected += index => restore.Disabled = index <= 0;
-        ActionButton(saveActions, "Export ZIP", () => {
+        AddActionButton(saveActions, "Export ZIP", () => {
             string backup = saves.Selected > 0 ? saves.GetItemMetadata(saves.Selected).AsString() : null;
             Run(() => "Exported to Files\n" + SaveZip.Export(root, documents, backup));
         });
-        ActionButton(saveActions, "Import ZIP", () => PickSaveZip(page, documents, root));
+        AddActionButton(saveActions, "Import ZIP", () => PickSaveZip(page, documents, root));
         Line("Copy a save ZIP to the Airspire folder in Files, then select it here.");
         if (_localMessage.Length > 0) Line(_localMessage);
         AddChild(page);
         page.PopupCentered();
+    }
+
+    private static Button AddActionButton(Container row, string label, Action action)
+    {
+        var button = new Button { Text = label };
+        button.Pressed += action;
+        row.AddChild(button);
+        return button;
+    }
+
+    private void ShowLaunchConfigs(AcceptDialog page)
+    {
+        const int width = 400;
+        var dialog = new AcceptDialog { Title = "Launch configurations", OkButtonText = "Close" };
+        var content = new VBoxContainer { CustomMinimumSize = new Vector2(width, 0) };
+        content.AddThemeConstantOverride("separation", 8);
+        dialog.AddChild(content);
+
+        var active = new Label { TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis };
+        var choices = new OptionButton { FitToLongestItem = false, CustomMinimumSize = new Vector2(0, 36) };
+        var row = new HBoxContainer();
+        var message = new Label {
+            CustomMinimumSize = new Vector2(width, 0), AutowrapMode = TextServer.AutowrapMode.WordSmart
+        };
+        var name = new LineEdit { PlaceholderText = "New configuration name", MaxLength = 28 };
+        content.AddChild(active);
+        content.AddChild(choices);
+        content.AddChild(row);
+        content.AddChild(name);
+        var update = new Button { Text = "Update active from home" };
+        AddActionButton(row, "Use selected", () => Change(() => {
+            _launchProfiles.Use(_launchProfiles.Entries[choices.Selected]);
+            ApplyLaunchOptions(_launchProfiles.Active.Options);
+        }, "Configuration applied to home switches."));
+        update.Pressed += () => Change(() => _launchProfiles.Update(ReadLaunchOptions()), "Active configuration updated.");
+        row.AddChild(update);
+        AddActionButton(content, "Save home switches as new", () => Change(() => {
+            _launchProfiles.SaveCopy(name.Text, ReadLaunchOptions());
+            name.Clear();
+        }, "Configuration saved and selected."));
+        content.AddChild(message);
+
+        void Refresh(string text)
+        {
+            choices.Clear();
+            foreach (var item in _launchProfiles.Entries)
+            {
+                choices.AddItem(item.Name);
+                if (item.Id == _launchProfiles.Active.Id) choices.Select(choices.ItemCount - 1);
+            }
+            active.Text = LaunchConfigurationLabel();
+            message.Text = text;
+            update.Disabled = _launchProfiles.Active.BuiltIn || ReadLaunchOptions() == _launchProfiles.Active.Options;
+        }
+        void Change(Action change, string success)
+        {
+            try
+            {
+                change();
+                _launchConfigMessage = "";
+                RefreshLaunchSummary();
+                Refresh(success);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+            {
+                message.Text = ex.Message;
+            }
+        }
+
+        Refresh(_launchConfigMessage);
+        dialog.Confirmed += dialog.QueueFree;
+        dialog.Canceled += dialog.QueueFree;
+        page.AddChild(dialog);
+        dialog.PopupCentered();
     }
 
     private void PickSaveZip(AcceptDialog page, string documents, string root)
@@ -491,7 +600,7 @@ public partial class ManagedProbe : Control
             if (child is CanvasItem item) item.Hide();
         if (_sampleBoot != IntPtr.Zero) ((delegate* unmanaged<void>)_sampleBoot)();
         _bootLog.Write("Before textures footprint bytes=" + ReadFootprint());
-        _bootLog.Write($"OPTIONS early={_delayDraw.ButtonPressed} particlesOff={_noParticles.ButtonPressed} backgroundOff={_noBackground.ButtonPressed} warm={_warm.ButtonPressed} stagedPreload={StagedPreload} ordinaryLimit={PreloadRequestLimit} perfHud={_performanceHudToggle.ButtonPressed}");
+        _bootLog.Write($"OPTIONS early={_delayDraw.ButtonPressed} particlesOff={_noParticles.ButtonPressed} backgroundOff={_noBackground.ButtonPressed} warm={_warm.ButtonPressed} stagedPreload={StagedPreload} ordinaryLimit={PreloadRequestLimit} perfHud={_performanceHudToggle.ButtonPressed} {LaunchConfigurationLabel()}");
         _textures = PrepareEffects().GetEnumerator();
     }
 

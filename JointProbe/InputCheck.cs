@@ -57,7 +57,17 @@ internal static class InputCheck
     internal static string CurrentVersion(string documents)
     {
         if (!Path.IsPathFullyQualified(documents)) return "App folder unavailable";
-        string root = Path.Combine(documents, ActiveFolder);
+        return VersionInFolder(Path.Combine(documents, ActiveFolder));
+    }
+
+    internal static string BackupVersion(string documents, string name)
+    {
+        if (!IsGameBackup(name)) throw new InvalidDataException("Invalid game backup");
+        return VersionInFolder(Path.Combine(documents, name));
+    }
+
+    private static string VersionInFolder(string root)
+    {
         if (!Directory.Exists(root)) return "No active game folder";
         try
         {

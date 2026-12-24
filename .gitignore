@@ -102,6 +102,7 @@
 !/JointProbe/Smoke.csproj
 !/JointProbe/prepare.sh
 !/JointProbe/ManagedProbe.cs
+!/JointProbe/LaunchProfiles.cs
 !/JointProbe/RoundNode.cs
 !/JointProbe/RoundTrip.cs
 !/JointProbe/DesktopRound.cs
