@@ -233,9 +233,21 @@ public partial class ManagedProbe : Control
     private System.Collections.Generic.IEnumerator<string> _textures;
     private DisplayServer.ScreenOrientation? _launcherOrientation;
 
+    private bool _proofNeedsRestart;
+
     private void BeginBoot()
     {
-        if (_scan != null || _pickerPath != null || _localOperation != null || _gpuProbe != null || _bootLog != null) return;
+        if (LauncherBusy) return;
+        if (_proofNeedsRestart)
+        {
+            ShowHomeStatus(L("Restart Mod Lab before starting the game."));
+            return;
+        }
+        if (DllModPairSelected && !HasCurrentProof())
+        {
+            ShowHomeStatus(L("Run this build's Harmony probe successfully, then restart Mod Lab."));
+            return;
+        }
         if (InputCheck.InputIssues(OS.GetEnvironment("AIRSPIRE_DOCUMENTS")).Count != 0)
         {
             ShowHomeStatus();
@@ -681,6 +693,17 @@ public partial class ManagedProbe : Control
         return button;
     }
 
+    private static bool HasCurrentProof()
+    {
+        try
+        {
+            string path = ProjectSettings.GlobalizePath("user://.airspire-dll-proof");
+            return File.Exists(path) && File.ReadAllText(path) ==
+                Lab.Label + "\n" + DllModAudit.HarmonySha + "\n" + OS.GetVersion();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
     private void ShowMods()
     {
         if (!ModLab || _scan != null || _pickerPath != null || _localOperation != null ||
@@ -796,14 +819,23 @@ public partial class ManagedProbe : Control
         if (OS.HasFeature("ios"))
         {
             AddActionButton(content, "Import BaseLib + QuickRestart ZIP", () => PickMod(DllModAudit.PairName));
+            if (!_proofNeedsRestart && HasCurrentProof())
+                content.AddChild(DashboardLabel(L("Harmony verified for this build and OS."), 15, AccentColor));
             AddActionButton(content, "Prove Harmony interpreter", () => {
+                if (_proofNeedsRestart)
+                {
+                    status.Text = L("Restart Mod Lab before starting the game.");
+                    return;
+                }
                 if (!System.IO.File.Exists(Path.Combine(OS.GetEnvironment("AIRSPIRE_DOCUMENTS"), "Airspire-Harmony.bin")))
                 {
                     status.Text = L("Place Airspire-Harmony.bin in the Mod Lab folder.");
                     return;
                 }
                 Request(8, 11, out string report);
-                status.Text = _language.Detail(report) + "\n" + L("Restart Mod Lab before starting the game.");
+                _proofNeedsRestart = !report.StartsWith("HARMONY BLOCKED / ", StringComparison.Ordinal);
+                _modMessage = report + (_proofNeedsRestart ? "\nRestart Mod Lab before starting the game." : "");
+                status.Text = _language.Detail(_modMessage);
             });
         }
         if (_modMessage.Length > 0) status.Text = _language.Detail(_modMessage);

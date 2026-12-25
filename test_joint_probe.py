@@ -219,6 +219,9 @@ test "$(cat editor)" = fixture
         self.assertIn("application/targeted_device_family=2", (godot / "export_presets.cfg").read_text())
         self.assertFalse((ios / "PackedScenePostfix.cs").exists())
         self.assertFalse((ios / "DllModLaunch.cs").exists())
+        project = (ios / "iOS.csproj").read_text()
+        self.assertNotIn("MetadataUpdaterSupport", project)
+        self.assertNotIn("DOTNET_MODIFIABLE_ASSEMBLIES", project)
 
     def test_mod_lab_stages_only_the_synthetic_method_update_target(self):
         ios = self.work / "ios"
@@ -233,7 +236,8 @@ test "$(cat editor)" = fixture
         with patch.dict("os.environ", AIRSPIRE_DEVICE_FAMILY="modlab"):
             joint.stage_host(self.work, ios)
         project = (ios / "iOS.csproj").read_text()
-        self.assertIn('Include="DOTNET_MODIFIABLE_ASSEMBLIES" Value="debug"', project)
+        self.assertIn('<_BundlerEnvironmentVariables Include="DOTNET_MODIFIABLE_ASSEMBLIES" Value="debug" Overwrite="true"', project)
+        self.assertEqual(ET.fromstring(project).findtext(".//MetadataUpdaterSupport"), "true")
         self.assertIn('LogicalName="AirspireHarmonyFixture.bin"', project)
         self.assertIn("AIRSPIRE_HARMONY_PROOF", project)
         self.assertEqual((ios / "AirspireHarmonyFixture.bin").read_bytes(), b"MZ synthetic fixture")
@@ -242,6 +246,14 @@ test "$(cat editor)" = fixture
         for name in ("DllModLaunch.cs", "DllModAudit.cs", "LocalMods.cs", "InputCheck.cs"):
             self.assertTrue((ios / name).exists())
         self.assertFalse((ios / "0Harmony.dll").exists())
+
+    def test_mod_lab_rejects_disabled_update_feature_in_release_host(self):
+        flag = b"\x36System.Reflection.Metadata.MetadataUpdater.IsSupported"
+        enabled = flag + b"\x04true"
+        joint.check_mod_runtime(b"\x01" + enabled)
+        for fields in (b"", flag + b"\x05false", enabled + enabled, flag + b"\x04tru"):
+            with self.assertRaisesRegex(ValueError, "MetadataUpdaterSupport"):
+                joint.check_mod_runtime(fields)
 
     def package(self, wrong_pin=False, leak=False, broken_link=False, missing=None, wrong_api=False, engine_family=None):
         src = self.work / "engine.app"
@@ -266,6 +278,8 @@ test "$(cat editor)" = fixture
                 (app / (lib + ".dll")).write_bytes(b"MZ synthetic")
         api = "wrong" if wrong_api else joint.sha((self.work / joint.SDK).read_bytes())
         (app / "iOS.dll").write_bytes((joint.identity()[1] + api + ("wrong" if wrong_pin else self.pin)).encode("utf-16-le"))
+        if bundle == joint.MOD_LAB_BUNDLE:
+            (app / "runtimeconfig.bin").write_bytes(b"\x01\x36System.Reflection.Metadata.MetadataUpdater.IsSupported\x04true")
         joint.embed(self.work, app)
         ipa = self.work / "lab.ipa"
         with zipfile.ZipFile(ipa, "w") as z:

@@ -112,6 +112,11 @@ Windows 已用真实 DLL 和合成 PCK 验证原版 ModManager 加载顺序、�
 
 ### Harmony 解释器探针
 
+Build 16.1 的 Release 宿主关闭了元数据更新。重复复制 Harmony 文件无法修复该构建。后续 Mod Lab 构建显式启用 MetadataUpdaterSupport，通过固定版本的 iOS SDK 在原生启动时设置 DOTNET_MODIFIABLE_ASSEMBLIES，并在打包时检查 runtimeconfig.bin。普通通用版和 iPad 专版不启用此项。
+
+验证前先关闭所有模组。若未通过，查看 Airspire-Code.txt 中的 HARMONY runtime 行，记录 config、debug、supported、compiled 和后续报错。配置正确时应看到 config=True、debug=True、supported=True、compiled=False，仍需合成补丁验证通过。验证通过后从应用切换器彻底关闭再打开，确认模组页显示当前构建和系统已通过验证，再勾选 DLL 组合。仅因运行时能力不足而中止的检查不会占用原版启动机会。
+
+
 Mod Lab 可以独立测试 Harmony 的方法替换。提取 [Lib.Harmony 2.4.2](https://www.nuget.org/packages/Lib.Harmony/2.4.2) 的 `lib/net9.0/0Harmony.dll`，用本地工具生成探针输入：
 
 ```sh

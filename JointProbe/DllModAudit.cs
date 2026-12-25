@@ -15,6 +15,7 @@ internal static class DllModAudit
 {
     internal const string ReportName = "Airspire-DLL-Mod.txt";
     internal const string PickerName = "Airspire-DLL-Mod.zip";
+    internal const string HarmonySha = "594cfdfe627bc3b7c3f2f24bb41396842d1b6ac2e0937a6b12f571526ddc6f89";
     internal const string PairName = "Airspire-DLL-Mod-Pair.zip";
     internal const string PairTitle = "BaseLib 3.4.10 + QuickRestart 2.0.0";
     private static readonly string[] Candidates = { "BaseLib", "QuickRestart" };

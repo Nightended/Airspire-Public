@@ -14,7 +14,7 @@ using File = System.IO.File;
 internal sealed class DllModLaunch
 {
     internal const string HarmonyName = "Airspire-Harmony.bin";
-    internal const string HarmonySha = "594cfdfe627bc3b7c3f2f24bb41396842d1b6ac2e0937a6b12f571526ddc6f89";
+    internal const string HarmonySha = DllModAudit.HarmonySha;
     internal const string ProofPassed = "HARMONY PROOF PASSED";
     private const BindingFlags Static = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
     private sealed record StagedModule(string Id, byte[] Image);

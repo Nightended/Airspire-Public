@@ -32,8 +32,16 @@ internal static partial class CodeProbe
             ?? throw new InvalidDataException("Missing synthetic Harmony fixture.");
         var fixture = new byte[checked((int)source.Length)];
         source.ReadExactly(fixture);
-        Attempts.Add(11);
         DllModLaunch.RecordProof("");
+        bool configured = AppContext.TryGetSwitch("System.Reflection.Metadata.MetadataUpdater.IsSupported", out bool enabled);
+        bool debug = string.Equals(Environment.GetEnvironmentVariable("DOTNET_MODIFIABLE_ASSEMBLIES"), "debug",
+            StringComparison.OrdinalIgnoreCase);
+        bool compiled = System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled;
+        log($"HARMONY runtime config={(configured ? enabled.ToString() : "unset")} debug={debug} supported={MetadataUpdater.IsSupported} compiled={compiled}");
+        // A capability check alone has not modified any assemblies. Leave vanilla boot available.
+        if (!MetadataUpdater.IsSupported) return "HARMONY BLOCKED / Mono metadata updates unavailable";
+        if (compiled) return "HARMONY BLOCKED / Expected the iOS interpreter";
+        Attempts.Add(11);
         string result = Airspire.ModInterop.HarmonyProof.Run(harmony, fixture, log, requireInterpreter: true);
         DllModLaunch.RecordProof(result);
         return result;

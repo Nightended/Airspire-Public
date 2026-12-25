@@ -200,14 +200,16 @@ def stage_host(work, ios):
         for name in ("DllModAudit.cs", "LocalMods.cs", "InputCheck.cs"):
             shutil.copyfile(HERE / name, ios / name)
         shutil.copyfile(work / "harmony-fixture" / "AirspireHarmonyFixture.dll", ios / "AirspireHarmonyFixture.bin")
+        # Microsoft.iOS 26.2.9008 feeds these items to native startup before Mono initializes.
         roots += ('<EmbeddedResource Include="AirspireHarmonyFixture.bin" LogicalName="AirspireHarmonyFixture.bin" />'
-                  '<RuntimeEnvironmentVariable Include="DOTNET_MODIFIABLE_ASSEMBLIES" Value="debug" />')
+                  '<_BundlerEnvironmentVariables Include="DOTNET_MODIFIABLE_ASSEMBLIES" Value="debug" Overwrite="true" />')
         roots += "".join(f'<TrimmerRootAssembly Include="{name}" />' for name in (
             "System.Reflection.Emit", "System.Reflection.Emit.ILGeneration", "System.Reflection.Emit.Lightweight",
             "System.Reflection.Primitives", "System.Runtime.Serialization.Formatters", "System.Linq.Expressions",
             "System.Threading.Tasks.Parallel", "System.Text.Encoding.Extensions",
         ))
         text = text.replace("</Project>", """<PropertyGroup>
+            <MetadataUpdaterSupport>true</MetadataUpdaterSupport>
             <DefineConstants>$(DefineConstants);AIRSPIRE_HARMONY_PROOF</DefineConstants>
         </PropertyGroup></Project>""")
     # The dynamically loaded fixture is not a linker input. Root its generic
@@ -272,6 +274,15 @@ def stage_godot(work, src):
     project.write_text(text.replace("</PropertyGroup>", "<AllowUnsafeBlocks>true</AllowUnsafeBlocks></PropertyGroup>"))
 
 
+def check_mod_runtime(config):
+    # The pinned Apple SDK encodes an item count followed by length-prefixed UTF-8 pairs.
+    # This check runs on the compiled host before packaging, not on old archived IPAs.
+    key = b"System.Reflection.Metadata.MetadataUpdater.IsSupported"
+    field = bytes([len(key)]) + key
+    if config.count(field) != 1 or field + b"\x04true" not in config:
+        raise ValueError("Mod Lab requires MetadataUpdaterSupport=true in runtimeconfig.bin")
+
+
 def embed(work, app):
     src = work / "engine.app"
     info = plistlib.loads((app / "Info.plist").read_bytes())
@@ -279,6 +290,8 @@ def embed(work, app):
     if (info["CFBundleIdentifier"] != bundle or info.get("UIDeviceFamily") != family or
             info["CFBundleExecutable"] != "iOS"):
         raise ValueError("incorrect joint host")
+    if bundle == MOD_LAB_BUNDLE:
+        check_mod_runtime((app / "runtimeconfig.bin").read_bytes())
     original = plistlib.loads((src / "Info.plist").read_bytes())
     if original.get("UIDeviceFamily") != family:
         raise ValueError("Godot export device family does not match the joint host")
