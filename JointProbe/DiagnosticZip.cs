@@ -19,6 +19,9 @@ internal static class DiagnosticZip
         ("gameDisplay", new(@"^GAME DISPLAY layout=(Adaptive|Tablet4By3|Wide16By9) native=(True|False) touch=(True|False) readerScale=(100|120|140)$"),
             "layout native touch readerScale"),
         ("overlay", new(@"^OVERLAY (scenes|textures) (hit|miss) reason=.+ ms=([0-9]+)$"), "kind cache elapsedMs"),
+        ("mods", new(@"^MOD STAGE (Starting|Checking DLL pair|DLL pair staged|DLL pair verified|Menu reached|Launch failed)$"), "phase"),
+        ("textures", new(@"^MOD textures mounted id=[a-z0-9_-]+ images=([0-9]+)$"), "images"),
+        ("failure", new(@"^(?:Observation stopped: game reported startup failure|BOOT FAILURE)$"), ""),
         ("warmCache", new(@"^WARM cache verified$"), ""),
         ("warmBatch", new(@"^WARM complete batch=([0-9]+) ms=([0-9]+) draws=([0-9]+)$"), "batch elapsedMs draws"),
         ("mount", new(@"^PACK mounted after file verification$"), ""),
@@ -35,6 +38,37 @@ internal static class DiagnosticZip
     };
     private static readonly Regex MemoryPattern = new(@"^([0-9]{1,11}\.[0-9]{3}) ([0-9]+) ([0-9]+)$");
     private static readonly Regex EnginePattern = new(@"^ENGINE ([0-9]{1,11}\.[0-9]{3}) (-?[0-9]+) (-?[0-9]+) (-?[0-9]+)$");
+
+    internal static string Preview(string documents, int filter)
+    {
+        if (string.IsNullOrEmpty(documents) || !Directory.Exists(documents)) return "";
+        var lines = new Queue<string>();
+        foreach (var line in Tail(documents, "Airspire-Boot.txt", 256 * 1024))
+        {
+            int space = line.IndexOf(' ');
+            if (space < 0 || !DateTimeOffset.TryParseExact(line[..space], "O", CultureInfo.InvariantCulture,
+                DateTimeStyles.None, out var stamp)) continue;
+            var message = line[(space + 1)..];
+            foreach (var (name, pattern, fields) in BootPatterns)
+            {
+                if (filter == 1 && name is not ("overlay" or "mount" or "queue" or "queueIdle" or "warmBatch" or "warmCache")) continue;
+                if (filter == 2 && name is not ("mods" or "textures")) continue;
+                if (filter == 3 && name is not ("failure" or "memoryWarning")) continue;
+                var match = pattern.Match(message);
+                if (!match.Success) continue;
+                var text = new StringBuilder(stamp.ToLocalTime().ToString("MM-dd HH:mm:ss") + "  " + name);
+                int i = 1;
+                foreach (string field in fields.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                    text.Append(' ').Append(field).Append('=').Append(match.Groups[i++].Value);
+                lines.Enqueue(text.ToString());
+                if (lines.Count > 60) lines.Dequeue();
+                break;
+            }
+        }
+        var recent = lines.ToArray();
+        Array.Reverse(recent);
+        return string.Join("\n", recent);
+    }
 
     internal static string Export(string documents, string stagingRoot, bool forPicker)
     {
@@ -115,14 +149,14 @@ internal static class DiagnosticZip
             writer.WriteLine($"{(sample.TimeMs - origin).ToString(CultureInfo.InvariantCulture)}\t{sample.Event}\t{sample.Measurements}");
     }
 
-    private static IEnumerable<string> Tail(string folder, string file)
+    private static IEnumerable<string> Tail(string folder, string file, int limit = TailBytes)
     {
         string path = Path.Combine(folder, file);
         var info = new FileInfo(path);
         if (!info.Exists || (info.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Device)) != 0) yield break;
         using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         long end = input.Length;
-        input.Position = Math.Max(0, end - TailBytes);
+        input.Position = Math.Max(0, end - limit);
         bool partial = input.Position != 0;
         var snapshot = new byte[(int)(end - input.Position)];
         input.ReadExactly(snapshot);

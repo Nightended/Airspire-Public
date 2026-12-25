@@ -128,6 +128,7 @@ public partial class ManagedProbe
         _diagnostics = LauncherColumn();
         _diagnostics.Visible = false;
         diagnostics.Toggled += visible => _diagnostics.Visible = visible;
+        HomeAction(_diagnostics, "Log viewer", ShowLogs);
         _dashboard.AddChild(_diagnostics);
     }
 
@@ -360,6 +361,36 @@ public partial class ManagedProbe
         _launchOptions.AddThemeConstantOverride("v_separation", 4);
         system.AddChild(_launchOptions);
         AddPresetLink(system);
+        HomeAction(system, "Log viewer", ShowLogs);
+    }
+
+    private void ShowLogs()
+    {
+        if (LauncherBusy) return;
+        var dialog = new AcceptDialog { Title = L("Log viewer"), OkButtonText = L("Close") };
+        var body = LauncherColumn();
+        var filters = new OptionButton { CustomMinimumSize = new Vector2(0, 44) };
+        foreach (var label in new[] { "Recent events", "Resource events", "Mods", "Warnings" })
+            filters.AddItem(L(label));
+        body.AddChild(filters);
+        body.AddChild(DashboardLabel(L("Last 60 matching events · local time"), 14, MutedColor));
+        var report = DashboardLabel("", 15);
+        body.AddChild(report);
+        void Refresh(long index)
+        {
+            try
+            {
+                string preview = DiagnosticZip.Preview(OS.GetEnvironment("AIRSPIRE_DOCUMENTS"), (int)index);
+                report.Text = preview.Length == 0 ? L("No matching events") : preview;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            { report.Text = L("Record unavailable"); }
+        }
+        filters.ItemSelected += Refresh;
+        Refresh(0);
+        dialog.Canceled += dialog.QueueFree;
+        dialog.Confirmed += dialog.QueueFree;
+        OpenLauncherPage(dialog, body, 650, 520);
     }
 
     private readonly List<Action> _refreshChoices = new();

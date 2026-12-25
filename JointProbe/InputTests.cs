@@ -56,6 +56,17 @@ internal static class InputTests
         Reject(manifest.Replace("v0.115.0", "v0.116.0"), target);
         Reject(manifest.Replace("[]", "[\"base_lib\"]"), target);
         Reject(manifest, target, "images/other.png.dll");
+        Make(manifest.Replace("sample", "second"), "images/other.png");
+        var second = LocalMods.Install(root, source, _ => { });
+        LocalMods.CheckSelection(root, new() { installed, second });
+        Make(manifest.Replace("sample", "third"), target);
+        var third = LocalMods.Install(root, source, _ => { });
+        foreach (var conflict in new[] { installed, third })
+        {
+            try { LocalMods.CheckSelection(root, new() { installed, conflict }); }
+            catch (InvalidDataException) { continue; }
+            throw new Exception("Conflicting texture packages accepted");
+        }
     }
 
     private static void CheckDiagnosticZip(string documents)
@@ -71,6 +82,9 @@ internal static class InputTests
             "vfxPending=0 vfxActive=False loaded=12 activeObservedMs=0 waitObservedMs=5 completed=False footprintBytes=200 availableBytes=300\n" +
             stamp + "ENGINE /PRIVATE-PATH\n";
         File.WriteAllText(boot, bootText);
+        if (DiagnosticZip.Preview(folder, 0).Contains("PRIVATE") ||
+            !DiagnosticZip.Preview(folder, 1).Contains("queue") || DiagnosticZip.Preview(folder, 2) != "")
+            throw new Exception("Unexpected diagnostic preview");
         File.WriteAllText(memory, "BOOT unix_seconds footprint_bytes available_bytes\n" +
             "1767225600.500 10240 8192\nENGINE 1767225600.500 4096 -1 -1\n");
         File.WriteAllText(Path.Combine(folder, "save.zip"), "PRIVATE-SAVE");

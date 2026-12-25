@@ -277,7 +277,9 @@ public partial class ManagedProbe : Control
     private string _localFailureLabel;
     private bool _returnToMods;
     private string _modMessage = "";
+    private readonly System.Collections.Generic.List<string> _textureMods = new();
     private string _launchMod;
+    private bool HasMods => DllModPairSelected || _textureMods.Count != 0;
     public bool DllModPairSelected => ModLab && _launchMod == DllModAudit.PairName;
     private int _modLabState;
     private bool ModLab => _modLabState == 1;
@@ -353,7 +355,32 @@ public partial class ManagedProbe : Control
     }
 
     private string L(string english) => _language.Get(english);
-    private string LaunchModLabel() => DllModPairSelected ? DllModAudit.PairTitle : _launchMod ?? L("Off");
+    private string LaunchModLabel()
+    {
+        if (!HasMods) return L("Off");
+        var labels = _textureMods.ConvertAll(name => name[..^21]);
+        if (DllModPairSelected) labels.Insert(0, DllModAudit.PairTitle);
+        return string.Join(" + ", labels);
+    }
+
+    private static string ModRecord => ProjectSettings.GlobalizePath("user://Airspire-last-mod-start.txt");
+    private string _lastModStage;
+    public void RecordModStage(string stage)
+    {
+        if (!ModLab || !HasMods) return;
+        _bootLog?.Write("MOD STAGE " + stage);
+        try
+        {
+            var path = ModRecord;
+            if (stage == "Starting") _lastModStage = DateTime.UtcNow.ToString("u") + "  " + LaunchModLabel();
+            _lastModStage += "\n" + stage;
+            string temp = path + "." + Guid.NewGuid().ToString("N");
+            File.WriteAllText(temp, _lastModStage);
+            File.Move(temp, path, true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { _bootLog?.Write("MOD record unavailable"); }
+    }
     private string ProfileName(LaunchProfile profile) => profile.BuiltIn ? L(profile.Name) : profile.Name;
 
     private void BindHome(Button button, string english) => _homeLabels.Add((button, english));
@@ -649,37 +676,65 @@ public partial class ManagedProbe : Control
         string root = ProjectSettings.GlobalizePath("user://");
         var page = new AcceptDialog { Title = L("Local Mods"), OkButtonText = L("Close") };
         var content = LauncherColumn();
-        var choices = new OptionButton {
-            FitToLongestItem = false, CustomMinimumSize = new Vector2(0, 44),
-            TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis
-        };
+        var choices = new System.Collections.Generic.List<(string Id, CheckBox Box)>();
+        void Choice(string id, string text, bool selected)
+        {
+            var box = new CheckBox { Text = text, ButtonPressed = selected, CustomMinimumSize = new Vector2(0,44),
+                TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis };
+            choices.Add((id, box));
+            content.AddChild(box);
+        }
+        content.AddChild(DashboardLabel(L("Mods use the separate Mod Lab saves."), 15));
         var status = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
-        choices.AddItem(L("Off"));
+        AddActionButton(content, "Disable all Mods", () => {
+            foreach (var item in choices) item.Box.ButtonPressed = false;
+            _launchMod = null;
+            _textureMods.Clear();
+            ShowHomeStatus();
+            status.Text = L("Off");
+        });
         try
         {
             if (OS.HasFeature("ios") && System.IO.File.Exists(DllModAudit.PairPath(root)))
             {
-                choices.AddItem(DllModAudit.PairTitle);
-                choices.SetItemMetadata(choices.ItemCount - 1, DllModAudit.PairName);
-                if (DllModPairSelected) choices.Select(choices.ItemCount - 1);
+                Choice(DllModAudit.PairName, DllModAudit.PairTitle, DllModPairSelected);
+                content.AddChild(DashboardLabel(L("QuickRestart requires BaseLib and a successful Harmony probe."), 14, MutedColor));
             }
             foreach (string name in LocalMods.Installed(root))
             {
-                choices.AddItem(name[..^4]);
-                choices.SetItemMetadata(choices.ItemCount - 1, name);
-                if (name == _launchMod) choices.Select(choices.ItemCount - 1);
+                Choice(name, name[..^4], _textureMods.Contains(name));
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
             _modMessage = Diagnose(ex);
         }
-        content.AddChild(new Label {
-            Text = L("Mods use the separate Mod Lab saves."), AutowrapMode = TextServer.AutowrapMode.WordSmart
-        });
-        content.AddChild(choices);
+        if (choices.Count == 0) content.AddChild(DashboardLabel(L("No installed Mods"), 15));
+        try
+        {
+            if (new FileInfo(ModRecord) is { Exists: true, Length: < 8192 } record &&
+                (record.Attributes & FileAttributes.ReparsePoint) == 0)
+            {
+                var lines = File.ReadAllLines(ModRecord);
+                if (lines.Length > 1)
+                {
+                    content.AddChild(DashboardLabel(L("Last Mod launch") + "\n" + lines[0] + "\n" +
+                        string.Join(" → ", Array.ConvertAll(lines[1..], L)), 14, MutedColor));
+                    if (lines[^1] != "Menu reached")
+                        content.AddChild(DashboardLabel(L("Menu not confirmed. Mods are off on restart."), 15, new Color("#efbf84")));
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { status.Text = L("Record unavailable"); }
         AddActionButton(content, "Use for next launch", () => {
-            _launchMod = choices.Selected > 0 ? choices.GetSelectedMetadata().AsString() : null;
+            var selected = choices.FindAll(x => x.Box.ButtonPressed);
+            var textures = selected.FindAll(x => x.Id != DllModAudit.PairName).ConvertAll(x => x.Id);
+            try { LocalMods.CheckSelection(root, textures); }
+            catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+            { status.Text = L("Check texture conflicts or package limits.") + "\n" + ex.Message; return; }
+            _launchMod = selected.Exists(x => x.Id == DllModAudit.PairName) ? DllModAudit.PairName : null;
+            _textureMods.Clear();
+            _textureMods.AddRange(textures);
             status.Text = L("Next launch Mod") + "   " + LaunchModLabel();
             if (DllModPairSelected) status.Text += "\n" + L("Experimental DLL launch requires a successful Harmony probe for this build.");
             ShowHomeStatus();
@@ -997,6 +1052,7 @@ public partial class ManagedProbe : Control
         _packAttempted = true;
         _packButton.Disabled = true;
         PrepareBoot(_documents, _nativeLab);
+        RecordModStage("Starting");
         BeginPhoneLandscape();
         // Keep diagnostics independent of the hidden probe and the game's fade.
         ProcessMode = ProcessModeEnum.Always;
@@ -1044,10 +1100,16 @@ public partial class ManagedProbe : Control
         }
         using (var work=MenuOverlay.Build(_documents,_bootLog.Write,_noParticles.ButtonPressed,_noBackground.ButtonPressed,_warm.ButtonPressed))
             while (work.MoveNext()) yield return work.Current;
-        if (ModLab && _launchMod != null && !DllModPairSelected)
+        if (ModLab && _textureMods.Count > 0)
         {
-            using var mod = ModTextures.Mount(_documents, ProjectSettings.GlobalizePath("user://"), _launchMod, _bootLog.Write);
-            while (mod.MoveNext()) yield return mod.Current;
+            string root = ProjectSettings.GlobalizePath("user://");
+            LocalMods.CheckSelection(root, _textureMods);
+            foreach (string name in _textureMods)
+            {
+                using var mod = ModTextures.Mount(_documents, root, name, _bootLog.Write);
+                while (mod.MoveNext()) yield return mod.Current;
+                RecordModStage("Mounted " + name[..^21]);
+            }
         }
         if (!_warm.ButtonPressed) yield break;
         using var warm=MenuWarmup.Run(this,()=>BootMemoryWarning,_bootLog.Write).GetEnumerator();
@@ -1108,14 +1170,16 @@ public partial class ManagedProbe : Control
 
     private void BootError(Exception error)
     {
+        RecordModStage("Launch failed");
         EndTrace();
         RestoreLauncherOrientation();
         WatchStartup = null;
         if ((DllModPairSelected || _unlockExecuting) && _bootStatus != null) GetTree().Paused = true;
+        _bootLog?.Write("BOOT FAILURE");
         _bootLog?.Write(error.ToString());
         string message = L("BOOT STOP") + "   " + _language.Detail(error.Message) + "\nAirspire-Boot.txt / Airspire-Code.txt";
         if (_unlockExecuting) message = L("Unlock all failed. Reopen Airspire to check the save backup.") + "\nAirspire-Boot.txt / Airspire-Code.txt";
-        if (ModLab && _launchMod != null) message += "\n" + L("Reopen Mod Lab to start without a Mod.");
+        if (ModLab && HasMods) message += "\n" + L("Reopen Mod Lab to start without a Mod.");
         if (_bootStatus != null) _bootStatus.Text = message;
         _status.Text = message;
     }
@@ -1700,6 +1764,7 @@ public partial class ManagedProbe : Control
                     RestoreLauncherOrientation();
                     _bootStatus.Text = L("Startup failed / Airspire-Boot.txt");
                     EndTrace();
+                    RecordModStage("Launch failed");
                     _bootLog.Write("Observation stopped: game reported startup failure");
                     return;
                 }
@@ -1709,6 +1774,7 @@ public partial class ManagedProbe : Control
                     if (_displayOptions.Layout != GameLayout.Adaptive || _displayOptions.NativeGraphics)
                         ApplyGameplayDisplay(GetTree().Root, initial: false);
                     _bootStatus.Text = Lab.Label + "   " + L("MENU READY");
+                    RecordModStage("Menu reached");
                     _bootLog.Write("MENU READY footprint bytes=" + ReadFootprint());
                     _menuStart = Time.GetTicksMsec();
                     if (MenuCounters != null) BeginDrawTrace();

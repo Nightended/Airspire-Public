@@ -70,7 +70,7 @@ internal static class ModTextures
         using var archive = LocalMods.OpenArchive(input);
         var mod = LocalMods.Read(archive);
         var targets = Plan(documents, mod);
-        string output = Path.Combine(LocalMods.Store(root), ".runtime.pck");
+        string output = Path.Combine(LocalMods.Store(root), ".runtime-" + hash + ".pck");
         string partial = output + "." + Guid.NewGuid().ToString("N") + ".tmp";
         var scratch = Directory.CreateTempSubdirectory("AirspireMod-");
         try
