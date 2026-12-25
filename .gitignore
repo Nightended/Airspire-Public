@@ -103,6 +103,7 @@
 !/JointProbe/prepare.sh
 !/JointProbe/ManagedProbe.cs
 !/JointProbe/LauncherDashboard.cs
+!/JointProbe/UnlockAllCommand.cs
 !/JointProbe/airspire-launcher-banner.jpg
 !/JointProbe/LaunchProfiles.cs
 !/JointProbe/LauncherLanguage.cs

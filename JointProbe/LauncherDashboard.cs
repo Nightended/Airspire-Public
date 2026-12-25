@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using Godot;
 
 public partial class ManagedProbe
@@ -24,6 +25,9 @@ public partial class ManagedProbe
     private Button _startGame, _unlock, _homeTab, _settingsTab, _restoreSave;
     private Label _gameVersion, _homeMod, _homeSave, _homePreset, _settingsTitle, _saveSelection, _saveNotice;
     private bool _canStartGame, _localDiagnostic;
+    private bool _unlockExecuting, _unlockBackedUp;
+    private string _unlockNotice = "";
+    private static string UnlockRequestPath => ProjectSettings.GlobalizePath("user://Airspire-unlock-all.request");
 
     private bool LauncherBusy => _scan != null || _pickerPath != null || _localOperation != null ||
         _gpuProbe != null || _bootLog != null || _packAttempted;
@@ -100,9 +104,8 @@ public partial class ManagedProbe
         HomeAction(game, "Import game files", ImportGameFiles);
         HomeAction(game, "Import save", ImportSaveZip);
         HomeAction(game, "Export save", () => ExportSaveZip(null));
-        _unlock = HomeAction(game, "Unlock all");
+        _unlock = HomeAction(game, "Unlock all", ConfirmUnlockAll, bind: false);
         _unlock.Name = "UnlockAll";
-        _unlock.Disabled = true;
 
         var advanced = HomeGroup("AdvancedTools", "Advanced tools", 1);
         _check = HomeAction(advanced, "Check files", ToggleScan, bind: false);
@@ -161,6 +164,73 @@ public partial class ManagedProbe
         PaintButton(_startGame, primary: true);
         body.AddChild(_status);
         return banner;
+    }
+
+    private void RefreshUnlockAction()
+    {
+        bool queued = File.Exists(UnlockRequestPath);
+        _unlock.Text = L(queued ? "Cancel unlock all" : "Unlock all");
+        _unlock.TooltipText = _canStartGame || queued ? "" : L("Import and check the game files first.");
+        _unlock.Disabled = !_canStartGame && !queued;
+    }
+
+    private void ConfirmUnlockAll()
+    {
+        if (LauncherBusy) return;
+        if (File.Exists(UnlockRequestPath))
+        {
+            ChangeUnlockRequest(queue: false);
+            return;
+        }
+        if (!_canStartGame) return;
+        var prompt = new ConfirmationDialog {
+            Title = L("Unlock everything on the next launch?"),
+            OkButtonText = L("Queue unlock all"), CancelButtonText = L("Cancel")
+        };
+        var content = LauncherColumn();
+        content.AddChild(DashboardLabel(L("The game will unlock the collection, timeline and ascensions for the profile it opens. Airspire will back up that save first. Runs in progress are kept."), 16));
+        prompt.Confirmed += () => { prompt.QueueFree(); ChangeUnlockRequest(queue: true); };
+        prompt.Canceled += prompt.QueueFree;
+        OpenLauncherPage(prompt, content, 450, 205);
+    }
+
+    private void ChangeUnlockRequest(bool queue)
+    {
+        if (LauncherBusy) return;
+        try
+        {
+            if (queue)
+            {
+                using var request = new FileStream(UnlockRequestPath, FileMode.CreateNew, System.IO.FileAccess.Write);
+            }
+            else File.Delete(UnlockRequestPath);
+            ShowHomeStatus(L(queue ? "Unlock all is queued for the next launch." : "Unlock all cancelled."));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ShowHomeStatus(L("Could not update the unlock request."));
+            LogInput("UNLOCK ALL request " + Diagnose(ex));
+        }
+    }
+
+    // Called by the verified startup observer after the game has opened its profile.
+    public bool TakeUnlockAllRequest()
+    {
+        if (_bootLog == null || !File.Exists(UnlockRequestPath)) return false;
+        _unlockExecuting = true;
+        File.Delete(UnlockRequestPath);
+        string root = ProjectSettings.GlobalizePath("user://");
+        _unlockBackedUp = LabProfile.HasDefault(root);
+        if (_unlockBackedUp) LabProfile.BackupDefault(root);
+        _bootLog.Write(_unlockBackedUp ? "UNLOCK ALL backup created" : "UNLOCK ALL no prior save to back up");
+        return true;
+    }
+
+    public void CompleteUnlockAll()
+    {
+        _unlockExecuting = false;
+        _unlockNotice = "\n" + L(_unlockBackedUp
+            ? "Unlock all completed. The save backup is in Settings → Saves." : "Unlock all completed.");
     }
 
     private Control SummaryCard(Container parent, string title, Action action, out Label detail, bool enabled = true)

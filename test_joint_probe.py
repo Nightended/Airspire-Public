@@ -145,6 +145,7 @@ class JointTest(unittest.TestCase):
         self.assertTrue((ios / "MonoEntry.cs").is_file())
         self.assertTrue((ios / "Unified.cs").is_file())
         self.assertTrue((ios / "FirstBoot.cs").is_file())
+        self.assertTrue((ios / "UnlockAllCommand.cs").is_file())
         self.assertTrue((ios / "ModelOrder.cs").is_file())
         self.assertTrue((godot / "BootLogger.cs").is_file())
         self.assertTrue((godot / "ResourceTrace.cs").is_file())

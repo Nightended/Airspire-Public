@@ -174,7 +174,7 @@ def samples(work, generated, offline=False):
 
 
 def stage_host(work, ios):
-    for name in ("Sample.cs", "Host.cs", "MonoEntry.cs", "Unified.cs", "FirstBoot.cs", "ModelOrder.cs", "PreloadTrace.cs", "CodeProbe.cs", "GameCheck.cs", "BindCheck.cs"):
+    for name in ("Sample.cs", "Host.cs", "MonoEntry.cs", "Unified.cs", "FirstBoot.cs", "UnlockAllCommand.cs", "ModelOrder.cs", "PreloadTrace.cs", "CodeProbe.cs", "GameCheck.cs", "BindCheck.cs"):
         shutil.copyfile(HERE / name, ios / ("Program.cs" if name == "Host.cs" else name))
     shutil.copyfile(work / "Lab.cs", ios / "Lab.cs")
     shutil.copyfile(HERE / "BindingCheck.cs", ios / "BindingCheck.cs")

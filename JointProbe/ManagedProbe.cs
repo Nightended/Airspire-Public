@@ -337,6 +337,7 @@ public partial class ManagedProbe : Control
         _canStartGame = issues.Count == 0;
         _startGame.Text = L(_canStartGame ? "Start" : "Import game files");
         _gameVersion.Text = L(InputCheck.CurrentVersion(documents));
+        RefreshUnlockAction();
         _status.Text = _canStartGame
             ? L("Required files present") + "\n" + L("Last full check") + "   " + LastGameCheck
             : _language.Detail(string.Join("\n", issues));
@@ -375,7 +376,6 @@ public partial class ManagedProbe : Control
         foreach (var (button, english) in _homeLabels) button.Text = L(english);
         foreach (var (label, english) in _launcherHeadings) label.Text = L(english);
         _settingsTitle.Text = L("Settings");
-        _unlock.TooltipText = L("Coming later");
         _languageChoice.TooltipText = L("Language");
         _preloadLimit.SetItemText(0, L("1 request"));
         _preloadLimit.SetItemText(1, L("2 requests"));
@@ -1109,9 +1109,10 @@ public partial class ManagedProbe : Control
         EndTrace();
         RestoreLauncherOrientation();
         WatchStartup = null;
-        if (DllModPairSelected && _bootStatus != null) GetTree().Paused = true;
+        if ((DllModPairSelected || _unlockExecuting) && _bootStatus != null) GetTree().Paused = true;
         _bootLog?.Write(error.ToString());
         string message = L("BOOT STOP") + "   " + _language.Detail(error.Message) + "\nAirspire-Boot.txt / Airspire-Code.txt";
+        if (_unlockExecuting) message = L("Unlock all failed. Reopen Airspire to check the save backup.") + "\nAirspire-Boot.txt / Airspire-Code.txt";
         if (ModLab && _launchMod != null) message += "\n" + L("Reopen Mod Lab to start without a Mod.");
         if (_bootStatus != null) _bootStatus.Text = message;
         _status.Text = message;
@@ -1590,7 +1591,7 @@ public partial class ManagedProbe : Control
             MenuOverlay.Report(_bootLog.Write);
         }
         _bootStatus.Text = $"{L("MENU READY")}   +{elapsed/1000}s   {bytes/1048576} MiB" +
-            (_bootLog.SaveError ? "   " + L("SAVE ERROR") : "");
+            (_bootLog.SaveError ? "   " + L("SAVE ERROR") : "") + (elapsed < 10000 ? _unlockNotice : "");
         _nextMenuSample = now + (elapsed < 2500 ? 100UL : elapsed < 10000 ? 500UL : 2000UL);
         if (elapsed >= 60000)
         {

@@ -228,6 +228,12 @@ internal static partial class CodeProbe
             dllModLaunch?.VerifyLoaded(game, log);
 #endif
             if (steamActive.GetValue(null) is not false) throw new InvalidDataException("STEAM ACTIVE AT MENU");
+            if (parent.TakeUnlockAllRequest())
+            {
+                UnlockAllCommand.Apply(game);
+                log("UNLOCK ALL saved and verified");
+                parent.CompleteUnlockAll();
+            }
             if (!limited) log("PRELOAD unchanged: essential completion signal missing");
             if (limited && interpreterBoot && parent.StagedPreload && !parent.BootMemoryWarning)
             {
