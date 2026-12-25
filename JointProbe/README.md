@@ -72,7 +72,21 @@ BaseLib v3.4.10 与 QuickRestart 的 GitHub v1.2.1 发布包都引用 Harmony 2.
 dotnet run --project JointProbe/MonoApi -- --quickrestart-anycpu /path/to/QuickRestart.dll /path/to/QuickRestart-AnyCPU.dll
 ```
 
-转换要求作者发布包的原始 DLL，并写入新文件。它解决该包的架构标记，Harmony 的 iOS 方法替换仍需验证。QuickRestart 2.0.0 的源代码提交 `25b0ef2` 已在桌面用 .NET 9 引用、v0.115.0 游戏程序集和 BaseLib v3.4.10 编译核对。该检查使用本地编译的 DLL，未运行房间重载。
+转换要求作者发布包的原始 DLL，并写入新文件。它解决该包的架构标记。QuickRestart 2.0.0 另用源代码提交 `25b0ef2`、.NET 9 引用、v0.115.0 游戏程序集和 BaseLib v3.4.10 在本地编译。
+
+### Harmony 解释器探针
+
+Mod Lab 可以独立测试 Harmony 的方法替换。提取 [Lib.Harmony 2.4.2](https://www.nuget.org/packages/Lib.Harmony/2.4.2) 的 `lib/net9.0/0Harmony.dll`，用本地工具生成探针输入：
+
+```sh
+dotnet run --project JointProbe/MonoApi -- --harmony-update /path/to/0Harmony.dll /path/to/Airspire-Harmony.bin
+```
+
+将输出放入 Mod Lab 的应用目录，在 **本地 Mod → 验证 Harmony 解释器** 运行。探针使用自制程序集，先检查 Mono 是否支持元数据更新，再验证一个后缀和一个前缀补丁能否依次把返回值从 `6` 改成 `18`、`24`。结果写入 `Airspire-Code.txt`。运行完毕后彻底退出，再打开 Mod Lab 启动游戏。
+
+探针只登记自制程序集为可替换目标。真实 DLL Mod 的启动仍须验证 iOS Mono 的跨线程元数据更新和游戏的 Mod 加载流程，目前继续禁用 DLL Mod 执行。方法替换和 Harmony 改写沿用上游的 MIT 许可。[上游实现](https://github.com/MikeMikerson/sts2-ios-launcher-public/tree/1213253b8862d4c7b220351d63b2dc0f2a7ef601) · [许可](ModInterop/LICENSE)
+
+在 Windows .NET 9 上，原版 Harmony 执行了 BaseLib v3.4.10 的 289 项批量补丁，QuickRestart 2.0.0 登记了 4 个补丁目标。单独运行 QuickRestart 的重载方法时，独立测试档恢复到了相同战斗坐标，血量从 73 恢复至 80。无界面测试在重载断言通过后报告了退出异常，暂停菜单按钮和持续游玩仍待验证。切换到改写后的 Harmony 时，BaseLib 批量补丁有 108 项失败，主要集中在动态补丁程序集的依赖解析。
 
 ## 启动配置
 

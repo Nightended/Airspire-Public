@@ -139,7 +139,9 @@ API int airspire_move(int x) {
 
 API int airspire_request(int input, int mode, char *output, int capacity, SceneMove move) {
     if (!NSThread.isMainThread || !output || capacity < 2 ||
-        (input != 8 && input != 9) || (mode < 0 || mode > 10 || (mode >= 2 && input != 8))) return -1;
+        (input != 8 && input != 9) || (mode < 0 || mode > 11 || (mode >= 2 && input != 8)) ||
+        (mode == 11 && ![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"app.airspire.jointprobe.modlab"]))
+        return -1;
     @autoreleasepool {
         if (mode == 10) airspire_sample_boot_memory();
         NSMutableDictionary *request = [@{@"input": @(input), @"mode": @(mode)} mutableCopy];

@@ -184,6 +184,26 @@ class JointTest(unittest.TestCase):
         self.assertEqual(info["CFBundleDisplayName"], "Airspire Test")
         self.assertIn("application/targeted_device_family=2", (godot / "export_presets.cfg").read_text())
 
+    def test_mod_lab_stages_only_the_synthetic_method_update_target(self):
+        ios = self.work / "ios"
+        ios.mkdir()
+        for name in ("Info.plist", "iOS.csproj"):
+            (ios / name).write_bytes((joint.PROBE / "iOS" / name).read_bytes())
+        for name in ("GodotSharp.dll", "AirspireManagedProbe.dll"):
+            (self.work / name).write_bytes(b"MZ synthetic")
+        output = self.work / "harmony-fixture"
+        output.mkdir()
+        (output / "AirspireHarmonyFixture.dll").write_bytes(b"MZ synthetic fixture")
+        with patch.dict("os.environ", AIRSPIRE_DEVICE_FAMILY="modlab"):
+            joint.stage_host(self.work, ios)
+        project = (ios / "iOS.csproj").read_text()
+        self.assertIn('Include="DOTNET_MODIFIABLE_ASSEMBLIES" Value="debug"', project)
+        self.assertIn('LogicalName="AirspireHarmonyFixture.bin"', project)
+        self.assertIn("AIRSPIRE_HARMONY_PROOF", project)
+        self.assertEqual((ios / "AirspireHarmonyFixture.bin").read_bytes(), b"MZ synthetic fixture")
+        self.assertTrue((ios / "HarmonyUpdates.cs").exists())
+        self.assertFalse((ios / "0Harmony.dll").exists())
+
     def package(self, wrong_pin=False, leak=False, broken_link=False, missing=None, wrong_api=False, engine_family=None):
         src = self.work / "engine.app"
         app = self.work / "iOS.app"

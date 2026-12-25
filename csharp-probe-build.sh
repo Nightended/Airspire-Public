@@ -171,7 +171,7 @@ if [[ -n "${AIRSPIRE_JOINT_DIR:-}" ]]; then
         -p:GodotTargetPlatform=ios -p:PublishAot=false -p:PublishTrimmed=false -o "$work/managed")
     cp "$work/managed/AirspireManagedProbe.dll" "$joint/"
     mkdir "$work/api"
-    cp JointProbe/MonoApi/{Program.cs,GodotSharpRewrites.cs,MonoApi.csproj,packages.lock.json} "$work/api/"
+    cp JointProbe/MonoApi/{Program.cs,GodotSharpRewrites.cs,HarmonyRewrite.cs,ImporterModifiers.cs,MonoApi.csproj,packages.lock.json} "$work/api/"
     cp "$joint/global.json" "$work/api/"
     (cd "$work/api" && dotnet restore --locked-mode --source https://api.nuget.org/v3/index.json &&
         dotnet run --no-restore -c Release -- "$joint")

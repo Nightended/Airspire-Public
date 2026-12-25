@@ -20,6 +20,24 @@ internal static partial class CodeProbe
     const string ApiHash = "0e4897ecdfb31456a97c7d8028dfb8d7dbdc632e2f73fc9b438d7b266a139289";
     static readonly HashSet<int> Attempts = new();
 
+#if AIRSPIRE_HARMONY_PROOF
+    internal static string ProbeHarmony(string documents, Action<string> log)
+    {
+        if (!MonoEntry.Ready || Godot.OS.GetEnvironment("AIRSPIRE_MOD_LAB") != "1" ||
+            Attempts.Contains(10) || Attempts.Contains(11))
+            throw new InvalidDataException("Restart Mod Lab before the Harmony proof.");
+        // Only the deterministic output of the pinned NuGet Harmony rewriter.
+        var harmony = Read(Path.Combine(documents, "Airspire-Harmony.bin"), 2331136,
+            "8491df13e939f43e89e1f77f32c4fdbcb9d1ad0222f50773ac1346706f21e3f8");
+        using var source = typeof(CodeProbe).Assembly.GetManifestResourceStream("AirspireHarmonyFixture.bin")
+            ?? throw new InvalidDataException("Missing synthetic Harmony fixture.");
+        var fixture = new byte[checked((int)source.Length)];
+        source.ReadExactly(fixture);
+        Attempts.Add(11);
+        return Airspire.ModInterop.HarmonyProof.Run(harmony, fixture, log, requireInterpreter: true);
+    }
+#endif
+
     static void Inspect(string path, bool folder)
     {
         var name = Path.GetFileName(path);

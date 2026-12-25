@@ -86,7 +86,15 @@ internal static class Host
         {
             string sdk = Path.Combine(app,"AirspireBindings.bin");
             if (mode == 10) CheckRuntimeFacade(Log);
-            result = mode == 10 ? CodeProbe.FirstBoot(docs,sdk,Log) :
+            if (mode == 11)
+            {
+#if AIRSPIRE_HARMONY_PROOF
+                result = CodeProbe.ProbeHarmony(docs, Log);
+#else
+                result = "HARMONY PROOF REQUIRES MOD LAB";
+#endif
+            }
+            else result = mode == 10 ? CodeProbe.FirstBoot(docs,sdk,Log) :
                 mode == 9 ? CodeProbe.Unified(docs,sdk,Log) : CodeProbe.Run(docs,sdk,app,mode,Log);
         }
         catch (Exception ex)
@@ -108,7 +116,7 @@ internal static class Host
         {
             int input = ((NSNumber)request[KeyInput]).Int32Value;
             int mode = ((NSNumber)request[KeyMode]).Int32Value;
-            if (mode >= 2 && mode <= 10 && input == 8)
+            if (mode >= 2 && mode <= 11 && input == 8)
             {
                 Trace("Code check "+mode);
                 request[KeyText] = new NSString(InspectCode(mode));

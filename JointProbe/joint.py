@@ -194,6 +194,20 @@ def stage_host(work, ios):
         <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
         <MtouchInterpreter>all,-GodotSharp,-AirspireManagedProbe,-iOS</MtouchInterpreter>
     </PropertyGroup></Project>""")
+    if device_target()[0] == MOD_LAB_BUNDLE:
+        for name in ("MethodDetour.cs", "HarmonyUpdates.cs", "HarmonyProof.cs"):
+            shutil.copyfile(HERE / "ModInterop" / name, ios / name)
+        shutil.copyfile(work / "harmony-fixture" / "AirspireHarmonyFixture.dll", ios / "AirspireHarmonyFixture.bin")
+        roots += ('<EmbeddedResource Include="AirspireHarmonyFixture.bin" LogicalName="AirspireHarmonyFixture.bin" />'
+                  '<RuntimeEnvironmentVariable Include="DOTNET_MODIFIABLE_ASSEMBLIES" Value="debug" />')
+        roots += "".join(f'<TrimmerRootAssembly Include="{name}" />' for name in (
+            "System.Reflection.Emit", "System.Reflection.Emit.ILGeneration", "System.Reflection.Emit.Lightweight",
+            "System.Reflection.Primitives", "System.Runtime.Serialization.Formatters", "System.Linq.Expressions",
+            "System.Threading.Tasks.Parallel", "System.Text.Encoding.Extensions",
+        ))
+        text = text.replace("</Project>", """<PropertyGroup>
+            <DefineConstants>$(DefineConstants);AIRSPIRE_HARMONY_PROOF</DefineConstants>
+        </PropertyGroup></Project>""")
     # The dynamically loaded fixture is not a linker input. Root its generic
     # intrinsics by metadata name in the implementation assembly, not a facade.
     (ios / "ExternalApis.xml").write_text("""<linker>

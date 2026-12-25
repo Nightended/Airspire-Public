@@ -2,6 +2,12 @@ using System.Security.Cryptography;
 using Mono.Cecil;
 using STS2Mobile.Tools.Mono;
 
+if (args is ["--harmony-update", var harmony, var rewritten])
+{
+    HarmonyRewrite.Write(harmony, rewritten);
+    return;
+}
+
 if (args is ["--quickrestart-anycpu", var input, var destination])
 {
     PrepareQuickRestart(input, destination);

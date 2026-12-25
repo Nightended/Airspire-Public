@@ -655,6 +655,16 @@ public partial class ManagedProbe : Control
         }
         AddActionButton(content, "Import Mod ZIP", () => PickMod(auditDll: false));
         AddActionButton(content, "Check DLL Mod ZIP", () => PickMod(auditDll: true));
+        if (OS.HasFeature("ios"))
+            AddActionButton(content, "Prove Harmony interpreter", () => {
+                if (!System.IO.File.Exists(Path.Combine(OS.GetEnvironment("AIRSPIRE_DOCUMENTS"), "Airspire-Harmony.bin")))
+                {
+                    status.Text = L("Place Airspire-Harmony.bin in the Mod Lab folder.");
+                    return;
+                }
+                Request(8, 11, out string report);
+                status.Text = _language.Detail(report) + "\n" + L("Restart Mod Lab before starting the game.");
+            });
         status.Text = _language.Detail(_modMessage);
         content.AddChild(status);
         page.Confirmed += page.QueueFree;

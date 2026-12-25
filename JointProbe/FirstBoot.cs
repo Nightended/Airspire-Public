@@ -110,7 +110,7 @@ internal static partial class CodeProbe
 
     internal static string FirstBoot(string docs, string sdk, Action<string> log)
     {
-        if (!MonoEntry.Ready || !Attempts.Add(10) || Attempts.Contains(9))
+        if (!MonoEntry.Ready || Attempts.Contains(11) || !Attempts.Add(10) || Attempts.Contains(9))
             throw new InvalidOperationException("Restart before Boot");
         var parent = ((SceneTree)Engine.GetMainLoop()).CurrentScene as ManagedProbe;
         if (parent == null || !parent.BootVerified) throw new InvalidDataException("UNVERIFIED HOST");
