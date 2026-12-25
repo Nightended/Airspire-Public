@@ -11,6 +11,10 @@ on:
         description: Full sequential rebuild without caches
         type: boolean
         default: false
+      optimized_host:
+        description: Use the original LLVM-optimized Mod Lab host (slower build)
+        type: boolean
+        default: false
       device_family:
         description: Universal Mod Lab, universal test, or iPad-only
         type: choice
@@ -123,6 +127,7 @@ jobs:
       - name: Build the unsigned synthetic iOS probe
         env:
           NUGET_PACKAGES: ${{ runner.temp }}/airspire-nuget
+          AIRSPIRE_FAST_HOST: ${{ (inputs.optimized_host || inputs.cold_build) && 'false' || 'true' }}
           AIRSPIRE_INCREMENTAL: ${{ inputs.cold_build && 'false' || 'true' }}
           AIRSPIRE_ENGINE_CACHE: ${{ runner.temp }}/airspire-engine
           AIRSPIRE_ENGINE_KEY: ${{ steps.engine.outputs.key }}
@@ -134,7 +139,7 @@ jobs:
         if: always()
         run: |
           if test -f "$RUNNER_TEMP/build-timing.log"; then
-            grep -E '^(BUILD END stage=[A-Za-z0-9_-]+ elapsed=[0-9]+s( exit=[0-9]+)?|Godot cache (hit|miss) [A-Za-z0-9_.-]+|Engine cache (hit|stored|(miss|skipped) [A-Za-z]+))$' "$RUNNER_TEMP/build-timing.log" > "$RUNNER_TEMP/airspire-timings.txt" || true
+            grep -E '^(BUILD END stage=[A-Za-z0-9_-]+ elapsed=[0-9]+s( exit=[0-9]+)?|HOST target=[A-Za-z_]+ elapsed=[0-9]+ms|HOST llvm=(false|sdk-default)|Godot cache (hit|miss) [A-Za-z0-9_.-]+|Engine cache (hit|stored|(miss|skipped) [A-Za-z]+))$' "$RUNNER_TEMP/build-timing.log" > "$RUNNER_TEMP/airspire-timings.txt" || true
             {
               echo '### Build timings (parallel stages overlap)'
               echo '```'

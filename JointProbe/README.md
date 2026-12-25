@@ -16,6 +16,8 @@ M2.19.2 默认启用增量构建。首次生成托管程序集后，iOS 宿主�
 
 在 Actions 摘要或单独的 `Build-Timings-r…-a…` 产物中查看分段耗时。确认出现 `Engine cache stored` 后，在下一轮兼容构建中检查 `Engine cache hit` 和实际总耗时。并行阶段存在重叠，不能直接相加。
 
+公开通用 Mod Lab 测试包默认设置 `MtouchUseLlvm=false`，仍使用 Release、原有 Mono AOT 范围及解释器。实际速度和游戏帧率需实测。手动勾选 `optimized_host` 可保留缓存并恢复 SDK 默认 LLVM 优化，`cold_build` 也会恢复该优化。普通通用版和 iPad 专版保持 SDK 默认设置。计时报告中的 `HOST target` 是宿主内部 MSBuild 目标的毫秒统计，已包含在 `dotnet-ios-host` 中。
+
 建议同一个安装包先以默认配置运行，再逐项启用实验功能。第二次构建留给实机问题修复。
 
 1. 在「设置 → 系统 → 查看日志」检查最近事件、资源、模组、异常与启动耗时。预览只读启动日志末尾 256 KiB，每类最多 60 条白名单记录。totalMs 从点击启动起算，包含可能的恢复确认等待，gameMs 从启动 NGame 起算。

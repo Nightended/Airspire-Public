@@ -60,8 +60,17 @@ digest=$(shasum -a 256 "$fixture" | awk '{print toupper($1)}')
 grep -Fq "$digest" "$work/src/Generated/PinnedLoader.cs" || fail 'external fixture hash does not match generated host pin'
 stage=unsigned-build
 echo 'M2.4 building synthetic iOS host. No signing identities or profiles.'
+host_llvm=sdk-default
+if [[ "${AIRSPIRE_FAST_HOST:-}" == true && "${AIRSPIRE_DEVICE_FAMILY:-}" == modlab &&
+      "${AIRSPIRE_NATIVE:-}" == false && -n "${AIRSPIRE_JOINT_DIR:-}" ]]; then
+    host_llvm=false
+fi
+echo "HOST llvm=$host_llvm"
 build_ios() {
-    dotnet build iOS/iOS.csproj -c Release -r ios-arm64 \
+    if [[ "$host_llvm" == false ]]; then
+        set -- -p:MtouchUseLlvm=false "$@"
+    fi
+    DOTNET_CLI_UI_LANGUAGE=en-US dotnet build iOS/iOS.csproj -c Release -r ios-arm64 -tl:off -clp:PerformanceSummary \
     -p:EnableCodeSigning=false -p:BuildIpa=false -p:ArchiveOnBuild=false \
     -p:RestoreConfigFile="$work/src/iOS/NuGet.Config" "$@"
 }
@@ -81,6 +90,15 @@ if [[ "${AIRSPIRE_LINK_INVENTORY:-false}" == true ]]; then
             }
         ' || status=$?
     printf 'BUILD END stage=dotnet-ios-host elapsed=%ss exit=%s\n' "$((SECONDS-started))" "$status"
+    # Report target totals only. Task and project summaries overlap these.
+    awk '
+        /Target Performance Summary:/ { targets=1; next }
+        /Task Performance Summary:/ { targets=0 }
+        targets && $1 ~ /^[0-9]+$/ && $2 == "ms" &&
+            $3 ~ /^(Restore|CoreCompile|_RunILLink|_AOTCompile|_CompileNativeExecutable|_LinkNativeExecutable)$/ {
+            printf "HOST target=%s elapsed=%sms\n", $3, $1
+        }
+    ' "$work/ios-build.log"
     if [[ "$status" == 0 && "${AIRSPIRE_DEVICE_FAMILY:-}" == modlab && -n "${AIRSPIRE_JOINT_DIR:-}" ]]; then
         grep -Fq 'AIRSPIRE LINK hot_reload=full' "$work/ios-build.log" || fail 'Missing Mod Lab link confirmation'
     fi
