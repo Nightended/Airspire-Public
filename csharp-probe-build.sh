@@ -51,10 +51,24 @@ base=https://github.com/godotengine/godot-builds/releases/download/4.5.1-stable
 editor=Godot_v4.5.1-stable_mono_macos.universal.zip
 templates=Godot_v4.5.1-stable_mono_export_templates.tpz
 download() {
-    local name="$1" sha="$2"
+    local name="$1" sha="$2" cache="${AIRSPIRE_DOWNLOAD_CACHE:-}"
+    if [[ -n "$cache" ]]; then
+        mkdir -p "$cache"
+        if [[ -f "$cache/$name" && ! -L "$cache/$name" ]] &&
+           (cd "$cache" && printf '%s  %s\n' "$sha" "$name" | shasum -a 256 -c -); then
+            echo "Godot cache hit $name"
+            cp "$cache/$name" "$work/$name"
+            return
+        fi
+        echo "Godot cache miss $name"
+    fi
     curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
         --connect-timeout 20 --max-time 240 "$base/$name" -o "$work/$name"
     (cd "$work" && printf '%s  %s\n' "$sha" "$name" | shasum -a 256 -c -)
+    if [[ -n "$cache" ]]; then
+        cp "$work/$name" "$cache/$name.tmp"
+        mv "$cache/$name.tmp" "$cache/$name"
+    fi
 }
 start_stage godot-download
 download "$editor" f00ee565e9d3682584117ef8865f5ff6d8f571fbf2733075ee06b9e0953261b8

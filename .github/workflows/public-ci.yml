@@ -7,6 +7,10 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      cold_build:
+        description: Skip public download cache for a clean comparison
+        type: boolean
+        default: false
       device_family:
         description: Universal Mod Lab, universal test, or iPad-only
         type: choice
@@ -42,7 +46,10 @@ jobs:
           bash -n InterpreterProbe/build-unsigned-ios.sh
 
   probe:
-    if: github.event.repository.private == false && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.event.repository.private == false && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && (github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[tests-only]'))
+    concurrency:
+      group: ios-${{ github.ref }}-${{ inputs.device_family || 'modlab' }}
+      cancel-in-progress: false
     needs: test
     runs-on: macos-26
     # The iOS host can still be building after 35 minutes on a cold runner.
@@ -77,8 +84,24 @@ jobs:
           test "$(dotnet workload --version)" = '9.0.313'
           dotnet workload list > installed-workloads.txt
           grep -Eq '^[[:space:]]*ios[[:space:]]+26\.2\.9008([/[:space:]]|$)' installed-workloads.txt
+      - name: Cache verified public Godot downloads only
+        if: inputs.cold_build != true
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ${{ runner.temp }}/public-godot
+          key: godot-macos-4.5.1-${{ hashFiles('csharp-probe-build.sh') }}
       - name: Build the unsigned synthetic iOS probe
-        run: bash JointProbe/build.sh "$RUNNER_TEMP/airspire-probe"
+        env:
+          AIRSPIRE_DOWNLOAD_CACHE: ${{ runner.temp }}/public-godot
+        run: |
+          set -o pipefail
+          bash JointProbe/build.sh "$RUNNER_TEMP/airspire-probe" | tee "$RUNNER_TEMP/build-timing.log"
+      - name: Summarize build timings
+        if: always()
+        run: |
+          if test -f "$RUNNER_TEMP/build-timing.log"; then
+            grep -E '^(BUILD END stage=[A-Za-z0-9_-]+ elapsed=[0-9]+s( exit=[0-9]+)?|Godot cache (hit|miss) [A-Za-z0-9_.-]+)$' "$RUNNER_TEMP/build-timing.log" >> "$GITHUB_STEP_SUMMARY" || true
+          fi
       - name: Verify public artifact contents
         run: python3 -B .github/verify-public-probe.py "$RUNNER_TEMP/airspire-probe"
       - name: Collect upstream licenses and notices
