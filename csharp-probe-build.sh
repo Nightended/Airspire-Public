@@ -168,21 +168,25 @@ xcrun lipo "$aot_source_bin" -verify_arch arm64
 start_stage xcode-build
 if [[ -n "${AIRSPIRE_JOINT_DIR:-}" ]]; then
     device_family=2
-    case "${AIRSPIRE_DEVICE_FAMILY:-ipad}" in universal|modlab) device_family=1,2 ;; esac
+    bridge_mod_lab=0
+    case "${AIRSPIRE_DEVICE_FAMILY:-ipad}" in
+        universal) device_family=1,2 ;;
+        modlab) device_family=1,2; bridge_mod_lab=1 ;;
+    esac
     # Link the original engine entry into a framework. The .NET iOS process calls it once.
     xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -fobjc-arc \
-        -c JointProbe/Bridge.m -o "$work/Bridge.o"
+        "-DAIRSPIRE_BUILD_MOD_LAB=$bridge_mod_lab" -c JointProbe/Bridge.m -o "$work/Bridge.o"
     xcodebuild -quiet -project "$out" -target CSharpProbe -sdk iphoneos -configuration Release \
         ARCHS=arm64 "TARGETED_DEVICE_FAMILY=$device_family" IPHONEOS_DEPLOYMENT_TARGET=16.0 \
         DEVELOPMENT_TEAM="" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
         MACH_O_TYPE=mh_dylib LD_DYLIB_INSTALL_NAME='@rpath/AirspireEngine.framework/AirspireEngine' \
         'LD_RUNPATH_SEARCH_PATHS=$(inherited) @executable_path/Frameworks' \
-        "OTHER_LDFLAGS=\$(inherited) $work/Bridge.o -Wl,-u,_airspire_start -Wl,-u,_airspire_request -Wl,-u,_airspire_move -Wl,-u,_airspire_documents -Wl,-u,_airspire_phone_landscape -Wl,-u,_airspire_footprint -Wl,-u,_airspire_available_memory -Wl,-u,_airspire_sample_boot_memory -Wl,-u,_airspire_audio_missing -Wl,-u,_load_all_fmod_plugins -framework AVFAudio -framework AudioToolbox -framework Metal -framework UniformTypeIdentifiers" \
+        "OTHER_LDFLAGS=\$(inherited) $work/Bridge.o -Wl,-u,_airspire_start -Wl,-u,_airspire_mod_lab -Wl,-u,_airspire_request -Wl,-u,_airspire_move -Wl,-u,_airspire_documents -Wl,-u,_airspire_phone_landscape -Wl,-u,_airspire_footprint -Wl,-u,_airspire_available_memory -Wl,-u,_airspire_sample_boot_memory -Wl,-u,_airspire_audio_missing -Wl,-u,_load_all_fmod_plugins -framework AVFAudio -framework AudioToolbox -framework Metal -framework UniformTypeIdentifiers" \
         CONFIGURATION_BUILD_DIR="$work/products" build
     start_stage joint-framework
     product="$work/products/CSharpProbe.app"
     xcrun nm -gU "$product/CSharpProbe" > "$work/symbols"
-    for symbol in _airspire_start _airspire_request _airspire_move _airspire_documents _airspire_phone_landscape _airspire_footprint _airspire_available_memory _airspire_sample_boot_memory _airspire_audio_missing _load_all_fmod_plugins; do
+    for symbol in _airspire_start _airspire_mod_lab _airspire_request _airspire_move _airspire_documents _airspire_phone_landscape _airspire_footprint _airspire_available_memory _airspire_sample_boot_memory _airspire_audio_missing _load_all_fmod_plugins; do
         grep -Eq " $symbol$" "$work/symbols" || { echo "Missing $symbol"; exit 1; }
     done
     xcrun otool -L "$product/CSharpProbe"

@@ -78,6 +78,7 @@ internal sealed class LauncherLanguage
         ["Show available process memory and frames per second during play."] = "游玩时显示进程可用内存和帧率。",
         ["Game files & saves"] = "游戏文件与存档",
         ["Local Mods"] = "本地 Mod",
+        ["Mod Lab requires a separate app identifier."] = "Mod Lab 需要独立的包标识。请使用 app.airspire.jointprobe.modlab 重新签名。",
         ["Texture Mods use the separate Mod Lab saves."] = "纹理 Mod 使用 Mod Lab 的独立存档。",
         ["Next launch Mod"] = "下次启动的 Mod",
         ["Off"] = "关闭",

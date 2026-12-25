@@ -69,6 +69,7 @@ public partial class ManagedProbe : Control
     public override unsafe void _Ready()
     {
         _language.Load();
+        _modLabState = ReadModLabState();
         var window = GetTree().Root;
         if (OS.HasFeature("ios"))
         {
@@ -362,7 +363,20 @@ public partial class ManagedProbe : Control
     private bool _returnToMods;
     private string _modMessage = "";
     private string _launchMod;
-    private static bool ModLab => OS.GetEnvironment("AIRSPIRE_MOD_LAB") == "1";
+    private int _modLabState;
+    private bool ModLab => _modLabState == 1;
+
+    private static unsafe int ReadModLabState()
+    {
+        if (!OS.HasFeature("ios")) return OS.GetEnvironment("AIRSPIRE_MOD_LAB") == "1" ? 1 : 0;
+        if (!NativeLibrary.TryLoad("@executable_path/Frameworks/AirspireEngine.framework/AirspireEngine", out var engine)) return 0;
+        try
+        {
+            if (!NativeLibrary.TryGetExport(engine, "airspire_mod_lab", out var check)) return 0;
+            return ((delegate* unmanaged<int>)check)();
+        }
+        finally { NativeLibrary.Free(engine); }
+    }
     private LaunchProfiles _launchProfiles;
     private LaunchOptions _displayOptions = LaunchOptions.Default;
     private readonly LauncherLanguage _language = new();
@@ -409,6 +423,7 @@ public partial class ManagedProbe : Control
             (issues.Count == 0 ? L("Required files present") : _language.Detail(string.Join("\n", issues)).Replace("\n", "  ·  "));
         if (detail.Length > 0 && issues.Count == 0) _status.Text += "\n" + detail;
         if (ModLab) _status.Text += "\n" + L("Next launch Mod") + "   " + (_launchMod ?? L("Off"));
+        else if (_modLabState < 0) _status.Text += "\n" + L("Mod Lab requires a separate app identifier.");
     }
 
     private string L(string english) => _language.Get(english);

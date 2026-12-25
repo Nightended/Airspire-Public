@@ -11,6 +11,7 @@ internal static class Host
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int Move(int x);
     private static Move? move;
+    internal static bool ModLabEnabled { get; private set; }
 
     private static readonly NSString Topic = new("Airspire.Probe.Request");
     private static readonly NSString KeyInput = new("input"), KeyMode = new("mode"),
@@ -42,8 +43,10 @@ internal static class Host
         var engine = NativeLibrary.Load(Path.Combine(folder, "Frameworks/AirspireEngine.framework/AirspireEngine"));
         var start = Marshal.GetDelegateForFunctionPointer<Start>(NativeLibrary.GetExport(engine, "airspire_start"));
         move = Marshal.GetDelegateForFunctionPointer<Move>(NativeLibrary.GetExport(engine, "airspire_move"));
+        int modLab = Marshal.GetDelegateForFunctionPointer<Start>(NativeLibrary.GetExport(engine, "airspire_mod_lab"))();
+        ModLabEnabled = modLab == 1;
         using var observer = NSNotificationCenter.DefaultCenter.AddObserver(Topic, Respond);
-        Trace("Bridge ready / starting Godot");
+        Trace($"Bridge ready / Mod Lab status={modLab} / starting Godot");
         int code = start();
         GC.KeepAlive(observer);
         return code;

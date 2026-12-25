@@ -108,14 +108,24 @@ API void airspire_sample_boot_memory(void) {
     });
 }
 
+// The build selects Mod Lab. Keep the two stock app IDs reserved for their saves.
+API int airspire_mod_lab(void) {
+#if AIRSPIRE_BUILD_MOD_LAB
+    NSString *identifier = NSBundle.mainBundle.bundleIdentifier;
+    if (!identifier.length || [identifier isEqualToString:@"app.airspire.jointprobe"] ||
+        [identifier isEqualToString:@"app.airspire.jointprobe.universal"]) return -1;
+    return 1;
+#else
+    return 0;
+#endif
+}
+
 API int airspire_start(void) {
     // Resolve the current app container on each launch, before starting Godot.
     NSURL *documents = [[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory
                                                             inDomains:NSUserDomainMask].firstObject;
     if (documents.fileSystemRepresentation)
         setenv("AIRSPIRE_DOCUMENTS", documents.fileSystemRepresentation, 1);
-    BOOL modLab = [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"app.airspire.jointprobe.modlab"];
-    setenv("AIRSPIRE_MOD_LAB", modLab ? "1" : "0", 1);
     // Promote the already loaded engine so the FMOD dynamic lookup can see its callback.
     Dl_info image;
     if (dladdr((void *)&airspire_start, &image))
@@ -140,7 +150,7 @@ API int airspire_move(int x) {
 API int airspire_request(int input, int mode, char *output, int capacity, SceneMove move) {
     if (!NSThread.isMainThread || !output || capacity < 2 ||
         (input != 8 && input != 9) || (mode < 0 || mode > 11 || (mode >= 2 && input != 8)) ||
-        (mode == 11 && ![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"app.airspire.jointprobe.modlab"]))
+        (mode == 11 && airspire_mod_lab() != 1))
         return -1;
     @autoreleasepool {
         if (mode == 10) airspire_sample_boot_memory();
@@ -307,7 +317,7 @@ API int airspire_documents(enum DocumentOperation operation, const char *path, c
         return result;
     }
     if (documentStatus != DocumentIdle || operation < PickGame || operation > ImportMod) return -1;
-    if (operation == ImportMod && ![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"app.airspire.jointprobe.modlab"])
+    if (operation == ImportMod && airspire_mod_lab() != 1)
         return -1;
     NSString *name = [NSString stringWithUTF8String:path];
     NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;

@@ -46,7 +46,7 @@ python -B -m JointProbe.repack_ios PUBLIC_ARTIFACT.zip LOCAL_DONOR.ipa NEW_OUTPU
 
 ## 本地 Mod Lab
 
-下载默认的 `-modlab-` 产物后，使用本地补包流程，并在签名时保留标识 `app.airspire.jointprobe.modlab`。安装后显示为 **Airspire Mod Lab**，可与原版测试应用并存。它拥有独立的本体目录、存档和缓存，首次使用需在自己的目录中导入游戏和配套依赖。
+下载默认的 `-modlab-` 产物后，使用本地补包流程。建议签名时保留标识 `app.airspire.jointprobe.modlab`，方便覆盖更新并继续使用同一存档。新版由构建配置识别 Mod Lab，签名工具也可使用一个与原版测试应用不同的标识。Build 14.1 及之前的 Mod Lab 需要保留原标识才能显示「本地 Mod」。安装后显示为 **Airspire Mod Lab**，首次使用需在自己的目录中导入游戏和配套依赖。
 
 进入 **游戏文件与存档 → 本地 Mod → 导入 Mod ZIP**，从「文件」选择包。导入通过后选中它，再点 **用于下次启动**，回首页启动游戏。每次可以选择一个包。选择 **关闭** 或彻底退出后重新打开 Mod Lab，即可在独立容器中按原版启动。
 

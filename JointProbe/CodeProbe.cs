@@ -23,7 +23,7 @@ internal static partial class CodeProbe
 #if AIRSPIRE_HARMONY_PROOF
     internal static string ProbeHarmony(string documents, Action<string> log)
     {
-        if (!MonoEntry.Ready || Godot.OS.GetEnvironment("AIRSPIRE_MOD_LAB") != "1" ||
+        if (!MonoEntry.Ready || !Host.ModLabEnabled ||
             Attempts.Contains(10) || Attempts.Contains(11))
             throw new InvalidDataException("Restart Mod Lab before the Harmony proof.");
         // Only the deterministic output of the pinned NuGet Harmony rewriter.
