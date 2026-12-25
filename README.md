@@ -1,11 +1,11 @@
 # Airspire Public
 
-Airspire 的 iPad 运行时探针与本地文件检查工具。公开 CI 使用合成测试数据。
+Airspire 的 iPhone 和 iPad 运行时探针与本地文件检查工具。公开 CI 使用合成测试数据。
 
 ## 测试和构建
 
 - [Airspire Public CI](https://github.com/Nightended/Airspire-Public/actions/workflows/public-ci.yml) 在推送到 main 和面向 main 的拉取请求中运行 Python 测试。
-- main 上的推送或手动运行在测试通过后，还会用标准 macOS ARM64 runner 构建未签名的 [联合探针](JointProbe/README.md)。Actions 产物保留一天。
+- main 上的推送或手动运行在测试通过后，还会用标准 macOS ARM64 runner 构建未签名的联合探针，默认产物为支持 iPhone、iPad 和本地 Mod 的 `-modlab-` 版。Actions 产物保留一天。[构建与补包说明](JointProbe/README.md)
 - 探针验证 Godot、托管运行时和合成资源的载入。它不含 Spine 或 FMOD，无法执行原版游戏的 Boot 流程。IPA 无个人签名，构建验证与 iPad 实测各自记录。
 
 本地使用 Python 3.11 或更高版本。

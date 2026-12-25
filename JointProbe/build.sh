@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-case "${AIRSPIRE_DEVICE_FAMILY:-ipad}" in
+export AIRSPIRE_DEVICE_FAMILY="${AIRSPIRE_DEVICE_FAMILY:-modlab}"
+case "$AIRSPIRE_DEVICE_FAMILY" in
     ipad|universal|modlab) ;;
     *) echo 'AIRSPIRE_DEVICE_FAMILY must be ipad, universal or modlab' >&2; exit 1 ;;
 esac

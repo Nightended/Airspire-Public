@@ -8,9 +8,9 @@
 
 ## iPhone 和 iPad 测试版
 
-推送到 `main` 后会自动构建 `universal`。在 GitHub Actions 的 **Airspire Public CI → Run workflow** 手动构建时也默认选择 `universal`。下载名称含 `-universal-` 的产物。测试版 `Airspire Test` 面向 iOS / iPadOS 16.0 及以上的 arm64 设备。需要 iPad 专版 `Airspire Lab` 时，手动将 `device_family` 改为 `ipad`。
+推送到 `main`、在 **Airspire Public CI → Run workflow** 手动构建，或在 Mac 上直接运行 `JointProbe/build.sh`，均默认选择 `modlab`。产物名称含 `-modlab-`，可安装到 iOS / iPadOS 16.0 及以上的 arm64 iPhone 和 iPad，并提供本地 Mod 功能。手动构建时也可以选择 `universal` 生成原版通用测试版 `Airspire Test`，或选择 `ipad` 生成 iPad 专版 `Airspire Lab`。
 
-测试版使用独立标识 `app.airspire.jointprobe.universal`。签名时保留与稳定版不同的标识，两版可在同一台 iPad 并存，各自使用独立的存档和缓存。将测试版配套的样本 ZIP 和本地测试输入放入文件 App 中的 `Airspire Test` 目录。
+原版通用测试版使用独立标识 `app.airspire.jointprobe.universal`。签名时保留该标识，它可与其他版本并存，并使用独立的存档和缓存。将它的配套样本 ZIP 和本地测试输入放入文件 App 中的 `Airspire Test` 目录。
 
 iPhone 上通过启动校验后，启动器请求系统切到横屏。游戏期间支持左右两种横屏方向。iPhone 在启动器页面、iPad 在启动和游戏期间的方向均跟随设备。
 
@@ -44,7 +44,7 @@ python -B -m JointProbe.repack_ios PUBLIC_ARTIFACT.zip LOCAL_DONOR.ipa NEW_OUTPU
 
 ## 本地 Mod Lab
 
-在同一个公开 Actions 工作流中手动选择 `modlab`，下载名称含 `-modlab-` 的产物。使用相同的本地补包流程，并在签名时保留标识 `app.airspire.jointprobe.modlab`。安装后显示为 **Airspire Mod Lab**，可与原版测试应用并存。它拥有独立的本体目录、存档和缓存，首次使用需在自己的目录中导入游戏和配套依赖。
+下载默认的 `-modlab-` 产物后，使用本地补包流程，并在签名时保留标识 `app.airspire.jointprobe.modlab`。安装后显示为 **Airspire Mod Lab**，可与原版测试应用并存。它拥有独立的本体目录、存档和缓存，首次使用需在自己的目录中导入游戏和配套依赖。
 
 进入 **游戏文件与存档 → 本地 Mod → 导入 Mod ZIP**，从「文件」选择包。导入通过后选中它，再点 **用于下次启动**，回首页启动游戏。每次可以选择一个包。选择 **关闭** 或彻底退出后重新打开 Mod Lab，即可在独立容器中按原版启动。
 

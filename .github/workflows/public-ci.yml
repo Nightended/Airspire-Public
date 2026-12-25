@@ -8,13 +8,13 @@ on:
   workflow_dispatch:
     inputs:
       device_family:
-        description: Universal test, iPad-only, or isolated universal Mod Lab
+        description: Universal Mod Lab, universal test, or iPad-only
         type: choice
-        default: universal
+        default: modlab
         options:
+          - modlab
           - universal
           - ipad
-          - modlab
 
 permissions:
   contents: read
@@ -49,7 +49,7 @@ jobs:
     timeout-minutes: 60
     env:
       AIRSPIRE_NATIVE: 'false'
-      AIRSPIRE_DEVICE_FAMILY: ${{ inputs.device_family || 'universal' }}
+      AIRSPIRE_DEVICE_FAMILY: ${{ inputs.device_family || 'modlab' }}
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE: 'true'
     steps:
