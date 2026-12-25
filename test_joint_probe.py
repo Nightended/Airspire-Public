@@ -4,13 +4,14 @@ import subprocess
 from pathlib import Path
 import plistlib
 import struct
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 import zipfile
 import xml.etree.ElementTree as ET
 
-from JointProbe import joint
+from JointProbe import incremental, joint
 
 
 def framework(link=False):
@@ -39,6 +40,75 @@ class JointTest(unittest.TestCase):
         joint.samples(self.work, gen)
         self.lab = self.work / joint.NAME
         self.pin = joint.sha(self.lab.read_bytes())
+
+    @patch.dict(os.environ, AIRSPIRE_DEVICE_FAMILY="modlab")
+    def test_engine_reuse_only_for_compatible_inputs(self):
+        src, app, cache = (self.work / n for n in ("src", "engine.app", "cache"))
+        src.mkdir()
+        (src / "Lab.cs").write_text("old")
+        (src / "Main.tscn").write_text("scene")
+        (app / joint.AOT).parent.mkdir(parents=True)
+        (app / joint.AOT).write_bytes(b"old relay")
+        (app / incremental.FRAME / "Info.plist").write_bytes(b"framework")
+        (app / "Info.plist").write_bytes(plistlib.dumps({"UIDeviceFamily": [1, 2]}))
+        (app / "Assets.car").write_bytes(b"icons")
+        (app / "CSharpProbe").write_bytes(framework(True))
+        files = {"project.binary": b"res://airspire_launcher_font.res",
+                 "airspire_launcher_font.res": b"RSCC", "Lab.cs": b"\n"}
+        (app / "CSharpProbe.pck").write_bytes(joint.pack_files(files))
+        args = (src, self.work, cache, "modlab")
+        (app / "private.bin").touch()
+        with self.assertRaises(ValueError):
+            incremental.engine_cache("save", *args)
+        (app / "private.bin").unlink()
+        (app / "CSharpProbe.pck").write_bytes(joint.pack_files({**files, "extra.gdextension": b"x"}))
+        with self.assertRaises(ValueError):
+            incremental.engine_cache("save", *args)
+        (app / "CSharpProbe.pck").write_bytes(joint.pack_files(files))
+        incremental.engine_cache("save", *args)
+        self.assertFalse((cache / "shell" / joint.AOT).exists())
+        app.rename(self.work / "previous")
+        (self.work / "MonoEntry").write_bytes(b"current relay")
+        (src / "Lab.cs").write_text("new")
+        incremental.engine_cache("restore", *args)
+        self.assertEqual((app / joint.AOT).read_bytes(), b"current relay")
+        app.rename(self.work / "restored")
+        with self.assertRaises(ValueError):
+            incremental.engine_cache("restore", src, self.work, cache, "universal")
+        with patch.dict(os.environ, AIRSPIRE_DEVICE_FAMILY="ipad"), self.assertRaises(ValueError):
+            incremental.engine_cache("restore", *args)
+        for path in (src / "Extra.cs", src / "Main.tscn", cache / "shell" / "CSharpProbe"):
+            original = path.read_bytes() if path.exists() else None
+            path.write_bytes(b"changed")
+            with self.assertRaises(ValueError):
+                incremental.engine_cache("restore", *args)
+            self.assertFalse(app.exists())
+            if original is None:
+                path.unlink()
+            else:
+                path.write_bytes(original)
+
+    def test_host_overlaps_export_but_waits_for_engine(self):
+        base = f"from pathlib import Path\nimport time\np=Path({str(self.work)!r})\n" + """
+def wait(name):
+    for _ in range(200):
+        if (p/name).exists():
+            return
+        time.sleep(.025)
+    raise TimeoutError(name)
+"""
+        engine = base + "(p/'managed-ready').touch()\nwait('host-started')\n(p/'exported').touch()"
+        host = base + """assert (p/'managed-ready').exists()
+(p/'host-started').touch()
+wait('engine-ready')
+assert (p/'exported').exists()
+"""
+        incremental.parallel(self.work, [sys.executable, "-c", engine], [sys.executable, "-c", host])
+
+    def test_failed_engine_never_authorizes_packaging(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            incremental.parallel(self.work, [sys.executable, "-c", "raise SystemExit(3)"], [])
+        self.assertFalse((self.work / "engine-ready").exists())
 
     def test_public_cache_rechecks_downloads(self):
         source = Path(__file__).with_name("csharp-probe-build.sh").read_text(encoding="utf-8")

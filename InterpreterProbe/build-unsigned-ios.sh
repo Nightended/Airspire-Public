@@ -114,6 +114,14 @@ if [[ "${AIRSPIRE_LINK_INVENTORY:-false}" == true ]]; then
 else
     fail 'positive link inventory must be enabled for package handoff'
 fi
+if [[ "${AIRSPIRE_PIPELINE:-}" == 1 ]]; then
+    started=$SECONDS
+    while [[ ! -f "$AIRSPIRE_JOINT_DIR/engine-ready" ]]; do
+        (( SECONDS - started < 3000 )) || fail "engine build timed out"
+        sleep 1
+    done
+    printf 'BUILD END stage=waiting-for-engine elapsed=%ss\n' "$((SECONDS-started))"
+fi
 started=$SECONDS
 printf 'BUILD START stage=ipa-packaging-and-verification\n'
 shopt -s nullglob

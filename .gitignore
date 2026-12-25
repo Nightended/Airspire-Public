@@ -126,6 +126,7 @@
 !/JointProbe/Sample.cs
 !/JointProbe/pack.gd
 !/JointProbe/joint.py
+!/JointProbe/incremental.py
 !/JointProbe/build.sh
 !/JointProbe/Verify-DriveApi.ps1
 !/JointProbe/README.md

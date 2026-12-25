@@ -70,9 +70,35 @@ download() {
         mv "$cache/$name.tmp" "$cache/$name"
     fi
 }
+build_managed() {
+    start_stage mono-runtime
+    joint="$AIRSPIRE_JOINT_DIR"
+    (cd "$1" && dotnet build AirspireManagedProbe.csproj -c ExportRelease \
+        -p:GodotTargetPlatform=ios -p:PublishAot=false -p:PublishTrimmed=false -o "$work/managed")
+    cp "$work/managed/AirspireManagedProbe.dll" "$joint/"
+    mkdir "$work/api"
+    cp JointProbe/MonoApi/{Program.cs,GodotSharpRewrites.cs,HarmonyRewrite.cs,ImporterModifiers.cs,MonoApi.csproj,packages.lock.json} "$work/api/"
+    cp "$joint/global.json" "$work/api/"
+    (cd "$work/api" && dotnet restore --locked-mode --source https://api.nuget.org/v3/index.json &&
+        dotnet run --no-restore -c Release -- "$joint")
+    xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -dynamiclib \
+        -install_name @rpath/AirspireManagedProbe.framework/AirspireManagedProbe \
+        JointProbe/MonoEntry.c -o "$joint/MonoEntry"
+    xcrun nm -gU "$joint/MonoEntry" > "$work/relay-symbols"
+    for symbol in _airspire_install_mono _godotsharp_game_main_init; do
+        grep -Eq " $symbol$" "$work/relay-symbols" || exit 1
+    done
+}
+verify_engine() {
+    local product="$1"
+    xcrun nm -gU "$product/CSharpProbe" > "$work/symbols" || return 1
+    for symbol in _airspire_start _airspire_mod_lab _airspire_request _airspire_move _airspire_documents _airspire_phone_landscape _airspire_footprint _airspire_available_memory _airspire_thermal_state _airspire_sample_boot_memory _airspire_audio_missing _load_all_fmod_plugins; do
+        grep -Eq " $symbol$" "$work/symbols" || { echo "Missing $symbol"; return 1; }
+    done
+    xcrun otool -L "$product/CSharpProbe"
+}
 start_stage godot-download
 download "$editor" f00ee565e9d3682584117ef8865f5ff6d8f571fbf2733075ee06b9e0953261b8
-download "$templates" c425633061bb49f4390bdcece2b9ce68b3b0be3c71095b40644d8f6f17b1146e
 start_stage godot-editor-setup
 ditto -x -k "$work/$editor" "$work/tools"
 touch "$work/tools/_sc_"
@@ -103,6 +129,25 @@ if [[ -n "${AIRSPIRE_JOINT_DIR:-}" ]]; then
         "$AIRSPIRE_JOINT_DIR/A.pck" "$AIRSPIRE_JOINT_DIR/B.pck" | tee "$work/pck-test.log"
     grep -Fq 'AIRSPIRE TWO PCK SCENES OK' "$work/pck-test.log"
 fi
+if [[ "${AIRSPIRE_PIPELINE:-}" == 1 ]]; then
+    # Keep managed obj/bin separate from Godot's export-time build.
+    cp -R "$work/src" "$work/current"
+    build_managed "$work/current"
+    touch "$joint/managed-ready"
+    start_stage engine-restore
+    if python3 -B JointProbe/incremental.py restore "$work/src"; then
+        if verify_engine "$joint/engine.app"; then
+            printf 'BUILD END stage=%s elapsed=%ss\n' "$stage" "$((SECONDS-stage_started))"
+            exit 0
+        fi
+        echo 'Engine cache miss InvalidSymbols'
+        mv "$joint/engine.app" "$joint/rejected-engine.app"
+    fi
+    # Preserve inputs before Godot writes import and UID sidecars.
+    cp -R "$work/src" "$work/cache-inputs"
+fi
+start_stage godot-template-download
+download "$templates" c425633061bb49f4390bdcece2b9ce68b3b0be3c71095b40644d8f6f17b1146e
 start_stage godot-template-setup
 dest="$work/tools/editor_data/export_templates/4.5.1.stable.mono"
 mkdir -p "$dest"
@@ -199,30 +244,16 @@ if [[ -n "${AIRSPIRE_JOINT_DIR:-}" ]]; then
         CONFIGURATION_BUILD_DIR="$work/products" build
     start_stage joint-framework
     product="$work/products/CSharpProbe.app"
-    xcrun nm -gU "$product/CSharpProbe" > "$work/symbols"
-    for symbol in _airspire_start _airspire_mod_lab _airspire_request _airspire_move _airspire_documents _airspire_phone_landscape _airspire_footprint _airspire_available_memory _airspire_thermal_state _airspire_sample_boot_memory _airspire_audio_missing _load_all_fmod_plugins; do
-        grep -Eq " $symbol$" "$work/symbols" || { echo "Missing $symbol"; exit 1; }
-    done
-    xcrun otool -L "$product/CSharpProbe"
-    start_stage mono-runtime
-    joint="$AIRSPIRE_JOINT_DIR"
-    (cd "$work/src" && dotnet build AirspireManagedProbe.csproj -c ExportRelease \
-        -p:GodotTargetPlatform=ios -p:PublishAot=false -p:PublishTrimmed=false -o "$work/managed")
-    cp "$work/managed/AirspireManagedProbe.dll" "$joint/"
-    mkdir "$work/api"
-    cp JointProbe/MonoApi/{Program.cs,GodotSharpRewrites.cs,HarmonyRewrite.cs,ImporterModifiers.cs,MonoApi.csproj,packages.lock.json} "$work/api/"
-    cp "$joint/global.json" "$work/api/"
-    (cd "$work/api" && dotnet restore --locked-mode --source https://api.nuget.org/v3/index.json &&
-        dotnet run --no-restore -c Release -- "$joint")
-    xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -dynamiclib \
-        -install_name @rpath/AirspireManagedProbe.framework/AirspireManagedProbe \
-        JointProbe/MonoEntry.c -o "$joint/MonoEntry"
-    xcrun nm -gU "$joint/MonoEntry" > "$work/relay-symbols"
-    for symbol in _airspire_install_mono _godotsharp_game_main_init; do
-        grep -Eq " $symbol$" "$work/relay-symbols" || exit 1
-    done
+    verify_engine "$product"
+    if [[ "${AIRSPIRE_PIPELINE:-}" != 1 ]]; then
+        build_managed "$work/src"
+    fi
     ditto "$product" "$joint/engine.app"
     cp "$joint/MonoEntry" "$joint/engine.app/Frameworks/AirspireManagedProbe.framework/AirspireManagedProbe"
+    if [[ "${AIRSPIRE_PIPELINE:-}" == 1 ]]; then
+        start_stage engine-save
+        python3 -B JointProbe/incremental.py save "$work/cache-inputs" || echo "Engine cache save skipped"
+    fi
     printf 'BUILD END stage=%s elapsed=%ss\n' "$stage" "$((SECONDS-stage_started))"
     exit 0
 fi

@@ -23,6 +23,10 @@ if [[ "${AIRSPIRE_NATIVE:-}" == true ]]; then
     python3 -B JointProbe/build_astc.py "$work"
     python3 -B JointProbe/native_preflight.py --fetch --folder "$work/native"
 fi
-bash csharp-probe-build.sh
-bash InterpreterProbe/build-unsigned-ios.sh InterpreterProbe "$1" InterpreterProbe/verify_m24_ipa.py
+if [[ "${AIRSPIRE_INCREMENTAL:-}" == true && "${AIRSPIRE_NATIVE:-}" == false ]]; then
+    python3 -B JointProbe/incremental.py build "$1"
+else
+    bash csharp-probe-build.sh
+    bash InterpreterProbe/build-unsigned-ios.sh InterpreterProbe "$1" InterpreterProbe/verify_m24_ipa.py
+fi
 pwsh -NoProfile -File JointProbe/Verify-DriveApi.ps1 "$1/AirspireLab.ipa"

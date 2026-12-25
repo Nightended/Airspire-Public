@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       cold_build:
-        description: Skip public download cache for a clean comparison
+        description: Full sequential rebuild without caches
         type: boolean
         default: false
       device_family:
@@ -84,14 +84,48 @@ jobs:
           test "$(dotnet workload --version)" = '9.0.313'
           dotnet workload list > installed-workloads.txt
           grep -Eq '^[[:space:]]*ios[[:space:]]+26\.2\.9008([/[:space:]]|$)' installed-workloads.txt
-      - name: Cache verified public Godot downloads only
+      - name: Identify native engine inputs
+        id: engine
+        if: inputs.cold_build != true
+        env:
+          INPUTS: ${{ hashFiles('CSharpProbe/**', 'JointProbe/Bridge.m', 'JointProbe/FmodSymbols.inc', 'JointProbe/*.gd', 'JointProbe/*.jpg', 'JointProbe/joint.py', 'JointProbe/incremental.py', 'JointProbe/native_lab.py', 'JointProbe/prepare.sh', 'csharp-probe-build.sh', 'JointProbe/build.sh') }}
+        run: |
+          paths=$(git ls-files 'JointProbe/*.cs' | shasum -a 256 | cut -c1-16)
+          tools=$({ xcodebuild -version; xcrun --sdk iphoneos --show-sdk-build-version; } | shasum -a 256 | cut -c1-16)
+          test -n "$INPUTS"
+          echo "key=engine-v1-$AIRSPIRE_DEVICE_FAMILY-9.0.313-26.2.9008-$tools-$paths-$INPUTS" >> "$GITHUB_OUTPUT"
+      - name: Restore or save unsigned Godot engine
+        if: inputs.cold_build != true
+        id: native
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ${{ runner.temp }}/airspire-engine
+          key: ${{ steps.engine.outputs.key }}
+      - name: Cache public NuGet packages
         if: inputs.cold_build != true
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
         with:
+          path: ${{ runner.temp }}/airspire-nuget
+          key: nuget-arm64-9.0.313-26.2.9008-${{ hashFiles('**/*.csproj', '**/packages.lock.json', '**/NuGet.Config') }}
+      - name: Restore full Godot downloads for export
+        if: inputs.cold_build != true && steps.native.outputs.cache-hit != 'true'
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
           path: ${{ runner.temp }}/public-godot
-          key: godot-macos-4.5.1-${{ hashFiles('csharp-probe-build.sh') }}
+          key: godot-macos-4.5.1-f00ee565-c4256330
+          restore-keys: godot-macos-4.5.1-
+      - name: Cache the editor separately for engine hits
+        if: inputs.cold_build != true
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ${{ runner.temp }}/public-godot/Godot_v4.5.1-stable_mono_macos.universal.zip
+          key: editor-macos-4.5.1-f00ee565
       - name: Build the unsigned synthetic iOS probe
         env:
+          NUGET_PACKAGES: ${{ runner.temp }}/airspire-nuget
+          AIRSPIRE_INCREMENTAL: ${{ inputs.cold_build && 'false' || 'true' }}
+          AIRSPIRE_ENGINE_CACHE: ${{ runner.temp }}/airspire-engine
+          AIRSPIRE_ENGINE_KEY: ${{ steps.engine.outputs.key }}
           AIRSPIRE_DOWNLOAD_CACHE: ${{ runner.temp }}/public-godot
         run: |
           set -o pipefail
@@ -100,8 +134,22 @@ jobs:
         if: always()
         run: |
           if test -f "$RUNNER_TEMP/build-timing.log"; then
-            grep -E '^(BUILD END stage=[A-Za-z0-9_-]+ elapsed=[0-9]+s( exit=[0-9]+)?|Godot cache (hit|miss) [A-Za-z0-9_.-]+)$' "$RUNNER_TEMP/build-timing.log" >> "$GITHUB_STEP_SUMMARY" || true
+            grep -E '^(BUILD END stage=[A-Za-z0-9_-]+ elapsed=[0-9]+s( exit=[0-9]+)?|Godot cache (hit|miss) [A-Za-z0-9_.-]+|Engine cache (hit|stored|(miss|skipped) [A-Za-z]+))$' "$RUNNER_TEMP/build-timing.log" > "$RUNNER_TEMP/airspire-timings.txt" || true
+            {
+              echo '### Build timings (parallel stages overlap)'
+              echo '```'
+              cat "$RUNNER_TEMP/airspire-timings.txt"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Keep stage timings separate from the install package
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Build-Timings-r${{ github.run_number }}-a${{ github.run_attempt }}
+          path: ${{ runner.temp }}/airspire-timings.txt
+          if-no-files-found: warn
+          retention-days: 7
       - name: Verify public artifact contents
         run: python3 -B .github/verify-public-probe.py "$RUNNER_TEMP/airspire-probe"
       - name: Collect upstream licenses and notices
