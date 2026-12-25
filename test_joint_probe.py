@@ -313,7 +313,7 @@ test "$(cat editor)" = fixture
         self.assertEqual(ET.fromstring(project).findtext(".//MetadataUpdaterSupport"), "true")
         self.assertIsNotNone(ET.fromstring(project).find("Import[@Project='ModLabStartup.targets']"))
         self.assertTrue((ios / "ModLabStartup.c").is_file())
-        self.assertIsNotNone(ET.parse(ios / "ModLabStartup.targets").find("Target[@BeforeTargets='_LinkNativeExecutable']"))
+        self.assertIsNotNone(ET.parse(ios / "ModLabStartup.targets").find("Target[@BeforeTargets='_ComputeLinkNativeExecutableInputs']"))
         self.assertIn('LogicalName="AirspireHarmonyFixture.bin"', project)
         self.assertIn("AIRSPIRE_HARMONY_PROOF", project)
         self.assertEqual((ios / "AirspireHarmonyFixture.bin").read_bytes(), b"MZ synthetic fixture")
@@ -334,18 +334,28 @@ test "$(cat editor)" = fixture
         project = self.work / "test.proj"
         project.write_text("""<Project>
           <Import Project="link.targets" />
-          <ItemGroup><_XamarinMainLibraries Include="other.a;$(Components)" /></ItemGroup>
-          <Target Name="_LinkNativeExecutable">
+          <ItemGroup><_MonoLibrary Include="other.a;$(Components)" /></ItemGroup>
+          <Target Name="_ComputeMonoLibraries" />
+          <Target Name="_ComputeLinkNativeExecutableInputs">
+            <ItemGroup><_XamarinMainLibraries Include="@(_MonoLibrary)" /></ItemGroup>
+          </Target>
+          <Target Name="_LinkNativeExecutable" DependsOnTargets="_ComputeMonoLibraries;_ComputeLinkNativeExecutableInputs">
             <WriteLinesToFile File="selected.txt" Lines="@(_XamarinMainLibraries);@(_NativeExecutableObjectFiles)" Overwrite="true" />
           </Target>
         </Project>""")
-        for case in ([full], [stub], [full, stub], [], [full, full]):
+        for case in ([full], [stub], [full, stub], [], [full, full], [full, "other/" + full], ["fallback"], ["missing"]):
             with self.subTest(case=case):
+                env = dict(os.environ, Components=";".join(case))
+                if case in (["fallback"], ["missing"]):
+                    env.update(Components="", _MonoRuntimePackPathNative=str(self.work) + os.sep)
+                if case == ["missing"]:
+                    (self.work / full).unlink()
                 result = subprocess.run(["dotnet", "msbuild", project.name, "-nologo", "-t:_LinkNativeExecutable"],
-                                        env=dict(os.environ, Components=";".join(case)), cwd=self.work,
-                                        capture_output=True)
-                if not case or case.count(full) > 1:
+                                        env=env, cwd=self.work, capture_output=True)
+                if not case or "other/" + full in case or case == ["missing"]:
                     self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(b"ASP1901", result.stdout)
+                    self.assertNotIn(b"premain=direct", result.stdout)
                 else:
                     self.assertEqual(result.returncode, 0, result.stdout)
                     selected = (self.work / "selected.txt").read_text(encoding="utf-8-sig").splitlines()

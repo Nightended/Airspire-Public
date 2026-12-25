@@ -83,7 +83,11 @@ if [[ "${AIRSPIRE_LINK_INVENTORY:-false}" == true ]]; then
     build_ios -p:AirspireLinkInventory=true 2>&1 |
         tee "$work/ios-build.log" |
         awk '
-            /: error (CS|IL|MT|NETSDK|MSB|NU)[0-9]+:/ { if (++errors <= 8) print; fflush(); next }
+            /Undefined symbols|duplicate symbol|(^|[[:space:]])ld:|[Ff]atal [Ee]rror|[Ee]rror([ :]|$)|[Ee]xception:|[Aa]ssertion failed|[Kk]illed:|[Aa]bort trap/ {
+                if (++errors <= 20) print "[iOS] " substr($0, 1, 1200)
+                context=(errors <= 20 ? 3 : 0); fflush(); next
+            }
+            context > 0 { print "[iOS] " substr($0, 1, 500); context--; fflush(); next }
             /Determining projects to restore|Restored .*csproj|M24-LINK (PRE|POST)|AIRSPIRE LINK|Optimizing assemblies|Compiling to native code|Build succeeded|Build FAILED/ {
                 print "[iOS]", $0
                 fflush()
@@ -124,7 +128,9 @@ if [[ "${AIRSPIRE_LINK_INVENTORY:-false}" == true ]]; then
         done
     fi
     if (( status != 0 )); then
-        printf 'M2.4 link inventory unavailable: iOS build exit=%s\n' "$status" >&2
+        printf 'iOS host build failed (exit=%s). Last build messages before performance summary:\n' "$status" >&2
+        awk '/Performance Summary:/ {exit} NF {print substr($0,1,1000)}' "$work/ios-build.log" |
+            tail -n 15 | sed 's/^/[iOS tail] /' >&2
         exit "$status"
     fi
     pre_count=$(grep -Ec "$pre_re" "$work/ios-build.log" || true)

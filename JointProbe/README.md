@@ -120,7 +120,7 @@ Windows 已用真实 DLL 和合成 PCK 验证原版 ModManager 加载顺序、�
 
 ### Harmony 解释器探针
 
-M2.19.3 仅在通用 Mod Lab 主程序中直接链接原生构造函数，在进入 main 前设置更新环境。固定的 iOS SDK 已按解释器配置选择组件。最终链接前核对完整静态库，遇到已知占位库时改用同目录的完整库。链接日志应包含 `AIRSPIRE LINK hot_reload=full`，组包前再检查宿主中的初始化标记及运行时代码特征。普通通用版和 iPad 专版保持原行为。
+M2.19.3 仅在通用 Mod Lab 主程序中直接链接原生构造函数，在进入 main 前设置更新环境。固定的 iOS SDK 已按解释器配置选择组件。在裁剪和 AOT 编译前核对完整静态库，同路径去重，遇到已知占位库时改用同目录的完整库。不同路径冲突或库缺失会提前报 ASP1901，初始化文件缺失报 ASP1902。链接日志应包含 `AIRSPIRE LINK hot_reload=full`，组包前再检查宿主中的初始化标记及运行时代码特征。普通通用版和 iPad 专版保持原行为。
 
 Build 17.1 实机已确认 config=True、debug=True、supported=False。新版另看 Airspire-Code.txt 的 HARMONY native 行。premain=ready 表示原生构造函数成功写入环境，component=True 表示 Mono 报告组件可用，enabled=True 表示运行时允许更新。query=unavailable 只表示当前 CoreLib 不提供预期的内部诊断入口。最终仍以公开 API 和合成测试为准。先检查合成程序集的直接替换 7 → 11，再检查 Harmony 6 → 18 → 24、后台线程和场景后缀。
 

@@ -1,18 +1,27 @@
 <Project>
-  <!-- Microsoft.iOS 26.2.9008 passes these items directly to LinkNativeCode.
-       Keep the SDK choice when correct. Replace only the known static stub. -->
-  <Target Name="AirspireModLabLink" BeforeTargets="_LinkNativeExecutable">
+  <!-- SDK 26.2.9008 resolves the runtime pack before trimming and AOT. Use
+       its full archive once even if both publish and component items name it. -->
+  <Target Name="AirspireModLabPreflight" AfterTargets="_ComputeMonoLibraries">
     <ItemGroup>
-      <_AirspireStub Include="@(_XamarinMainLibraries)" Condition="'%(_XamarinMainLibraries.Filename)%(_XamarinMainLibraries.Extension)' == 'libmono-component-hot_reload-stub-static.a'" />
-      <_AirspireFull Include="@(_XamarinMainLibraries)" Condition="'%(_XamarinMainLibraries.Filename)%(_XamarinMainLibraries.Extension)' == 'libmono-component-hot_reload-static.a'" />
-      <_XamarinMainLibraries Remove="@(_AirspireStub)" />
-      <_AirspireReplacement Include="@(_AirspireStub->'%(RootDir)%(Directory)libmono-component-hot_reload-static.a')" Condition="'@(_AirspireFull)' == ''" />
-      <_XamarinMainLibraries Include="@(_AirspireReplacement)" />
-      <_AirspireSelected Include="@(_AirspireFull);@(_AirspireReplacement)" />
+      <_AirspireStub Include="@(_MonoLibrary)" Condition="'%(_MonoLibrary.Filename)%(_MonoLibrary.Extension)' == 'libmono-component-hot_reload-stub-static.a'" />
+      <_AirspireFull Include="@(_MonoLibrary)" Condition="'%(_MonoLibrary.Filename)%(_MonoLibrary.Extension)' == 'libmono-component-hot_reload-static.a'" />
+      <_AirspireCandidate Include="@(_AirspireFull->'%(FullPath)')" />
+      <_AirspireCandidate Include="@(_AirspireStub->'%(RootDir)%(Directory)libmono-component-hot_reload-static.a')" />
+      <_AirspireCandidate Include="$(_MonoRuntimePackPathNative)libmono-component-hot_reload-static.a" Condition="'@(_AirspireCandidate)' == '' And '$(_MonoRuntimePackPathNative)' != ''" />
+      <_AirspireSelected Include="@(_AirspireCandidate->Distinct())" />
+    </ItemGroup>
+    <Message Importance="high" Text="AIRSPIRE LINK preflight full=@(_AirspireFull->Count()) stubs=@(_AirspireStub->Count()) distinct=@(_AirspireSelected->Count())" />
+    <Error Code="ASP1901" Condition="'@(_AirspireSelected->Count())' != '1' Or !Exists('@(_AirspireSelected)')" Text="Expected one existing Mono Hot Reload archive. Candidates: @(_AirspireSelected)" />
+    <Error Code="ASP1902" Condition="!Exists('$(MSBuildProjectDirectory)/ModLabStartup.o')" Text="Missing Mod Lab pre-main initializer." />
+    <ItemGroup>
+      <_MonoLibrary Remove="@(_AirspireStub);@(_AirspireFull)" />
+      <_MonoLibrary Include="@(_AirspireSelected)" />
+    </ItemGroup>
+  </Target>
+  <Target Name="AirspireModLabLink" BeforeTargets="_ComputeLinkNativeExecutableInputs" DependsOnTargets="AirspireModLabPreflight">
+    <ItemGroup>
       <_NativeExecutableObjectFiles Include="$(MSBuildProjectDirectory)/ModLabStartup.o" />
     </ItemGroup>
-    <Error Condition="'@(_AirspireSelected->Count())' != '1' Or !Exists('@(_AirspireSelected)')" Text="Airspire requires one full Mono Hot Reload static component." />
-    <Error Condition="!Exists('$(MSBuildProjectDirectory)/ModLabStartup.o')" Text="Missing Mod Lab pre-main initializer." />
-    <Message Importance="high" Text="AIRSPIRE LINK hot_reload=full removedStubs=@(_AirspireStub->Count()) premain=direct" />
+    <Message Importance="high" Text="AIRSPIRE LINK hot_reload=full premain=direct" />
   </Target>
 </Project>
