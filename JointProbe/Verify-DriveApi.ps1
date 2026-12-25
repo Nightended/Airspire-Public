@@ -19,6 +19,31 @@ function Test-DriveApi([string]$Assembly, [string]$Namespace, [string]$TypeName,
         $reader = [System.Reflection.PortableExecutable.PEReader]::new($stream)
         try {
             $metadata = [System.Reflection.Metadata.PEReaderExtensions]::GetMetadataReader($reader)
+            if ($Assembly -eq 'System.ComponentModel.TypeConverter') {
+                # Match the static Type overload, not the similarly named Object overload.
+                $tokens = @{}
+                foreach ($table in @('TypeDefinitions', 'TypeReferences')) {
+                    $row = 0
+                    foreach ($handle in $metadata.$table) {
+                        $row++
+                        if ($table -eq 'TypeDefinitions') {
+                            $type = $metadata.GetTypeDefinition($handle)
+                            $tag = 0
+                        } else {
+                            $type = $metadata.GetTypeReference($handle)
+                            $tag = 1
+                        }
+                        $key = $metadata.GetString($type.Namespace) + '.' + $metadata.GetString($type.Name)
+                        if ($key -notin @('System.ComponentModel.TypeDescriptionProvider','System.Type','System.Attribute')) { continue }
+                        $token = [System.Reflection.Metadata.BlobBuilder]::new()
+                        $token.WriteCompressedInteger(4 * $row + $tag)
+                        $tokens[$key] = [Convert]::ToHexString($token.ToArray())
+                    }
+                }
+                if ($tokens.Count -ne 3) { throw 'Missing BaseLib type converter signature types' }
+                $Required['AddAttributes'] = '000212' + $tokens['System.ComponentModel.TypeDescriptionProvider'] +
+                    '12' + $tokens['System.Type'] + '1D12' + $tokens['System.Attribute']
+            }
             if ($Assembly -eq 'System.Linq') {
                 # TypeRef row numbers change during trimming. Encode the actual TypeDefOrRef
                 # for each IEnumerable rather than accepting another overload with the same name.
@@ -126,6 +151,9 @@ if ($Stage -ne 'IPA') {
 $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $Archive).Path)
 try {
     Test-BootApi
+    if ($env:AIRSPIRE_DEVICE_FAMILY -eq 'modlab') {
+        Test-DriveApi System.ComponentModel.TypeConverter System.ComponentModel TypeDescriptor @{}
+    }
     $facade = $zip.GetEntry('Payload/iOS.app/System.Runtime.dll').Open()
     try { Test-RuntimeFacade $facade } finally { $facade.Dispose() }
     Test-DriveApi System.Private.CoreLib System.Runtime.CompilerServices RequiredMemberAttribute @{'.ctor'='200001'}

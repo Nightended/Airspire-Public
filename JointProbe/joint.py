@@ -209,6 +209,8 @@ def stage_host(work, ios):
                   '<TrimmerRootAssembly Include="mscorlib" />'
                   '<_BundlerEnvironmentVariables Include="DOTNET_MODIFIABLE_ASSEMBLIES" Value="debug" Overwrite="true" />')
         roots += "".join(f'<TrimmerRootAssembly Include="{name}" />' for name in (
+            # BaseLib.ModConfig registers type converters before applying patches.
+            "System.ComponentModel.TypeConverter",
             "System.Reflection.Emit", "System.Reflection.Emit.ILGeneration", "System.Reflection.Emit.Lightweight",
             "System.Reflection.Primitives", "System.Runtime.Serialization.Formatters", "System.Linq.Expressions",
             "System.Threading.Tasks.Parallel", "System.Text.Encoding.Extensions",
@@ -396,7 +398,7 @@ def verify(work, archive, *, build_identity=None, native_pack=None, device_famil
         api = sha((work / SDK).read_bytes())
         if sha(z.read(base + SDK)) != api or api.encode("utf-16-le") not in host:
             raise ValueError("GodotSharp SDK pin mismatch")
-        required = BCL + BASELINE + (("mscorlib",) if bundle == MOD_LAB_BUNDLE else ())
+        required = BCL + BASELINE + (("mscorlib", "System.ComponentModel.TypeConverter") if bundle == MOD_LAB_BUNDLE else ())
         missing = [lib for lib in required if base + lib + ".dll" not in files or not z.getinfo(base + lib + ".dll").file_size]
         if missing:
             raise ValueError("missing Mono runtime files: " + ", ".join(missing))

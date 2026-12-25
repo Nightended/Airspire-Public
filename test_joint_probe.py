@@ -294,6 +294,7 @@ test "$(cat editor)" = fixture
         project = (ios / "iOS.csproj").read_text()
         self.assertNotIn("MetadataUpdaterSupport", project)
         self.assertNotIn('Include="mscorlib"', project)
+        self.assertNotIn('Include="System.ComponentModel.TypeConverter"', project)
         self.assertNotIn("DOTNET_MODIFIABLE_ASSEMBLIES", project)
         self.assertNotIn("ModLabStartup", project)
         self.assertFalse((ios / "ModLabStartup.c").exists())
@@ -314,6 +315,7 @@ test "$(cat editor)" = fixture
         self.assertIn('<_BundlerEnvironmentVariables Include="DOTNET_MODIFIABLE_ASSEMBLIES" Value="debug" Overwrite="true"', project)
         self.assertEqual(ET.fromstring(project).findtext(".//MetadataUpdaterSupport"), "true")
         self.assertIsNotNone(ET.fromstring(project).find(".//TrimmerRootAssembly[@Include='mscorlib']"))
+        self.assertIsNotNone(ET.fromstring(project).find(".//TrimmerRootAssembly[@Include='System.ComponentModel.TypeConverter']"))
         self.assertIsNotNone(ET.fromstring(project).find("Import[@Project='ModLabStartup.targets']"))
         self.assertTrue((ios / "ModLabStartup.c").is_file())
         self.assertTrue((ios / "mono_update.py").is_file())
@@ -440,6 +442,8 @@ test "$(cat editor)" = fixture
         api = "wrong" if wrong_api else joint.sha((self.work / joint.SDK).read_bytes())
         (app / "iOS.dll").write_bytes((joint.identity()[1] + api + ("wrong" if wrong_pin else self.pin)).encode("utf-16-le"))
         if bundle == joint.MOD_LAB_BUNDLE:
+            if missing != "System.ComponentModel.TypeConverter":
+                (app / "System.ComponentModel.TypeConverter.dll").write_bytes(b"MZ converter")
             if missing != "mscorlib":
                 (app / "mscorlib.dll").write_bytes(b"MZ synthetic facade")
             (app / "runtimeconfig.bin").write_bytes(b"\x01\x36System.Reflection.Metadata.MetadataUpdater.IsSupported\x04true")
@@ -490,6 +494,11 @@ test "$(cat editor)" = fixture
             package = self.package(missing="mscorlib")
             with self.assertRaisesRegex(ValueError, "missing Mono runtime files: mscorlib"):
                 joint.verify(self.work, package)
+
+    def test_mod_lab_requires_config_converters(self):
+        with patch.dict("os.environ", AIRSPIRE_DEVICE_FAMILY="modlab"):
+            with self.assertRaisesRegex(ValueError, "missing Mono runtime files: System.ComponentModel.TypeConverter"):
+                joint.verify(self.work, self.package(missing="System.ComponentModel.TypeConverter"))
 
     def test_verify_mod_lab_has_its_own_bundle_identifier(self):
         with patch.dict("os.environ", AIRSPIRE_DEVICE_FAMILY="modlab"):
