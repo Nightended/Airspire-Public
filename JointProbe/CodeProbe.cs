@@ -38,7 +38,10 @@ internal static partial class CodeProbe
                 return;
             }
             bool ReadFlag(int mode) => (int)check.Invoke(null, new object[] { mode })! != 0;
-            log($"HARMONY native premain={startup} component={ReadFlag(1)} enabled={ReadFlag(0)}");
+            bool component = ReadFlag(1);
+            bool first = ReadFlag(0);
+            bool repeat = ReadFlag(0);
+            log($"HARMONY native premain={startup} component={component} enabled={first} repeat={repeat}");
         }
         catch (Exception error)
         {

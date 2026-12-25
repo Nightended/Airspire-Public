@@ -13,6 +13,7 @@ import zipfile
 import xml.etree.ElementTree as ET
 
 from JointProbe import incremental, joint
+from JointProbe.ModInterop import mono_update
 
 
 def framework(link=False):
@@ -313,6 +314,7 @@ test "$(cat editor)" = fixture
         self.assertEqual(ET.fromstring(project).findtext(".//MetadataUpdaterSupport"), "true")
         self.assertIsNotNone(ET.fromstring(project).find("Import[@Project='ModLabStartup.targets']"))
         self.assertTrue((ios / "ModLabStartup.c").is_file())
+        self.assertTrue((ios / "mono_update.py").is_file())
         self.assertIsNotNone(ET.parse(ios / "ModLabStartup.targets").find("Target[@BeforeTargets='_ComputeLinkNativeExecutableInputs']"))
         self.assertIn('LogicalName="AirspireHarmonyFixture.bin"', project)
         self.assertIn("AIRSPIRE_HARMONY_PROOF", project)
@@ -323,6 +325,23 @@ test "$(cat editor)" = fixture
             self.assertTrue((ios / name).exists())
         self.assertFalse((ios / "0Harmony.dll").exists())
 
+    def test_mono_query_correction_is_pinned_and_local(self):
+        fix = mono_update
+        sample = bytes(fix.SITE) + fix.OLD + b"unchanged suffix"
+        expected = bytes(fix.SITE) + fix.NEW + b"unchanged suffix"
+        with self.assertRaises(ValueError):
+            fix.corrected(sample)
+        with patch.object(fix, "SOURCE", hashlib.sha256(sample).hexdigest()):
+            with self.assertRaises(ValueError):
+                fix.corrected(sample)
+            with patch.object(fix, "RESULT", hashlib.sha256(expected).hexdigest()):
+                self.assertEqual(fix.corrected(sample), expected)
+        self.assertEqual(len(fix.NEW), len(fix.OLD))
+        fix.verify_linked(expected)
+        for bad in (sample, expected + expected, b""):
+            with self.assertRaises(ValueError):
+                fix.verify_linked(bad)
+
     @unittest.skipUnless(shutil.which("dotnet"), "MSBuild unavailable")
     def test_mod_lab_link_inputs(self):
         full = "libmono-component-hot_reload-static.a"
@@ -331,6 +350,16 @@ test "$(cat editor)" = fixture
         for name in (full, stub, obj, "other.a"):
             (self.work / name).touch()
         shutil.copyfile(joint.HERE / "ModInterop/ModLabStartup.targets", self.work / "link.targets")
+        # Exercise MSBuild selection with synthetic archives. Replace the tool
+        # only in this scratch project, keeping the production digest gate strict.
+        (self.work / "mono_update.py").write_text(
+            "import sys, pathlib\n"
+            "src, dst = map(pathlib.Path, sys.argv[1:])\n"
+            "assert src.is_file() and src.name == dst.name and src != dst\n"
+            "dst.parent.mkdir(parents=True, exist_ok=True)\n"
+            "dst.write_bytes(src.read_bytes())\n")
+        target = self.work / "link.targets"
+        target.write_text(target.read_text().replace("python3 -B", "&quot;" + sys.executable + "&quot; -B"))
         project = self.work / "test.proj"
         project.write_text("""<Project>
           <Import Project="link.targets" />
@@ -360,6 +389,7 @@ test "$(cat editor)" = fixture
                     self.assertEqual(result.returncode, 0, result.stdout)
                     selected = (self.work / "selected.txt").read_text(encoding="utf-8-sig").splitlines()
                     self.assertCountEqual([Path(p).name for p in selected], ["other.a", full, obj])
+                    self.assertIn(self.work / "obj/airspire" / full, [Path(p) for p in selected])
 
     @unittest.skipUnless(os.name == "posix" and shutil.which("cc"), "POSIX compiler required")
     def test_mod_lab_constructor_runs_before_main(self):

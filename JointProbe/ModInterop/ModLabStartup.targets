@@ -13,9 +13,13 @@
     <Message Importance="high" Text="AIRSPIRE LINK preflight full=@(_AirspireFull->Count()) stubs=@(_AirspireStub->Count()) distinct=@(_AirspireSelected->Count())" />
     <Error Code="ASP1901" Condition="'@(_AirspireSelected->Count())' != '1' Or !Exists('@(_AirspireSelected)')" Text="Expected one existing Mono Hot Reload archive. Candidates: @(_AirspireSelected)" />
     <Error Code="ASP1902" Condition="!Exists('$(MSBuildProjectDirectory)/ModLabStartup.o')" Text="Missing Mod Lab pre-main initializer." />
+    <PropertyGroup>
+      <_AirspireArchive>$(MSBuildProjectDirectory)/obj/airspire/libmono-component-hot_reload-static.a</_AirspireArchive>
+    </PropertyGroup>
+    <Exec Command="python3 -B &quot;$(MSBuildProjectDirectory)/mono_update.py&quot; &quot;@(_AirspireSelected)&quot; &quot;$(_AirspireArchive)&quot;" />
     <ItemGroup>
       <_MonoLibrary Remove="@(_AirspireStub);@(_AirspireFull)" />
-      <_MonoLibrary Include="@(_AirspireSelected)" />
+      <_MonoLibrary Include="$(_AirspireArchive)" />
     </ItemGroup>
   </Target>
   <Target Name="AirspireModLabLink" BeforeTargets="_ComputeLinkNativeExecutableInputs" DependsOnTargets="AirspireModLabPreflight">

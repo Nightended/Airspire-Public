@@ -24,20 +24,21 @@ internal static class HarmonyProof
         var scope = new AssemblyLoadContext("AirspireHarmonyProof", isCollectible: false);
         scope.Resolving += ResolveProofReference;
         using var contextual = scope.EnterContextualReflection();
-        using var harmonyFile = new MemoryStream(harmonyBytes, writable: false);
         using var targetFile = new MemoryStream(fixtureBytes, writable: false);
-        var harmony = scope.LoadFromStream(harmonyFile);
         var target = scope.LoadFromStream(targetFile);
-        if (harmony.GetName().Name != "0Harmony" || harmony.GetName().Version != new Version(2, 4, 2, 0) ||
-            target.GetName().Name != "AirspireHarmonyFixture")
+        if (target.GetName().Name != "AirspireHarmonyFixture")
             throw new InvalidDataException("Unexpected synthetic Harmony input identity.");
 
-        AppContext.SetData("MonoMod.DMDType", "cecil");
-        var scenePostfix = typeof(HarmonyProof).GetMethod(nameof(ScenePostfix))!;
-        using var host = new HarmonyUpdates(harmony, scenePostfix);
-        log("HARMONY PROOF registering synthetic metadata delta");
-        var updates = host.Register(target, fixtureBytes);
+        using var updates = new MethodDetour(target, fixtureBytes);
         var arithmetic = target.GetType("Airspire.HarmonyFixture.Arithmetic", true)!;
+        var probe = arithmetic.GetMethod("MetadataProbe")!;
+        if ((int)probe.Invoke(null, null)! != 3) throw new InvalidDataException("Unexpected metadata baseline.");
+        log("HARMONY PROOF submitting IL-only metadata update");
+        updates.ProbeConstant(probe);
+        int observed = (int)probe.Invoke(null, null)!;
+        log($"HARMONY PROOF ApplyUpdate returned, observed={observed}");
+        if (observed != 5) throw new InvalidDataException("Metadata update did not change the method result.");
+        log("HARMONY PROOF IL-only update passed 3 -> 5");
         var before = arithmetic.GetMethod("BeforeUpdate")!;
         var after = arithmetic.GetMethod("AfterUpdate")!;
         if ((int)before.Invoke(null, null)! != 7) throw new InvalidDataException("Unexpected update baseline.");
@@ -45,6 +46,14 @@ internal static class HarmonyProof
         updates.Redirect(new (MethodBase, IntPtr)[] { (before, MethodDetour.FunctionPointer(after)) });
         if ((int)before.Invoke(null, null)! != 11) throw new InvalidDataException("Direct metadata update failed.");
         log("HARMONY PROOF direct update passed 7 -> 11");
+        using var harmonyFile = new MemoryStream(harmonyBytes, writable: false);
+        var harmony = scope.LoadFromStream(harmonyFile);
+        if (harmony.GetName().Name != "0Harmony" || harmony.GetName().Version != new Version(2, 4, 2, 0))
+            throw new InvalidDataException("Unexpected Harmony identity.");
+        AppContext.SetData("MonoMod.DMDType", "cecil");
+        var scenePostfix = typeof(HarmonyProof).GetMethod(nameof(ScenePostfix))!;
+        using var host = new HarmonyUpdates(harmony, scenePostfix);
+        host.RegisterFixture(target, updates);
         var method = arithmetic.GetMethod("Sum")!;
         // The generated replacement must resolve a type that exists only in the same load context.
         var offset = Activator.CreateInstance(target.GetType("Airspire.HarmonyFixture.Offset", true)!)!;

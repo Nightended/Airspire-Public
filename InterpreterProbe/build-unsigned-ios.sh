@@ -162,6 +162,7 @@ app="${apps[0]}"
 if [[ -n "${AIRSPIRE_JOINT_DIR:-}" ]]; then
     stage=joint-embed
     if [[ "$AIRSPIRE_DEVICE_FAMILY" == modlab ]]; then
+        python3 -B iOS/mono_update.py --verify "$app/iOS"
         LC_ALL=C grep -aFq 'AIRSPIRE_MONO_PREMAIN' "$app/iOS" || fail 'Missing Mod Lab constructor marker'
         LC_ALL=C grep -aFq 'Metadata update enabled for debuggable assemblies' "$app/iOS" || fail 'Missing full Hot Reload implementation'
     fi

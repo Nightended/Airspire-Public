@@ -72,6 +72,21 @@ internal sealed class MethodDetour : IDisposable
     /// </summary>
     /// <param name="redirects">Each target comes from <see cref="FunctionPointer"/> and takes the source's arguments, <c>this</c> first.</param>
     public void Redirect(IReadOnlyList<(MethodBase Source, IntPtr Target)> redirects)
+        => Apply(redirects, null);
+
+    // An ordinary IL body with no generated method, function pointer or calli.
+    internal void ProbeConstant(MethodInfo method)
+    {
+        Check(method);
+        if (_assembly.GetName().Name != "AirspireHarmonyFixture" ||
+            method.DeclaringType?.FullName != "Airspire.HarmonyFixture.Arithmetic" ||
+            method.Name != "MetadataProbe" || !method.IsStatic ||
+            method.ReturnType != typeof(int) || method.GetParameters().Length != 0)
+            throw new InvalidDataException("Expected the embedded metadata probe.");
+        Apply(Array.Empty<(MethodBase, IntPtr)>(), method);
+    }
+
+    private void Apply(IReadOnlyList<(MethodBase Source, IntPtr Target)> redirects, MethodInfo? probe)
     {
         foreach (var (source, _) in redirects) Check(source);
         if (redirects.Select(r => r.Source.MetadataToken).Distinct().Count() != redirects.Count)
@@ -119,7 +134,19 @@ internal sealed class MethodDetour : IDisposable
                 body.Offset, FirstParameter(handle));
             methods.Add(handle);
         }
-        if (redirects.Count == 0)
+        if (probe != null)
+        {
+            var handle = (MethodDefinitionHandle)MetadataTokens.EntityHandle(probe.MetadataToken);
+            var definition = _baseline.GetMethodDefinition(handle);
+            var body = bodies.AddMethodBody(2, maxStack: 1, exceptionRegionCount: 0,
+                hasSmallExceptionRegions: true, localVariablesSignature: default, attributes: MethodBodyAttributes.None);
+            new BlobWriter(body.Instructions).WriteBytes(new byte[] { 0x1b, 0x2a }); // ldc.i4.5; ret
+            metadata.AddMethodDefinition(definition.Attributes, definition.ImplAttributes,
+                metadata.GetOrAddString(_baseline.GetString(definition.Name)),
+                metadata.GetOrAddBlob(_baseline.GetBlobBytes(definition.Signature)), body.Offset, FirstParameter(handle));
+            methods.Add(handle);
+        }
+        else if (redirects.Count == 0)
         {
             metadata.AddStandaloneSignature(metadata.GetOrAddBlob(new byte[] { 0x00, 0x00, 0x01 })); // static, no arguments, void
             signatures.Add(MetadataTokens.StandaloneSignatureHandle(++signatureRows));

@@ -200,7 +200,7 @@ def stage_host(work, ios):
         for name in ("DllModAudit.cs", "LocalMods.cs", "InputCheck.cs"):
             shutil.copyfile(HERE / name, ios / name)
         shutil.copyfile(work / "harmony-fixture" / "AirspireHarmonyFixture.dll", ios / "AirspireHarmonyFixture.bin")
-        for name in ("ModLabStartup.c", "ModLabStartup.targets"):
+        for name in ("ModLabStartup.c", "ModLabStartup.targets", "mono_update.py"):
             shutil.copyfile(HERE / "ModInterop" / name, ios / name)
         # Keep SDK startup settings as a fallback to the pre-main constructor.
         roots += ('<EmbeddedResource Include="AirspireHarmonyFixture.bin" LogicalName="AirspireHarmonyFixture.bin" />'

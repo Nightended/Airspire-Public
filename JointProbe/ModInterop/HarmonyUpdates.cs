@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
@@ -17,6 +18,7 @@ internal sealed class HarmonyUpdates : IDisposable
     private readonly AssemblyLoadContext _scope;
     private readonly PackedScenePostfix? _scenePostfix;
     private readonly Dictionary<Assembly, MethodDetour> _targets = new();
+    private MethodDetour? _borrowedFixture;
     private readonly Dictionary<(Module, int, Type?), (MethodBase Method, MethodBody? Body)> _originals = new();
     private readonly Dictionary<MethodBase, MethodInfo> _pending = new();
     private readonly int _thread = Environment.CurrentManagedThreadId;
@@ -38,7 +40,7 @@ internal sealed class HarmonyUpdates : IDisposable
         Bind("RouteCompiledPostfix", (Func<MethodBase, object, MethodInfo?>)RouteCompiledPostfix);
     }
 
-    internal MethodDetour Register(Assembly assembly, byte[] image)
+    internal void Register(Assembly assembly, byte[] image)
     {
         CheckThread();
         if (assembly == PackedScenePostfix.Target.Module.Assembly)
@@ -49,9 +51,18 @@ internal sealed class HarmonyUpdates : IDisposable
         {
             updates.Redirect(Array.Empty<(MethodBase, IntPtr)>());
             _targets.Add(assembly, updates);
-            return updates;
         }
         catch { updates.Dispose(); throw; }
+    }
+
+    internal void RegisterFixture(Assembly assembly, MethodDetour updates)
+    {
+        CheckThread();
+        if (assembly.GetName().Name != "AirspireHarmonyFixture")
+            throw new InvalidDataException("Expected the synthetic fixture.");
+        updates.Check(assembly.GetType("Airspire.HarmonyFixture.Arithmetic", true)!.GetMethod("MetadataProbe")!);
+        _targets.Add(assembly, updates);
+        _borrowedFixture = updates;
     }
 
     private void Bind(string name, Delegate? handler) =>
@@ -131,7 +142,8 @@ internal sealed class HarmonyUpdates : IDisposable
     {
         _scenePostfix?.Dispose();
         foreach (string name in new[] { "Apply", "Batch", "Identity", "Body", "LoadGeneratedAssembly", "RouteCompiledPostfix" }) Bind(name, null);
-        foreach (var target in _targets.Values) target.Dispose();
+        foreach (var target in _targets.Values)
+            if (target != _borrowedFixture) target.Dispose();
         _targets.Clear();
         _pending.Clear();
         _originals.Clear();

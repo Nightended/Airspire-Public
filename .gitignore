@@ -119,6 +119,7 @@
 !/JointProbe/ModInterop/*.csproj
 !/JointProbe/ModInterop/ModLabStartup.c
 !/JointProbe/ModInterop/ModLabStartup.targets
+!/JointProbe/ModInterop/mono_update.py
 !/JointProbe/ModTextures.cs
 !/JointProbe/DiagnosticZip.cs
 !/JointProbe/RoundNode.cs

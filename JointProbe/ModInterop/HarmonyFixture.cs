@@ -5,6 +5,9 @@ namespace Airspire.HarmonyFixture;
 public static class Arithmetic
 {
     [MethodImpl(MethodImplOptions.NoInlining)]
+    public static int MetadataProbe() => 3;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public static int BeforeUpdate() => 7;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
