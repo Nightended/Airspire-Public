@@ -11,6 +11,19 @@ namespace Airspire.ModInterop;
 
 internal static class HarmonyProof
 {
+    // Harmony creates HarmonySharedState dynamically with a classic mscorlib
+    // reference. Resolve it through the same context before invoking Patch().
+    internal static void CheckSharedStateReferences(AssemblyLoadContext scope, Action<string> log)
+    {
+        const string identity = "mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089";
+        log("HARMONY resolving mscorlib for shared state");
+        var facade = scope.LoadFromAssemblyName(new AssemblyName(identity));
+        foreach (var type in new[] { typeof(object), typeof(byte), typeof(MethodBase), typeof(System.Collections.Generic.Dictionary<,>) })
+            if (facade.GetType(type.FullName!, throwOnError: true) != type)
+                throw new TypeLoadException("Unexpected Harmony type identity: " + type.FullName);
+        log("HARMONY shared state references OK / " + facade.FullName);
+    }
+
     [System.Diagnostics.CodeAnalysis.DynamicDependency(
         System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.PublicMethods, typeof(HarmonyProof))]
     internal static string Run(byte[] harmonyBytes, byte[] fixtureBytes, Action<string> log, bool requireInterpreter)
@@ -46,6 +59,7 @@ internal static class HarmonyProof
         updates.Redirect(new (MethodBase, IntPtr)[] { (before, MethodDetour.FunctionPointer(after)) });
         if ((int)before.Invoke(null, null)! != 11) throw new InvalidDataException("Direct metadata update failed.");
         log("HARMONY PROOF direct update passed 7 -> 11");
+        CheckSharedStateReferences(scope, log);
         using var harmonyFile = new MemoryStream(harmonyBytes, writable: false);
         var harmony = scope.LoadFromStream(harmonyFile);
         if (harmony.GetName().Name != "0Harmony" || harmony.GetName().Version != new Version(2, 4, 2, 0))

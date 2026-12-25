@@ -293,6 +293,7 @@ test "$(cat editor)" = fixture
         self.assertFalse((ios / "DllModLaunch.cs").exists())
         project = (ios / "iOS.csproj").read_text()
         self.assertNotIn("MetadataUpdaterSupport", project)
+        self.assertNotIn('Include="mscorlib"', project)
         self.assertNotIn("DOTNET_MODIFIABLE_ASSEMBLIES", project)
         self.assertNotIn("ModLabStartup", project)
         self.assertFalse((ios / "ModLabStartup.c").exists())
@@ -312,6 +313,7 @@ test "$(cat editor)" = fixture
         project = (ios / "iOS.csproj").read_text()
         self.assertIn('<_BundlerEnvironmentVariables Include="DOTNET_MODIFIABLE_ASSEMBLIES" Value="debug" Overwrite="true"', project)
         self.assertEqual(ET.fromstring(project).findtext(".//MetadataUpdaterSupport"), "true")
+        self.assertIsNotNone(ET.fromstring(project).find(".//TrimmerRootAssembly[@Include='mscorlib']"))
         self.assertIsNotNone(ET.fromstring(project).find("Import[@Project='ModLabStartup.targets']"))
         self.assertTrue((ios / "ModLabStartup.c").is_file())
         self.assertTrue((ios / "mono_update.py").is_file())
@@ -438,6 +440,8 @@ test "$(cat editor)" = fixture
         api = "wrong" if wrong_api else joint.sha((self.work / joint.SDK).read_bytes())
         (app / "iOS.dll").write_bytes((joint.identity()[1] + api + ("wrong" if wrong_pin else self.pin)).encode("utf-16-le"))
         if bundle == joint.MOD_LAB_BUNDLE:
+            if missing != "mscorlib":
+                (app / "mscorlib.dll").write_bytes(b"MZ synthetic facade")
             (app / "runtimeconfig.bin").write_bytes(b"\x01\x36System.Reflection.Metadata.MetadataUpdater.IsSupported\x04true")
         joint.embed(self.work, app)
         ipa = self.work / "lab.ipa"
@@ -481,12 +485,19 @@ test "$(cat editor)" = fixture
         with self.assertRaisesRegex(ValueError, "wrong IPA device family"):
             joint.verify(self.work, package, device_family="ipad")
 
+    def test_reject_mod_lab_without_harmony_facade(self):
+        with patch.dict("os.environ", AIRSPIRE_DEVICE_FAMILY="modlab"):
+            package = self.package(missing="mscorlib")
+            with self.assertRaisesRegex(ValueError, "missing Mono runtime files: mscorlib"):
+                joint.verify(self.work, package)
+
     def test_verify_mod_lab_has_its_own_bundle_identifier(self):
         with patch.dict("os.environ", AIRSPIRE_DEVICE_FAMILY="modlab"):
             package = self.package()
         result = joint.verify(self.work, package, device_family="modlab")
         self.assertEqual(result["device_family"], [1, 2])
         self.assertEqual(result["bundle_id"], "app.airspire.jointprobe.modlab")
+        self.assertIn("mscorlib", result["retained_runtime_files"])
         with self.assertRaisesRegex(ValueError, "wrong host identity"):
             joint.verify(self.work, package, device_family="universal")
 

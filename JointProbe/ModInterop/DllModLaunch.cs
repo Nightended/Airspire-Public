@@ -111,6 +111,7 @@ internal sealed class DllModLaunch
     internal void Install(AssemblyLoadContext scope, Assembly game, byte[] gameImage, Action<string> log)
     {
         using var reflection = scope.EnterContextualReflection();
+        HarmonyProof.CheckSharedStateReferences(scope, log);
         AppContext.SetData("MonoMod.DMDType", "cecil");
         _harmony = scope.LoadFromAssemblyName(new AssemblyName("0Harmony"));
         var assemblies = _modules.Select(mod => scope.LoadFromAssemblyPath(

@@ -204,6 +204,9 @@ def stage_host(work, ios):
             shutil.copyfile(HERE / "ModInterop" / name, ios / name)
         # Keep SDK startup settings as a fallback to the pre-main constructor.
         roots += ('<EmbeddedResource Include="AirspireHarmonyFixture.bin" LogicalName="AirspireHarmonyFixture.bin" />'
+                  # HarmonySharedState is generated at runtime by Mono.Cecil.
+                  # Its classic core-library reference is invisible to ILLink.
+                  '<TrimmerRootAssembly Include="mscorlib" />'
                   '<_BundlerEnvironmentVariables Include="DOTNET_MODIFIABLE_ASSEMBLIES" Value="debug" Overwrite="true" />')
         roots += "".join(f'<TrimmerRootAssembly Include="{name}" />' for name in (
             "System.Reflection.Emit", "System.Reflection.Emit.ILGeneration", "System.Reflection.Emit.Lightweight",
@@ -393,7 +396,8 @@ def verify(work, archive, *, build_identity=None, native_pack=None, device_famil
         api = sha((work / SDK).read_bytes())
         if sha(z.read(base + SDK)) != api or api.encode("utf-16-le") not in host:
             raise ValueError("GodotSharp SDK pin mismatch")
-        missing = [lib for lib in BCL + BASELINE if base + lib + ".dll" not in files or not z.getinfo(base + lib + ".dll").file_size]
+        required = BCL + BASELINE + (("mscorlib",) if bundle == MOD_LAB_BUNDLE else ())
+        missing = [lib for lib in required if base + lib + ".dll" not in files or not z.getinfo(base + lib + ".dll").file_size]
         if missing:
             raise ValueError("missing Mono runtime files: " + ", ".join(missing))
         pack = z.read(base + "iOS.pck")
@@ -422,7 +426,7 @@ def verify(work, archive, *, build_identity=None, native_pack=None, device_famil
                 raise ValueError("engine cannot locate managed framework")
     return dict(native_plugins=native, runtime="Mono + Godot relay", label=label, lab_sha256=digest, pck_members=proofs, godotsharp_sha256=api,
                 bundle_id=bundle, device_family=family,
-                retained_runtime_files=list(BCL + BASELINE), on_device_runtime_verified=False)
+                retained_runtime_files=list(required), on_device_runtime_verified=False)
 
 
 if __name__ == "__main__":
