@@ -60,7 +60,19 @@ python -B -m JointProbe.repack_ios PUBLIC_ARTIFACT.zip LOCAL_DONOR.ipa NEW_OUTPU
 }
 ```
 
-导入会检查版本、依赖和纹理目标。启动时从已导入的 PNG 生成自己的纹理覆盖包，位于现有性能覆盖层之上。DLL、脚本、任意 PCK 和有依赖的包需要后续适配。公开构建只包含启动器和合成探针。
+导入会检查版本、依赖和纹理目标。启动时从已导入的 PNG 生成自己的纹理覆盖包，位于现有性能覆盖层之上。公开构建只包含启动器和合成探针。
+
+### DLL Mod 预检
+
+在 **本地 Mod → 检查 DLL Mod ZIP** 选择 BaseLib 或 QuickRestart 的 ZIP，可以一起检查这两项。把同名 JSON、DLL 和 PCK 放在 ZIP 根目录或各自的一层目录。检查会读取已校验的 v0.115.0 游戏程序集，报告 PE 架构、清单版本范围、依赖与直接引用的游戏类型。结果保存在 Mod Lab 的 `Airspire-DLL-Mod.txt`。检查期间只读 DLL 元数据。Mod Lab 仍以关闭 DLL Mod 执行的方式启动，现有纹理包和「关闭」选项可继续使用。
+
+BaseLib v3.4.10 与 QuickRestart 的 GitHub v1.2.1 发布包都引用 Harmony 2.4.2。后者的清单和程序集版本为 1.0.0，DLL 是纯托管 IL，但 PE 标记为 AMD64。可以用现有 .NET 9 工具链在本地生成该发布包的 AnyCPU 候选 DLL：
+
+```sh
+dotnet run --project JointProbe/MonoApi -- --quickrestart-anycpu /path/to/QuickRestart.dll /path/to/QuickRestart-AnyCPU.dll
+```
+
+转换要求作者发布包的原始 DLL，并写入新文件。它解决该包的架构标记，Harmony 的 iOS 方法替换仍需验证。QuickRestart 2.0.0 的源代码提交 `25b0ef2` 已在桌面用 .NET 9 引用、v0.115.0 游戏程序集和 BaseLib v3.4.10 编译核对。该检查使用本地编译的 DLL，未运行房间重载。
 
 ## 启动配置
 

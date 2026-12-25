@@ -1,5 +1,12 @@
 using System.Security.Cryptography;
+using Mono.Cecil;
 using STS2Mobile.Tools.Mono;
+
+if (args is ["--quickrestart-anycpu", var input, var destination])
+{
+    PrepareQuickRestart(input, destination);
+    return;
+}
 
 static void Pin(string path, string sha)
 {
@@ -14,3 +21,31 @@ Console.WriteLine(GodotSharpRewrites.StripFunctionPointerModifiers(source, strip
 Console.WriteLine(GodotSharpRewrites.RewriteCallables(stripped, output));
 Console.WriteLine(GodotSharpRewrites.Verify(output));
 Pin(output, "763ebdbaf2f51a32326d13b3f01117c583928036dafe371a4feb5540d9070728");
+
+// Only the unsigned managed DLL from the author's GitHub v1.2.1 release.
+// The local output is a candidate for a later runtime test.
+static void PrepareQuickRestart(string input, string destination)
+{
+    const string expected = "2117BD23634934D5C6DBF57301148BCB6C8E20BA0340F7A8C4CBB9D9567BB515";
+    using var source = File.OpenRead(input);
+    if (source.Length != 14336 || Convert.ToHexString(SHA256.HashData(source)) != expected)
+        throw new InvalidDataException("Expected the original QuickRestart.dll from release v1.2.1.");
+    source.Position = 0;
+    using var module = ModuleDefinition.ReadModule(source);
+    if (module.Kind != ModuleKind.Dll || module.Assembly.Name.Name != "QuickRestart" ||
+        module.Assembly.Name.HasPublicKey || module.Attributes != ModuleAttributes.ILOnly ||
+        module.Architecture != TargetArchitecture.AMD64)
+        throw new InvalidDataException("Unexpected QuickRestart assembly identity or architecture.");
+    module.Architecture = TargetArchitecture.I386; // ILOnly without Required32Bit is AnyCPU.
+    using var packed = new MemoryStream();
+    module.Write(packed);
+    packed.Position = 0;
+    using (var result = ModuleDefinition.ReadModule(packed))
+        if (result.Architecture != TargetArchitecture.I386 || result.Attributes != ModuleAttributes.ILOnly ||
+            result.Assembly.Name.FullName != module.Assembly.Name.FullName || result.Mvid != module.Mvid)
+            throw new InvalidDataException("Unexpected output assembly.");
+    packed.Position = 0;
+    using var outputFile = new FileStream(destination, FileMode.CreateNew, FileAccess.Write);
+    packed.CopyTo(outputFile);
+    Console.WriteLine("Prepared QuickRestart.dll as AnyCPU; runtime execution remains unverified.");
+}

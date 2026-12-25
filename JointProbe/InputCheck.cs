@@ -26,6 +26,22 @@ internal static class InputCheck
     };
 
     internal static IEnumerator<string> Start(string documents) => Scan(documents, Windows).GetEnumerator();
+
+    internal static FileStream OpenPinnedGameAssembly(string documents)
+    {
+        string root = Path.Combine(documents, ActiveFolder);
+        var (size, digest) = Windows[1];
+        InspectFile(root, Names[1], size);
+        var input = File.OpenRead(Path.Combine(root, Names[1]));
+        try
+        {
+            if (input.Length != size || !Convert.ToHexString(SHA256.HashData(input)).Equals(digest, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Game assembly verification failed.");
+            input.Position = 0;
+            return input;
+        }
+        catch { input.Dispose(); throw; }
+    }
     internal static BackgroundInputScan StartBackground(string documents, string? replacement = null) =>
         new(Scan(documents, Windows, replacement));
 

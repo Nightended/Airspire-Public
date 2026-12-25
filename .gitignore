@@ -107,6 +107,7 @@
 !/JointProbe/TouchAssist.cs
 !/JointProbe/TouchConfirmation.cs
 !/JointProbe/LocalMods.cs
+!/JointProbe/DllModAudit.cs
 !/JointProbe/ModTextures.cs
 !/JointProbe/DiagnosticZip.cs
 !/JointProbe/RoundNode.cs

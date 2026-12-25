@@ -625,7 +625,8 @@ public partial class ManagedProbe : Control
             status.Text = L("Next launch Mod") + "   " + (_launchMod ?? L("Off"));
             ShowHomeStatus();
         });
-        AddActionButton(content, "Import Mod ZIP", () => {
+        void PickMod(bool auditDll)
+        {
             if (OS.HasFeature("ios"))
             {
                 try
@@ -633,7 +634,8 @@ public partial class ManagedProbe : Control
                     string staging = SaveZip.CreatePickerStaging(root);
                     page.Hide();
                     page.QueueFree();
-                    BeginDocumentPicker(DocumentOperation.ModImport, Path.Combine(staging, LocalMods.ImportName));
+                    BeginDocumentPicker(DocumentOperation.ModImport,
+                        Path.Combine(staging, auditDll ? DllModAudit.PickerName : LocalMods.ImportName));
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
@@ -646,11 +648,13 @@ public partial class ManagedProbe : Control
                 Title = L("Choose a Mod ZIP.")
             };
             dialog.AddFilter("*.zip", "ZIP");
-            dialog.FileSelected += path => { page.Hide(); page.QueueFree(); ImportMod(path, staged: false); };
+            dialog.FileSelected += path => { page.Hide(); page.QueueFree(); ReadModZip(path, staged: false, auditDll); };
             dialog.Canceled += dialog.QueueFree;
             page.AddChild(dialog);
             dialog.PopupCentered(new Vector2I(590, 390));
-        });
+        }
+        AddActionButton(content, "Import Mod ZIP", () => PickMod(auditDll: false));
+        AddActionButton(content, "Check DLL Mod ZIP", () => PickMod(auditDll: true));
         status.Text = _language.Detail(_modMessage);
         content.AddChild(status);
         page.Confirmed += page.QueueFree;
@@ -660,18 +664,26 @@ public partial class ManagedProbe : Control
         page.PopupCentered();
     }
 
-    private void ImportMod(string path, bool staged)
+    private void ReadModZip(string path, bool staged, bool auditDll)
     {
         string root = ProjectSettings.GlobalizePath("user://");
         string documents = OS.GetEnvironment("AIRSPIRE_DOCUMENTS");
+        var api = typeof(Node).Assembly.GetName().Version;
         StartLocalOperation(() => {
             try
             {
+                if (auditDll)
+                {
+                    var check = DllModAudit.Inspect(path, documents, api,
+                        System.Reflection.Metadata.MetadataUpdater.IsSupported);
+                    DllModAudit.Publish(documents, check.Report);
+                    return "DLL Mod inspection complete. Execution is disabled.\n" + check.Modules + "\n" + DllModAudit.ReportName;
+                }
                 string name = LocalMods.Install(root, path, mod => ModTextures.ValidateTargets(documents, mod));
                 return "Mod imported. Select it for the next launch.\n" + name;
             }
             finally { if (staged) SaveZip.RemoveTemporaryZip(path); }
-        }, modImport: true);
+        }, modOperation: true, auditDll: auditDll);
     }
 
     private void ShowLaunchConfigs(AcceptDialog page = null)
@@ -832,14 +844,15 @@ public partial class ManagedProbe : Control
     }
 
     private void StartLocalOperation(Func<string> operation, Action<string> onSuccess = null, bool diagnostic = false,
-        bool modImport = false)
+        bool modOperation = false, bool auditDll = false)
     {
         _localFiles.Disabled = _check.Disabled = _packButton.Disabled = true;
         _presets.Disabled = true;
         _languageChoice.Disabled = true;
-        _returnToMods = modImport;
-        _status.Text = L(modImport ? "Checking Mod package..." : diagnostic ? "Preparing diagnostic ZIP..." : "Working with local saves...");
-        _localFailureLabel = modImport ? "Mod import failed" : diagnostic ? "Diagnostic export failed" : "Save operation failed";
+        _returnToMods = modOperation;
+        _status.Text = L(modOperation ? "Checking Mod package..." : diagnostic ? "Preparing diagnostic ZIP..." : "Working with local saves...");
+        _localFailureLabel = auditDll ? "DLL Mod inspection failed" :
+            modOperation ? "Mod import failed" : diagnostic ? "Diagnostic export failed" : "Save operation failed";
         _onLocalSuccess = onSuccess;
         _localOperation = Task.Run(operation);
     }
@@ -1130,7 +1143,8 @@ public partial class ManagedProbe : Control
         _localFiles.Disabled = _presets.Disabled = _check.Disabled = _packButton.Disabled = _languageChoice.Disabled = false;
         if (_pickerOperation == DocumentOperation.ModImport)
         {
-            if (status == PickerStatus.Ready) ImportMod(path, staged: true);
+            if (status == PickerStatus.Ready)
+                ReadModZip(path, staged: true, Path.GetFileName(path) == DllModAudit.PickerName);
             else
             {
                 SaveZip.RemoveTemporaryZip(path);
