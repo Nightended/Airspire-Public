@@ -183,6 +183,7 @@ class JointTest(unittest.TestCase):
         self.assertEqual(info["UIDeviceFamily"], [1, 2])
         self.assertEqual(info["CFBundleDisplayName"], "Airspire Test")
         self.assertIn("application/targeted_device_family=2", (godot / "export_presets.cfg").read_text())
+        self.assertFalse((ios / "PackedScenePostfix.cs").exists())
 
     def test_mod_lab_stages_only_the_synthetic_method_update_target(self):
         ios = self.work / "ios"
@@ -202,6 +203,7 @@ class JointTest(unittest.TestCase):
         self.assertIn("AIRSPIRE_HARMONY_PROOF", project)
         self.assertEqual((ios / "AirspireHarmonyFixture.bin").read_bytes(), b"MZ synthetic fixture")
         self.assertTrue((ios / "HarmonyUpdates.cs").exists())
+        self.assertTrue((ios / "PackedScenePostfix.cs").exists())
         self.assertFalse((ios / "0Harmony.dll").exists())
 
     def package(self, wrong_pin=False, leak=False, broken_link=False, missing=None, wrong_api=False, engine_family=None):

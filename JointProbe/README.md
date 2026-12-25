@@ -84,11 +84,11 @@ Mod Lab 可以独立测试 Harmony 的方法替换。提取 [Lib.Harmony 2.4.2](
 dotnet run --project JointProbe/MonoApi -- --harmony-update /path/to/0Harmony.dll /path/to/Airspire-Harmony.bin
 ```
 
-将当前源码生成的输出放入同版本 Mod Lab 的应用目录，在 **本地 Mod → 验证 Harmony 解释器** 运行。探针先检查 Mono 是否支持元数据更新，再验证生成的补丁能否解析隔离程序集中的参数类型，并在依次应用后缀和前缀时把返回值从 `6` 改成 `18`、`24`。结果写入 `Airspire-Code.txt`。运行完毕后彻底退出，再打开 Mod Lab 启动游戏。
+将当前源码生成的输出放入同版本 Mod Lab 的应用目录，在 **本地 Mod → 验证 Harmony 解释器** 运行。探针验证 Mono 元数据更新、生成的补丁能否解析隔离程序集，以及依次应用后缀和前缀后返回值能否从 `6` 改为 `18`、`24`。它还会通过 `PackedScene.Instantiate` 的编译期入口替换合成场景的根节点，撤回补丁后再检查原节点。结果写入 `Airspire-Code.txt`。运行完毕后彻底退出，再打开 Mod Lab 启动游戏。
 
 探针只登记自制程序集为可替换目标。真实 DLL Mod 的启动仍须验证 iOS Mono 的跨线程元数据更新和游戏的 Mod 加载流程，目前继续禁用 DLL Mod 执行。方法替换和 Harmony 改写沿用上游的 MIT 许可。[上游实现](https://github.com/MikeMikerson/sts2-ios-launcher-public/tree/1213253b8862d4c7b220351d63b2dc0f2a7ef601) · [许可](ModInterop/LICENSE)
 
-Windows .NET 9 的桌面验证中，生成的补丁组件改为与 Harmony 共用程序集加载上下文后，BaseLib v3.4.10 的批量补丁从 108 项失败降至 1 项失败，共 288 项成功。剩余一项要求替换共享 GodotSharp 中的 `PackedScene.Instantiate`，该程序集超出了方法替换的登记范围。QuickRestart 2.0.0 在同一测试中登记了 4 个补丁目标。此前使用原版 Harmony 单独调用其重载方法时，独立测试档恢复至同一战斗坐标，血量从 73 恢复至 80。无界面测试在重载断言通过后报告了退出异常，暂停菜单按钮和持续游玩仍待验证。
+Mod Lab 在构建时为 `PackedScene.Instantiate` 加入后缀入口。Harmony 只将宿主指定的后缀交给这个入口，共享 GodotSharp 继续使用原生实例化调用。Windows .NET 9 验证 BaseLib v3.4.10 的 289 项批量补丁全部成功，并经 BaseLib 节点工厂将合成场景根节点从 `Control` 转换成 `Label`。QuickRestart 2.0.0 登记了 4 个补丁目标。此前使用原版 Harmony 单独调用其重载方法时，独立测试档恢复至同一战斗坐标，血量从 73 恢复至 80。无界面测试在重载断言通过后报告了退出异常，暂停菜单按钮和持续游玩仍待验证。
 
 ## 启动配置
 

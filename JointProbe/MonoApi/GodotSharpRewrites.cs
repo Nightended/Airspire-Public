@@ -210,6 +210,45 @@ public static class GodotSharpRewrites
         });
     }
 
+    // Leave the native scene call in the AOT API. An optional managed postfix can
+    // replace the returned root before either generic Instantiate overload casts it.
+    public static void AddScenePostfix(string input, string output)
+    {
+        using var module = ModuleDefinition.ReadModule(input);
+        var scene = module.GetType("Godot.PackedScene");
+        var instantiate = scene.Methods.Single(m => m.Name == "Instantiate" && !m.HasGenericParameters &&
+            m.HasThis && m.HasBody && m.ReturnType.FullName == "Godot.Node" &&
+            m.Parameters.Count == 1 && m.Parameters[0].ParameterType.FullName == "Godot.PackedScene/GenEditState");
+        var node = instantiate.ReturnType;
+        var open = new TypeReference("System", "Func`3", module, module.TypeSystem.CoreLibrary);
+        for (int i = 0; i < 3; i++) open.GenericParameters.Add(new GenericParameter(open));
+        var callback = new GenericInstanceType(open) { GenericArguments = { scene, node, node } };
+        var field = new FieldDefinition("AirspireInstantiatePostfix", FieldAttributes.Public | FieldAttributes.Static, callback);
+        scene.Fields.Add(field);
+        var invoke = new MethodReference("Invoke", open.GenericParameters[2], callback) { HasThis = true };
+        invoke.Parameters.Add(new ParameterDefinition(open.GenericParameters[0]));
+        invoke.Parameters.Add(new ParameterDefinition(open.GenericParameters[1]));
+
+        var il = instantiate.Body.GetILProcessor();
+        var result = new VariableDefinition(node);
+        instantiate.Body.Variables.Add(result);
+        var exit = instantiate.Body.Instructions.Single(i => i.OpCode == OpCodes.Ret);
+        var dispatch = il.Create(OpCodes.Ldarg_0);
+        exit.OpCode = OpCodes.Stloc;
+        exit.Operand = result;
+        il.Emit(OpCodes.Ldsfld, field);
+        il.Emit(OpCodes.Dup);
+        il.Emit(OpCodes.Brtrue, dispatch);
+        il.Emit(OpCodes.Pop);
+        il.Emit(OpCodes.Ldloc, result);
+        il.Emit(OpCodes.Ret);
+        il.Append(dispatch);
+        il.Emit(OpCodes.Ldloc, result);
+        il.Emit(OpCodes.Callvirt, invoke);
+        il.Emit(OpCodes.Ret);
+        module.Write(output);
+    }
+
     private static bool CallsRegister(MethodDefinition method) =>
         method.Body.Instructions.Any(i => i.OpCode == OpCodes.Call
             && i.Operand is MethodReference { Name: "Register" } target

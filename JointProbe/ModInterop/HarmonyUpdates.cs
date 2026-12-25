@@ -15,28 +15,33 @@ internal sealed class HarmonyUpdates : IDisposable
 {
     private readonly Type _hooks;
     private readonly AssemblyLoadContext _scope;
+    private readonly PackedScenePostfix? _scenePostfix;
     private readonly Dictionary<Assembly, MethodDetour> _targets = new();
     private readonly Dictionary<(Module, int, Type?), (MethodBase Method, MethodBody? Body)> _originals = new();
     private readonly Dictionary<MethodBase, MethodInfo> _pending = new();
     private readonly int _thread = Environment.CurrentManagedThreadId;
     private int _batches;
 
-    internal HarmonyUpdates(Assembly harmony)
+    internal HarmonyUpdates(Assembly harmony, MethodInfo? scenePostfix = null)
     {
         if (!MetadataUpdater.IsSupported)
             throw new NotSupportedException("Mono metadata updates are unavailable.");
         _hooks = harmony.GetType("HarmonyLib.HostDetour", throwOnError: true)!;
         _scope = AssemblyLoadContext.GetLoadContext(harmony) ?? throw new InvalidOperationException("Missing Harmony load context.");
+        if (scenePostfix != null) _scenePostfix = new PackedScenePostfix(scenePostfix);
         Bind("Apply", (Action<MethodBase, MethodBase>)Apply);
         Bind("Batch", (Action<bool>)Batch);
         Bind("Identity", (Func<MethodBase, MethodBase>)(method => Original(method).Method));
         Bind("Body", (Func<MethodBase, MethodBody?>)(method => Original(method).Body));
         Bind("LoadGeneratedAssembly", (Func<Stream, Assembly>)LoadGeneratedAssembly);
+        Bind("RouteCompiledPostfix", (Func<MethodBase, object, MethodInfo?>)RouteCompiledPostfix);
     }
 
     internal void Register(Assembly assembly, byte[] image)
     {
         CheckThread();
+        if (assembly == PackedScenePostfix.Target.Module.Assembly)
+            throw new NotSupportedException("Shared GodotSharp is outside the metadata update scope.");
         if (_targets.ContainsKey(assembly)) throw new InvalidOperationException("Duplicate method-update target.");
         var updates = new MethodDetour(assembly, image);
         try
@@ -69,6 +74,12 @@ internal sealed class HarmonyUpdates : IDisposable
         }
         stream.Position = 0;
         return _scope.LoadFromStream(stream);
+    }
+
+    private MethodInfo? RouteCompiledPostfix(MethodBase method, object patches)
+    {
+        CheckThread();
+        return _scenePostfix?.Route(method, patches);
     }
 
     private void Apply(MethodBase method, MethodBase replacement)
@@ -109,7 +120,8 @@ internal sealed class HarmonyUpdates : IDisposable
 
     public void Dispose()
     {
-        foreach (string name in new[] { "Apply", "Batch", "Identity", "Body", "LoadGeneratedAssembly" }) Bind(name, null);
+        _scenePostfix?.Dispose();
+        foreach (string name in new[] { "Apply", "Batch", "Identity", "Body", "LoadGeneratedAssembly", "RouteCompiledPostfix" }) Bind(name, null);
         foreach (var target in _targets.Values) target.Dispose();
         _targets.Clear();
         _pending.Clear();

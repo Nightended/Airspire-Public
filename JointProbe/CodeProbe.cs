@@ -28,7 +28,7 @@ internal static partial class CodeProbe
             throw new InvalidDataException("Restart Mod Lab before the Harmony proof.");
         // Only the deterministic output of the pinned NuGet Harmony rewriter.
         var harmony = Read(Path.Combine(documents, "Airspire-Harmony.bin"), 2331136,
-            "0d111ee81ac8ab7a6c21e8303a6c2599c3520accb6eaa36e45b43840cba12ed2");
+            "594cfdfe627bc3b7c3f2f24bb41396842d1b6ac2e0937a6b12f571526ddc6f89");
         using var source = typeof(CodeProbe).Assembly.GetManifestResourceStream("AirspireHarmonyFixture.bin")
             ?? throw new InvalidDataException("Missing synthetic Harmony fixture.");
         var fixture = new byte[checked((int)source.Length)];

@@ -195,7 +195,7 @@ def stage_host(work, ios):
         <MtouchInterpreter>all,-GodotSharp,-AirspireManagedProbe,-iOS</MtouchInterpreter>
     </PropertyGroup></Project>""")
     if device_target()[0] == MOD_LAB_BUNDLE:
-        for name in ("MethodDetour.cs", "HarmonyUpdates.cs", "HarmonyProof.cs"):
+        for name in ("MethodDetour.cs", "HarmonyUpdates.cs", "HarmonyProof.cs", "PackedScenePostfix.cs"):
             shutil.copyfile(HERE / "ModInterop" / name, ios / name)
         shutil.copyfile(work / "harmony-fixture" / "AirspireHarmonyFixture.dll", ios / "AirspireHarmonyFixture.bin")
         roots += ('<EmbeddedResource Include="AirspireHarmonyFixture.bin" LogicalName="AirspireHarmonyFixture.bin" />'

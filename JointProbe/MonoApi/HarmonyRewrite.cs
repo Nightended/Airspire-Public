@@ -148,6 +148,7 @@ internal static class HarmonyRewrite
 
         ImporterModifiers.Add(module);
         LoadGeneratedAssembliesInHost(module, host, func);
+        RouteCompiledPostfix(module, host, methodBase);
 
         // Harmony gives a replacement's parameters the original's attributes but not their default values, so under MonoMod's Cecil
         // generator a parameter is flagged as having a default with none stored. Mono's reflection aborts the process on that, for
@@ -247,5 +248,32 @@ internal static class HarmonyRewrite
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Callvirt, invoke);
         il.Emit(OpCodes.Ret);
+    }
+
+    private static void RouteCompiledPostfix(ModuleDefinition module, TypeDefinition host, TypeReference methodBase)
+    {
+        var functions = module.GetType("HarmonyLib.PatchFunctions");
+        var update = functions.Methods.Single(m => m.Name == "UpdateWrapper" && m.IsStatic &&
+            m.Parameters.Count == 2 && m.Parameters[0].ParameterType.FullName == methodBase.FullName &&
+            m.Parameters[1].ParameterType.FullName == "HarmonyLib.PatchInfo" &&
+            m.ReturnType.FullName == "System.Reflection.MethodInfo");
+        var open = new TypeReference("System", "Func`3", module, module.TypeSystem.CoreLibrary);
+        for (int i = 0; i < 3; i++) open.GenericParameters.Add(new GenericParameter(open));
+        var callback = open.MakeGenericInstanceType(methodBase, module.TypeSystem.Object, update.ReturnType);
+        var route = new FieldDefinition("RouteCompiledPostfix", FieldAttributes.Public | FieldAttributes.Static, callback);
+        host.Fields.Add(route);
+        var invoke = new MethodReference("Invoke", open.GenericParameters[2], callback) { HasThis = true };
+        invoke.Parameters.Add(new ParameterDefinition(open.GenericParameters[0]));
+        invoke.Parameters.Add(new ParameterDefinition(open.GenericParameters[1]));
+
+        // When the host recognizes this exact patch, return the original entry point
+        // with its AOT callback set. Other targets use Harmony's replacement path.
+        var il = update.Body.GetILProcessor();
+        var start = update.Body.Instructions[0];
+        var fallback = il.Create(OpCodes.Pop);
+        foreach (var instruction in new[] { il.Create(OpCodes.Ldsfld, route), il.Create(OpCodes.Ldarg_0),
+            il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Callvirt, invoke), il.Create(OpCodes.Dup),
+            il.Create(OpCodes.Brfalse, fallback), il.Create(OpCodes.Ret), fallback })
+            il.InsertBefore(start, instruction);
     }
 }

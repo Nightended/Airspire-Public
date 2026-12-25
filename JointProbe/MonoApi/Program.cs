@@ -22,11 +22,18 @@ static void Pin(string path, string sha)
 var source = Path.Combine(args[0], "AirspireBindings.bin");
 var stripped = Path.Combine(args[0], "stripped.dll");
 var output = Path.Combine(args[0], "GodotSharp.dll");
+bool modLab = Environment.GetEnvironmentVariable("AIRSPIRE_DEVICE_FAMILY") == "modlab";
+var callables = modLab ? Path.Combine(args[0], "callables.dll") : output;
 Pin(source, "0e4897ecdfb31456a97c7d8028dfb8d7dbdc632e2f73fc9b438d7b266a139289");
 Console.WriteLine(GodotSharpRewrites.StripFunctionPointerModifiers(source, stripped));
-Console.WriteLine(GodotSharpRewrites.RewriteCallables(stripped, output));
+Console.WriteLine(GodotSharpRewrites.RewriteCallables(stripped, callables));
+Pin(callables, "763ebdbaf2f51a32326d13b3f01117c583928036dafe371a4feb5540d9070728");
+if (modLab)
+{
+    GodotSharpRewrites.AddScenePostfix(callables, output);
+    Pin(output, "ef38e3d116e8af822ceab56571a6f30bbe8a7b5c8c78ed065191e43b3977877f");
+}
 Console.WriteLine(GodotSharpRewrites.Verify(output));
-Pin(output, "763ebdbaf2f51a32326d13b3f01117c583928036dafe371a4feb5540d9070728");
 
 // Only the unsigned managed DLL from the author's GitHub v1.2.1 release.
 // The local output is a candidate for a later runtime test.
