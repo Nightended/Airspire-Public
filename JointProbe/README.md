@@ -66,7 +66,7 @@ python -B -m JointProbe.repack_ios PUBLIC_ARTIFACT.zip LOCAL_DONOR.ipa NEW_OUTPU
 
 ### DLL Mod 预检
 
-在 **本地 Mod → 检查 DLL Mod ZIP** 选择 BaseLib 或 QuickRestart 的 ZIP，可以一起检查这两项。把同名 JSON、DLL 和 PCK 放在 ZIP 根目录或各自的一层目录。检查会读取已校验的 v0.115.0 游戏程序集，报告 PE 架构、清单版本范围、依赖与直接引用的游戏类型。结果保存在 Mod Lab 的 `Airspire-DLL-Mod.txt`。检查期间只读 DLL 元数据。Mod Lab 仍以关闭 DLL Mod 执行的方式启动，现有纹理包和「关闭」选项可继续使用。
+在 **本地 Mod → 检查 DLL Mod ZIP** 选择 BaseLib 或 QuickRestart 的 ZIP，可以一起检查这两项。把同名 JSON、DLL 和 PCK 放在 ZIP 根目录或各自的一层目录。检查会读取已校验的 v0.115.0 游戏程序集，报告 PE 架构、清单版本范围、依赖与直接引用的游戏类型。结果保存在 Mod Lab 的 `Airspire-DLL-Mod.txt`。该操作只读 DLL 元数据。
 
 BaseLib v3.4.10 与 QuickRestart 的 GitHub v1.2.1 发布包都引用 Harmony 2.4.2。后者的清单和程序集版本为 1.0.0，DLL 是纯托管 IL，但 PE 标记为 AMD64。可以用现有 .NET 9 工具链在本地生成该发布包的 AnyCPU 候选 DLL：
 
@@ -76,6 +76,25 @@ dotnet run --project JointProbe/MonoApi -- --quickrestart-anycpu /path/to/QuickR
 
 转换要求作者发布包的原始 DLL，并写入新文件。它解决该包的架构标记。QuickRestart 2.0.0 另用源代码提交 `25b0ef2`、.NET 9 引用、v0.115.0 游戏程序集和 BaseLib v3.4.10 在本地编译。
 
+### BaseLib 和 QuickRestart 实验启动
+
+在 **本地 Mod → 导入 BaseLib + QuickRestart ZIP** 选择包含以下六个文件的组合包。每个 Mod 的清单、DLL 和 PCK 放在同一层。两个 PCK 应来自对应的 Mod 版本，当前接受未加密的 Godot 4.5 PCK v3。导入不运行 DLL。
+
+```text
+BaseLib/BaseLib.json
+BaseLib/BaseLib.dll
+BaseLib/BaseLib.pck
+QuickRestart/QuickRestart.json
+QuickRestart/QuickRestart.dll
+QuickRestart/QuickRestart.pck
+```
+
+已核对的 DLL 是 BaseLib 3.4.10 发布 DLL（SHA-256 `584832b77ca07ddd103dddae0030faec793df8504c4c0e43932ead6210c91487`），以及上述 QuickRestart 2.0.0 本地编译 DLL（SHA-256 `6ceeb0e389c79b136c0fcdb188da16076a17af61f25319284765e3d3f24a84af`）。预检入口仍可检查其他候选版本。
+
+使用同一构建的 `Airspire-Harmony.bin` 运行下方探针，探针通过后彻底退出并重开 Mod Lab。在 **本地 Mod** 选择 **BaseLib 3.4.10 + QuickRestart 2.0.0**，点 **用于下次启动**。原版 ModManager 会处理两份清单和资源，再依次初始化 BaseLib 和 QuickRestart。成功时 `Airspire-Code.txt` 应出现 `DLL MOD ready BaseLib targets=315 QuickRestart targets=4`。失败后重开应用可回到默认的「关闭」。
+
+Windows 已用真实 DLL 和合成 PCK 验证原版 ModManager 加载顺序、挂载与补丁数。对应 Mod 资源包、iOS 游戏内初始化和暂停菜单房间重载仍待真机验证。
+
 ### Harmony 解释器探针
 
 Mod Lab 可以独立测试 Harmony 的方法替换。提取 [Lib.Harmony 2.4.2](https://www.nuget.org/packages/Lib.Harmony/2.4.2) 的 `lib/net9.0/0Harmony.dll`，用本地工具生成探针输入：
@@ -84,9 +103,9 @@ Mod Lab 可以独立测试 Harmony 的方法替换。提取 [Lib.Harmony 2.4.2](
 dotnet run --project JointProbe/MonoApi -- --harmony-update /path/to/0Harmony.dll /path/to/Airspire-Harmony.bin
 ```
 
-将当前源码生成的输出放入同版本 Mod Lab 的应用目录，在 **本地 Mod → 验证 Harmony 解释器** 运行。探针验证 Mono 元数据更新、生成的补丁能否解析隔离程序集，以及依次应用后缀和前缀后返回值能否从 `6` 改为 `18`、`24`。它还会通过 `PackedScene.Instantiate` 的编译期入口替换合成场景的根节点，撤回补丁后再检查原节点。结果写入 `Airspire-Code.txt`。运行完毕后彻底退出，再打开 Mod Lab 启动游戏。
+将当前源码生成的输出放入同版本 Mod Lab 的应用目录，在 **本地 Mod → 验证 Harmony 解释器** 运行。探针验证 Mono 元数据更新、生成的补丁能否解析隔离程序集，以及依次应用后缀和前缀后返回值能否从 `6` 改为 `18`、`24`。它会在后台线程再次读取补丁结果，并通过 `PackedScene.Instantiate` 的编译期入口替换合成场景的根节点，撤回补丁后再检查原节点。结果写入 `Airspire-Code.txt`。通过记录只供同构建和同系统版本使用。运行完毕后彻底退出，再打开 Mod Lab 启动游戏。
 
-探针只登记自制程序集为可替换目标。真实 DLL Mod 的启动仍须验证 iOS Mono 的跨线程元数据更新和游戏的 Mod 加载流程，目前继续禁用 DLL Mod 执行。方法替换和 Harmony 改写沿用上游的 MIT 许可。[上游实现](https://github.com/MikeMikerson/sts2-ios-launcher-public/tree/1213253b8862d4c7b220351d63b2dc0f2a7ef601) · [许可](ModInterop/LICENSE)
+探针只登记自制程序集为元数据更新目标。方法替换和 Harmony 改写沿用上游的 MIT 许可。[上游实现](https://github.com/MikeMikerson/sts2-ios-launcher-public/tree/1213253b8862d4c7b220351d63b2dc0f2a7ef601) · [许可](ModInterop/LICENSE)
 
 Mod Lab 在构建时为 `PackedScene.Instantiate` 加入后缀入口。Harmony 只将宿主指定的后缀交给这个入口，共享 GodotSharp 继续使用原生实例化调用。Windows .NET 9 验证 BaseLib v3.4.10 的 289 项批量补丁全部成功，并经 BaseLib 节点工厂将合成场景根节点从 `Control` 转换成 `Label`。QuickRestart 2.0.0 登记了 4 个补丁目标。此前使用原版 Harmony 单独调用其重载方法时，独立测试档恢复至同一战斗坐标，血量从 73 恢复至 80。无界面测试在重载断言通过后报告了退出异常，暂停菜单按钮和持续游玩仍待验证。
 

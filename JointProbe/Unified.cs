@@ -63,7 +63,12 @@ internal static partial class CodeProbe
     }
 
     // Safe for the local binding test. No native API calls and no script registration.
-    internal static Type Identity(string docs, string sdk, Action<string> log, bool interpreterBoot = false, int ordinaryLimit = 2)
+#if AIRSPIRE_HARMONY_PROOF
+    private static DllModLaunch? dllModLaunch;
+#endif
+
+    internal static Type Identity(string docs, string sdk, Action<string> log, bool interpreterBoot = false, int ordinaryLimit = 2,
+        bool loadDllPair = false)
     {
         var api = typeof(Node).Assembly;
         CheckBridge();
@@ -85,6 +90,13 @@ internal static partial class CodeProbe
             log("QUIT iOS test exit route verified");
         }
         files.Remove(Api);
+#if AIRSPIRE_HARMONY_PROOF
+        var gameImage = files[Game];
+        if (loadDllPair && interpreterBoot) dllModLaunch = DllModLaunch.Prepare(docs, files, log);
+        else if (loadDllPair) throw new InvalidDataException("DLL Mod runtime requires the iOS Mod Lab.");
+#else
+        if (loadDllPair) throw new InvalidDataException("DLL Mod runtime requires the iOS Mod Lab.");
+#endif
         var scope = new Scope(files, api);
         var game = scope.LoadFromAssemblyName(new AssemblyName(Game));
         var type = game.GetType(Portrait,true)!;
@@ -93,6 +105,9 @@ internal static partial class CodeProbe
             type.GetCustomAttribute<ScriptPathAttribute>()?.Path != PortraitPath)
             throw new InvalidDataException("GAME IDENTITY");
         log($"GAME shared API verified {game.FullName} mvid={game.ManifestModule.ModuleVersionId}");
+#if AIRSPIRE_HARMONY_PROOF
+        dllModLaunch?.Install(scope, game, gameImage, log);
+#endif
         return type;
     }
 

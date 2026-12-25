@@ -5,6 +5,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -14,12 +15,131 @@ internal static class DllModAudit
 {
     internal const string ReportName = "Airspire-DLL-Mod.txt";
     internal const string PickerName = "Airspire-DLL-Mod.zip";
+    internal const string PairName = "Airspire-DLL-Mod-Pair.zip";
+    internal const string PairTitle = "BaseLib 3.4.10 + QuickRestart 2.0.0";
     private static readonly string[] Candidates = { "BaseLib", "QuickRestart" };
     private static readonly Regex PackagePath = new(@"\A(?:[A-Za-z0-9_-]+/)?[A-Za-z0-9_.-]+\z");
     private sealed record Dependency(string Id, Version? Minimum);
     private sealed record Manifest(string Id, Version Version, Version? MinGame, Version? MaxGame,
         bool NeedsPack, List<Dependency> Dependencies);
     internal sealed record Result(string Modules, string Report);
+    internal sealed record RuntimeModule(string Id, byte[] Manifest, byte[] Image, byte[] Pack, string[] Resources);
+
+    internal static string PairPath(string root) => Path.Combine(LocalMods.Store(root), PairName);
+
+    internal static void InstallPair(string root, string source)
+    {
+        string path = PairPath(root), pending = path + "." + Guid.NewGuid().ToString("N");
+        try
+        {
+            using (var input = LocalMods.Open(source))
+            using (var output = new FileStream(pending, FileMode.CreateNew, FileAccess.Write)) input.CopyTo(output);
+            ReadPair(pending);
+            if (File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("Invalid DLL Mod ZIP layout.");
+            File.Move(pending, path, overwrite: true);
+        }
+        finally { File.Delete(pending); }
+    }
+
+    internal static RuntimeModule[] ReadPair(string path)
+    {
+        using var file = LocalMods.Open(path);
+        using var zip = LocalMods.OpenArchive(file);
+        var entries = ReadEntries(zip);
+        if (entries.Count != 6) throw new InvalidDataException("The DLL pair ZIP needs both manifests, DLLs and PCKs.");
+        var version = Version.Parse(InputCheck.GameVersion[1..]);
+        var modules = new List<RuntimeModule>();
+        var resources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string id in Candidates)
+        {
+            string fileName = id + ".json";
+            var manifest = entries.Values.SingleOrDefault(entry => Path.GetFileName(entry.FullName) == fileName)
+                ?? throw new InvalidDataException("Missing DLL Mod manifest: " + fileName);
+            string prefix = manifest.FullName[..^5];
+            var json = ReadManifest(manifest);
+            using var config = new MemoryStream(json, writable: false);
+            var mod = Parse(config, id);
+            var expectedVersion = Version.Parse(id == "BaseLib" ? "3.4.10" : "2.0.0");
+            if (!mod.NeedsPack || CompareVersion(mod.Version, expectedVersion) != 0 ||
+                mod.MinGame != null && CompareVersion(version, mod.MinGame) < 0 ||
+                mod.MaxGame != null && CompareVersion(version, mod.MaxGame) > 0 ||
+                (id == "BaseLib" ? mod.Dependencies.Count != 0 : mod.Dependencies.Count != 1 ||
+                    mod.Dependencies[0].Id != "BaseLib" || mod.Dependencies[0].Minimum is { } minimum &&
+                    CompareVersion(minimum, new Version(3, 4, 10)) > 0))
+                throw new InvalidDataException("Unsupported DLL Mod manifest: " + id);
+            using (var document = JsonDocument.Parse(json))
+            {
+                var fields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var field in document.RootElement.EnumerateObject())
+                    if (!fields.Add(field.Name) || field.Name is not ("id" or "name" or "author" or "description" or "version" or
+                        "has_pck" or "has_dll" or "min_game_version" or "max_game_version" or "dependencies" or "affects_gameplay"))
+                        throw new InvalidDataException("Unexpected field in DLL Mod manifest: " + id);
+            }
+            if (!entries.TryGetValue(prefix + ".dll", out var dll) || !entries.TryGetValue(prefix + ".pck", out var pck))
+                throw new InvalidDataException("The DLL pair ZIP needs both manifests, DLLs and PCKs.");
+            var image = Read(dll, 12 << 20);
+            // BaseLib release 3.4.10 and the tested portable QuickRestart 2.0.0 local build.
+            string digest = id == "BaseLib" ? "584832B77CA07DDD103DDDAE0030FAEC793DF8504C4C0E43932EAD6210C91487" :
+                "6CEEB0E389C79B136C0FCDB188DA16076A17AF61F25319284765E3D3F24A84AF";
+            if (Convert.ToHexString(SHA256.HashData(image)) != digest)
+                throw new InvalidDataException("Unsupported DLL Mod build: " + id);
+            var (pack, paths) = ReadPairPack(Read(pck, LocalMods.MaxArchive));
+            foreach (string name in paths)
+                if (!resources.Add(name)) throw new InvalidDataException("DLL Mod packs share a resource: " + name);
+            modules.Add(new RuntimeModule(id, json, image, pack, paths));
+        }
+        return modules.ToArray();
+    }
+
+    private static (byte[] Pack, string[] Paths) ReadPairPack(byte[] pack)
+    {
+        using var stream = new MemoryStream(pack, writable: false);
+        using var reader = new BinaryReader(stream);
+        if (pack.Length < 116 || reader.ReadUInt32() != 0x43504447 || reader.ReadUInt32() != 3 ||
+            reader.ReadUInt32() != 4 || reader.ReadUInt32() != 5) throw new InvalidDataException("Unsupported DLL Mod PCK.");
+        reader.ReadUInt32(); // Godot 4.5 patch version.
+        if (reader.ReadUInt32() != 2) throw new InvalidDataException("Unsupported DLL Mod PCK storage.");
+        long start = reader.ReadInt64(), index = reader.ReadInt64();
+        if (start < 112 || index < start || index > pack.Length - 4) throw new InvalidDataException("Invalid DLL Mod PCK index.");
+        stream.Position = index;
+        int count = reader.ReadInt32();
+        if (count is < 1 or > 4096) throw new InvalidDataException("Invalid DLL Mod PCK size.");
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var records = new List<(int Start, int Length)>(count);
+        var all = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var utf8 = new UTF8Encoding(false, true);
+        for (int i = 0; i < count; i++)
+        {
+            int record = (int)stream.Position;
+            if (stream.Position > stream.Length - 40) throw new InvalidDataException("Invalid DLL Mod PCK path.");
+            int length = reader.ReadInt32();
+            if (length is < 1 or > 1024 || (length & 3) != 0 || stream.Position + length + 36 > stream.Length)
+                throw new InvalidDataException("Invalid DLL Mod PCK path.");
+            string name = utf8.GetString(reader.ReadBytes(length)).TrimEnd('\0');
+            long offset = reader.ReadInt64(), size = reader.ReadInt64();
+            reader.ReadBytes(16);
+            if (reader.ReadUInt32() != 0 || offset < 0 || offset > index - start || size < 0 || size > index - start - offset ||
+                name.Split('/').Any(part => part.Length == 0 || part is "." or ".." || part.Any(char.IsControl)) ||
+                name.Contains(':') || name.Contains('\\') || !all.Add(name) ||
+                Path.GetExtension(name).ToLowerInvariant() is ".gdextension" or ".gdnlib" or ".dll" or ".dylib" or ".so" or ".exe")
+                throw new InvalidDataException("DLL Mod PCK contains a restricted or duplicate resource.");
+            // Godot exports project-wide metadata even when it packages a mod's assets.
+            // Keep those entries outside the mounted index, leaving payload offsets intact.
+            if (name.ToLowerInvariant() is "project.binary" or "project.godot" or "override.cfg" or ".godot/uid_cache.bin" or
+                ".godot/global_script_class_cache.cfg" or ".godot/extension_list.cfg") continue;
+            paths.Add(name);
+            records.Add((record, (int)stream.Position - record));
+        }
+        if (stream.Position != stream.Length || records.Count == 0) throw new InvalidDataException("Invalid DLL Mod PCK index.");
+        if (records.Count == count) return (pack, paths.ToArray());
+        using var cleaned = new MemoryStream(pack.Length);
+        using var writer = new BinaryWriter(cleaned);
+        writer.Write(pack.AsSpan(0, (int)index));
+        writer.Write(records.Count);
+        foreach (var record in records) writer.Write(pack.AsSpan(record.Start, record.Length));
+        return (cleaned.ToArray(), paths.ToArray());
+    }
 
     internal static void Publish(string documents, string report)
     {
@@ -44,6 +164,12 @@ internal static class DllModAudit
 
         using var file = LocalMods.Open(path);
         using var zip = LocalMods.OpenArchive(file);
+        var entries = ReadEntries(zip);
+        return InspectEntries(entries, gameRefs, gameTypes, engineApi, hotReload);
+    }
+
+    private static Dictionary<string, ZipArchiveEntry> ReadEntries(ZipArchive zip)
+    {
         var entries = new Dictionary<string, ZipArchiveEntry>(StringComparer.OrdinalIgnoreCase);
         long bytes = 0;
         foreach (var entry in zip.Entries)
@@ -64,7 +190,12 @@ internal static class DllModAudit
             }
             if (!entries.TryAdd(name, entry)) throw new InvalidDataException("Invalid DLL Mod ZIP layout.");
         }
+        return entries;
+    }
 
+    private static Result InspectEntries(Dictionary<string, ZipArchiveEntry> entries, Dictionary<string, Version> gameRefs,
+        HashSet<string> gameTypes, Version engineApi, bool hotReload)
+    {
         var mods = new Dictionary<string, Manifest>(StringComparer.Ordinal);
         var packages = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var entry in entries.Values)
@@ -72,7 +203,7 @@ internal static class DllModAudit
             string id = Path.GetFileNameWithoutExtension(entry.FullName);
             if (!Candidates.Contains(id, StringComparer.Ordinal) || Path.GetExtension(entry.FullName) != ".json") continue;
             if (entry.Length is < 1 or > 16 * 1024) throw new InvalidDataException("Invalid DLL Mod manifest.");
-            using var body = new MemoryStream(Read(entry, 16 * 1024), writable: false);
+            using var body = new MemoryStream(ReadManifest(entry), writable: false);
             var manifest = Parse(body, id);
             if (!mods.TryAdd(id, manifest)) throw new InvalidDataException("Duplicate DLL Mod manifest.");
             packages.Add(id, entry.FullName[..^5]);
@@ -82,7 +213,7 @@ internal static class DllModAudit
         var report = new StringBuilder();
         report.AppendLine($"{InputCheck.Profile} / GodotSharp {engineApi}");
         report.AppendLine($"Runtime metadata updates reported supported: {hotReload}");
-        report.AppendLine("Stock Harmony method replacement is not enabled in Airspire's iOS interpreter.");
+        report.AppendLine("DLL Mod launch uses the validated Mod Lab pair and its Harmony bridge.");
         var installedVersions = mods.ToDictionary(pair => pair.Key, pair => pair.Value.Version, StringComparer.Ordinal);
         var audits = new List<string>();
         foreach (string id in Candidates)
@@ -150,6 +281,12 @@ internal static class DllModAudit
         stream.ReadExactly(bytes);
         if (stream.ReadByte() != -1) throw new InvalidDataException("Invalid DLL Mod package size.");
         return bytes;
+    }
+
+    private static byte[] ReadManifest(ZipArchiveEntry entry)
+    {
+        var bytes = Read(entry, 16 * 1024);
+        return bytes.AsSpan().StartsWith("\uFEFF"u8) ? bytes[3..] : bytes;
     }
 
     private static Manifest Parse(Stream input, string id)

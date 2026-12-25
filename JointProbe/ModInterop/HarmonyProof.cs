@@ -4,6 +4,7 @@ using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Runtime.Loader;
+using System.Threading.Tasks;
 using Godot;
 
 namespace Airspire.ModInterop;
@@ -53,6 +54,10 @@ internal static class HarmonyProof
         patch.Invoke(instance, new[] { method, Hook(nameof(Prefix)), null, null, null });
         if (Read() != 24) throw new InvalidDataException("Harmony prefix did not preserve the earlier postfix.");
         log("HARMONY PROOF managed replacement passed 6 -> 18 -> 24");
+        int backgroundResult = Task.Run(() => (int)target.GetType("Airspire.HarmonyFixture.Arithmetic", true)!
+            .GetMethod("Sum")!.Invoke(null, new object[] { 2, offset })!).GetAwaiter().GetResult();
+        if (backgroundResult != 24) throw new InvalidDataException("Harmony update was not visible on the worker thread.");
+        log("HARMONY PROOF worker thread saw the managed replacement");
         using var scene = new PackedScene();
         var source = new Node { Name = "Original" };
         try

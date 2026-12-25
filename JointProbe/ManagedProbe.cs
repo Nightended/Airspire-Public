@@ -363,6 +363,7 @@ public partial class ManagedProbe : Control
     private bool _returnToMods;
     private string _modMessage = "";
     private string _launchMod;
+    public bool DllModPairSelected => ModLab && _launchMod == DllModAudit.PairName;
     private int _modLabState;
     private bool ModLab => _modLabState == 1;
 
@@ -422,11 +423,12 @@ public partial class ManagedProbe : Control
             "\n" + L("Last full check") + "   " + LastGameCheck + "\n" +
             (issues.Count == 0 ? L("Required files present") : _language.Detail(string.Join("\n", issues)).Replace("\n", "  ·  "));
         if (detail.Length > 0 && issues.Count == 0) _status.Text += "\n" + detail;
-        if (ModLab) _status.Text += "\n" + L("Next launch Mod") + "   " + (_launchMod ?? L("Off"));
+        if (ModLab) _status.Text += "\n" + L("Next launch Mod") + "   " + LaunchModLabel();
         else if (_modLabState < 0) _status.Text += "\n" + L("Mod Lab requires a separate app identifier.");
     }
 
     private string L(string english) => _language.Get(english);
+    private string LaunchModLabel() => DllModPairSelected ? DllModAudit.PairTitle : _launchMod ?? L("Off");
     private string ProfileName(LaunchProfile profile) => profile.BuiltIn ? L(profile.Name) : profile.Name;
 
     private void BindHome(Button button, string english) => _homeLabels.Add((button, english));
@@ -748,6 +750,12 @@ public partial class ManagedProbe : Control
         choices.AddItem(L("Off"));
         try
         {
+            if (OS.HasFeature("ios") && System.IO.File.Exists(DllModAudit.PairPath(root)))
+            {
+                choices.AddItem(DllModAudit.PairTitle);
+                choices.SetItemMetadata(choices.ItemCount - 1, DllModAudit.PairName);
+                if (DllModPairSelected) choices.Select(choices.ItemCount - 1);
+            }
             foreach (string name in LocalMods.Installed(root))
             {
                 choices.AddItem(name[..^4]);
@@ -760,15 +768,16 @@ public partial class ManagedProbe : Control
             _modMessage = Diagnose(ex);
         }
         content.AddChild(new Label {
-            Text = L("Texture Mods use the separate Mod Lab saves."), AutowrapMode = TextServer.AutowrapMode.WordSmart
+            Text = L("Mods use the separate Mod Lab saves."), AutowrapMode = TextServer.AutowrapMode.WordSmart
         });
         content.AddChild(choices);
         AddActionButton(content, "Use for next launch", () => {
             _launchMod = choices.Selected > 0 ? choices.GetSelectedMetadata().AsString() : null;
-            status.Text = L("Next launch Mod") + "   " + (_launchMod ?? L("Off"));
+            status.Text = L("Next launch Mod") + "   " + LaunchModLabel();
+            if (DllModPairSelected) status.Text += "\n" + L("Experimental DLL launch requires a successful Harmony probe for this build.");
             ShowHomeStatus();
         });
-        void PickMod(bool auditDll)
+        void PickMod(string name)
         {
             if (OS.HasFeature("ios"))
             {
@@ -778,7 +787,7 @@ public partial class ManagedProbe : Control
                     page.Hide();
                     page.QueueFree();
                     BeginDocumentPicker(DocumentOperation.ModImport,
-                        Path.Combine(staging, auditDll ? DllModAudit.PickerName : LocalMods.ImportName));
+                        Path.Combine(staging, name));
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
@@ -791,14 +800,16 @@ public partial class ManagedProbe : Control
                 Title = L("Choose a Mod ZIP.")
             };
             dialog.AddFilter("*.zip", "ZIP");
-            dialog.FileSelected += path => { page.Hide(); page.QueueFree(); ReadModZip(path, staged: false, auditDll); };
+            dialog.FileSelected += path => { page.Hide(); page.QueueFree(); ReadModZip(path, staged: false, name); };
             dialog.Canceled += dialog.QueueFree;
             page.AddChild(dialog);
             dialog.PopupCentered(new Vector2I(590, 390));
         }
-        AddActionButton(content, "Import Mod ZIP", () => PickMod(auditDll: false));
-        AddActionButton(content, "Check DLL Mod ZIP", () => PickMod(auditDll: true));
+        AddActionButton(content, "Import Mod ZIP", () => PickMod(LocalMods.ImportName));
+        AddActionButton(content, "Check DLL Mod ZIP", () => PickMod(DllModAudit.PickerName));
         if (OS.HasFeature("ios"))
+        {
+            AddActionButton(content, "Import BaseLib + QuickRestart ZIP", () => PickMod(DllModAudit.PairName));
             AddActionButton(content, "Prove Harmony interpreter", () => {
                 if (!System.IO.File.Exists(Path.Combine(OS.GetEnvironment("AIRSPIRE_DOCUMENTS"), "Airspire-Harmony.bin")))
                 {
@@ -808,6 +819,7 @@ public partial class ManagedProbe : Control
                 Request(8, 11, out string report);
                 status.Text = _language.Detail(report) + "\n" + L("Restart Mod Lab before starting the game.");
             });
+        }
         status.Text = _language.Detail(_modMessage);
         content.AddChild(status);
         page.Confirmed += page.QueueFree;
@@ -815,7 +827,7 @@ public partial class ManagedProbe : Control
         OpenLauncherPage(page, content, 510, 440);
     }
 
-    private void ReadModZip(string path, bool staged, bool auditDll)
+    private void ReadModZip(string path, bool staged, string name)
     {
         string root = ProjectSettings.GlobalizePath("user://");
         string documents = OS.GetEnvironment("AIRSPIRE_DOCUMENTS");
@@ -823,18 +835,23 @@ public partial class ManagedProbe : Control
         StartLocalOperation(() => {
             try
             {
-                if (auditDll)
+                if (name == DllModAudit.PairName)
+                {
+                    DllModAudit.InstallPair(root, path);
+                    return "DLL Mod pair imported. Run the Harmony probe before selecting it.";
+                }
+                if (name == DllModAudit.PickerName)
                 {
                     var check = DllModAudit.Inspect(path, documents, api,
                         System.Reflection.Metadata.MetadataUpdater.IsSupported);
                     DllModAudit.Publish(documents, check.Report);
-                    return "DLL Mod inspection complete. Execution is disabled.\n" + check.Modules + "\n" + DllModAudit.ReportName;
+                    return "DLL Mod inspection complete.\n" + check.Modules + "\n" + DllModAudit.ReportName;
                 }
-                string name = LocalMods.Install(root, path, mod => ModTextures.ValidateTargets(documents, mod));
-                return "Mod imported. Select it for the next launch.\n" + name;
+                string installed = LocalMods.Install(root, path, mod => ModTextures.ValidateTargets(documents, mod));
+                return "Mod imported. Select it for the next launch.\n" + installed;
             }
             finally { if (staged) SaveZip.RemoveTemporaryZip(path); }
-        }, modOperation: true, auditDll: auditDll);
+        }, modOperation: true, auditDll: name == DllModAudit.PickerName);
     }
 
     private void ShowLaunchConfigs(AcceptDialog page = null)
@@ -1122,7 +1139,7 @@ public partial class ManagedProbe : Control
         }
         using (var work=MenuOverlay.Build(_documents,_bootLog.Write,_noParticles.ButtonPressed,_noBackground.ButtonPressed,_warm.ButtonPressed))
             while (work.MoveNext()) yield return work.Current;
-        if (ModLab && _launchMod != null)
+        if (ModLab && _launchMod != null && !DllModPairSelected)
         {
             using var mod = ModTextures.Mount(_documents, ProjectSettings.GlobalizePath("user://"), _launchMod, _bootLog.Write);
             while (mod.MoveNext()) yield return mod.Current;
@@ -1189,6 +1206,7 @@ public partial class ManagedProbe : Control
         EndTrace();
         RestoreLauncherOrientation();
         WatchStartup = null;
+        if (DllModPairSelected && _bootStatus != null) GetTree().Paused = true;
         _bootLog?.Write(error.ToString());
         string message = L("BOOT STOP") + "   " + _language.Detail(error.Message) + "\nAirspire-Boot.txt / Airspire-Code.txt";
         if (ModLab && _launchMod != null) message += "\n" + L("Reopen Mod Lab to start without a Mod.");
@@ -1296,7 +1314,7 @@ public partial class ManagedProbe : Control
         if (_pickerOperation == DocumentOperation.ModImport)
         {
             if (status == PickerStatus.Ready)
-                ReadModZip(path, staged: true, Path.GetFileName(path) == DllModAudit.PickerName);
+                ReadModZip(path, staged: true, Path.GetFileName(path));
             else
             {
                 SaveZip.RemoveTemporaryZip(path);

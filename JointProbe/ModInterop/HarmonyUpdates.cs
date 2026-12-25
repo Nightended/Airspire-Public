@@ -21,6 +21,7 @@ internal sealed class HarmonyUpdates : IDisposable
     private readonly Dictionary<MethodBase, MethodInfo> _pending = new();
     private readonly int _thread = Environment.CurrentManagedThreadId;
     private int _batches;
+    internal string? Refusal { get; private set; }
 
     internal HarmonyUpdates(Assembly harmony, MethodInfo? scenePostfix = null)
     {
@@ -79,10 +80,17 @@ internal sealed class HarmonyUpdates : IDisposable
     private MethodInfo? RouteCompiledPostfix(MethodBase method, object patches)
     {
         CheckThread();
-        return _scenePostfix?.Route(method, patches);
+        try { return _scenePostfix?.Route(method, patches); }
+        catch (Exception e) { Refusal ??= e.Message; throw; }
     }
 
     private void Apply(MethodBase method, MethodBase replacement)
+    {
+        try { ApplyReplacement(method, replacement); }
+        catch (Exception e) { Refusal ??= e.Message; throw; }
+    }
+
+    private void ApplyReplacement(MethodBase method, MethodBase replacement)
     {
         CheckThread();
         if (!_targets.TryGetValue(method.Module.Assembly, out var updates))

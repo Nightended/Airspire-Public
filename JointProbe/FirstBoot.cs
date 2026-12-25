@@ -121,7 +121,7 @@ internal static partial class CodeProbe
         log("BOOT verifying dependencies");
         bool interpreterBoot = OS.HasFeature("ios");
         int ordinaryLimit = parent.PreloadRequestLimit;
-        var game = Identity(docs,sdk,log,interpreterBoot,ordinaryLimit).Assembly;
+        var game = Identity(docs,sdk,log,interpreterBoot,ordinaryLimit,parent.DllModPairSelected).Assembly;
         GD.Print("Airspire startup: PrewarmJit " + (interpreterBoot ? "skipped (verified)" : "unchanged"));
         var steamActive = CheckOffline(game,log);
         var checkModels = ModelOrder.Prepare(game,log);
@@ -224,6 +224,9 @@ internal static partial class CodeProbe
             var main = menu.GetValue(gameNode) as Node;
             if (main == null || !main.IsInsideTree() || !main.IsNodeReady()) return false;
             if (main is CanvasItem canvas && !canvas.IsVisibleInTree()) return false;
+#if AIRSPIRE_HARMONY_PROOF
+            dllModLaunch?.VerifyLoaded(game, log);
+#endif
             if (steamActive.GetValue(null) is not false) throw new InvalidDataException("STEAM ACTIVE AT MENU");
             if (!limited) log("PRELOAD unchanged: essential completion signal missing");
             if (limited && interpreterBoot && parent.StagedPreload && !parent.BootMemoryWarning)
