@@ -38,7 +38,7 @@ internal sealed class HarmonyUpdates : IDisposable
         Bind("RouteCompiledPostfix", (Func<MethodBase, object, MethodInfo?>)RouteCompiledPostfix);
     }
 
-    internal void Register(Assembly assembly, byte[] image)
+    internal MethodDetour Register(Assembly assembly, byte[] image)
     {
         CheckThread();
         if (assembly == PackedScenePostfix.Target.Module.Assembly)
@@ -49,6 +49,7 @@ internal sealed class HarmonyUpdates : IDisposable
         {
             updates.Redirect(Array.Empty<(MethodBase, IntPtr)>());
             _targets.Add(assembly, updates);
+            return updates;
         }
         catch { updates.Dispose(); throw; }
     }

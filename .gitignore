@@ -117,6 +117,8 @@
 !/JointProbe/ModInterop/LICENSE
 !/JointProbe/ModInterop/*.cs
 !/JointProbe/ModInterop/*.csproj
+!/JointProbe/ModInterop/ModLabStartup.c
+!/JointProbe/ModInterop/ModLabStartup.targets
 !/JointProbe/ModTextures.cs
 !/JointProbe/DiagnosticZip.cs
 !/JointProbe/RoundNode.cs

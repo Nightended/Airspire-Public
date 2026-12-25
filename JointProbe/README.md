@@ -118,6 +118,10 @@ Windows 已用真实 DLL 和合成 PCK 验证原版 ModManager 加载顺序、�
 
 ### Harmony 解释器探针
 
+M2.19.3 仅在通用 Mod Lab 主程序中直接链接原生构造函数，在进入 main 前设置更新环境。固定的 iOS SDK 已按解释器配置选择组件。最终链接前核对完整静态库，遇到已知占位库时改用同目录的完整库。链接日志应包含 `AIRSPIRE LINK hot_reload=full`，组包前再检查宿主中的初始化标记及运行时代码特征。普通通用版和 iPad 专版保持原行为。
+
+Build 17.1 实机已确认 config=True、debug=True、supported=False。新版另看 Airspire-Code.txt 的 HARMONY native 行。premain=ready 表示原生构造函数成功写入环境，component=True 表示 Mono 报告组件可用，enabled=True 表示运行时允许更新。query=unavailable 只表示当前 CoreLib 不提供预期的内部诊断入口。最终仍以公开 API 和合成测试为准。先检查合成程序集的直接替换 7 → 11，再检查 Harmony 6 → 18 → 24、后台线程和场景后缀。
+
 Build 16.1 的 Release 宿主关闭了元数据更新。重复复制 Harmony 文件无法修复该构建。后续 Mod Lab 构建显式启用 MetadataUpdaterSupport，通过固定版本的 iOS SDK 在原生启动时设置 DOTNET_MODIFIABLE_ASSEMBLIES，并在打包时检查 runtimeconfig.bin。普通通用版和 iPad 专版不启用此项。
 
 验证前先关闭所有模组。若未通过，查看 Airspire-Code.txt 中的 HARMONY runtime 行，记录 config、debug、supported、compiled 和后续报错。配置正确时应看到 config=True、debug=True、supported=True、compiled=False，仍需合成补丁验证通过。验证通过后从应用切换器彻底关闭再打开，确认模组页显示当前构建和系统已通过验证，再勾选 DLL 组合。仅因运行时能力不足而中止的检查不会占用原版启动机会。

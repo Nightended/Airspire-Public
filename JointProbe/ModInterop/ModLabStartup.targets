@@ -1,0 +1,18 @@
+<Project>
+  <!-- Microsoft.iOS 26.2.9008 passes these items directly to LinkNativeCode.
+       Keep the SDK choice when correct. Replace only the known static stub. -->
+  <Target Name="AirspireModLabLink" BeforeTargets="_LinkNativeExecutable">
+    <ItemGroup>
+      <_AirspireStub Include="@(_XamarinMainLibraries)" Condition="'%(_XamarinMainLibraries.Filename)%(_XamarinMainLibraries.Extension)' == 'libmono-component-hot_reload-stub-static.a'" />
+      <_AirspireFull Include="@(_XamarinMainLibraries)" Condition="'%(_XamarinMainLibraries.Filename)%(_XamarinMainLibraries.Extension)' == 'libmono-component-hot_reload-static.a'" />
+      <_XamarinMainLibraries Remove="@(_AirspireStub)" />
+      <_AirspireReplacement Include="@(_AirspireStub->'%(RootDir)%(Directory)libmono-component-hot_reload-static.a')" Condition="'@(_AirspireFull)' == ''" />
+      <_XamarinMainLibraries Include="@(_AirspireReplacement)" />
+      <_AirspireSelected Include="@(_AirspireFull);@(_AirspireReplacement)" />
+      <_NativeExecutableObjectFiles Include="$(MSBuildProjectDirectory)/ModLabStartup.o" />
+    </ItemGroup>
+    <Error Condition="'@(_AirspireSelected->Count())' != '1' Or !Exists('@(_AirspireSelected)')" Text="Airspire requires one full Mono Hot Reload static component." />
+    <Error Condition="!Exists('$(MSBuildProjectDirectory)/ModLabStartup.o')" Text="Missing Mod Lab pre-main initializer." />
+    <Message Importance="high" Text="AIRSPIRE LINK hot_reload=full removedStubs=@(_AirspireStub->Count()) premain=direct" />
+  </Target>
+</Project>

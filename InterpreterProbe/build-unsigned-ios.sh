@@ -47,6 +47,10 @@ stage=fixture
 if [[ -n "${AIRSPIRE_JOINT_DIR:-}" ]]; then
     cp -R "$AIRSPIRE_JOINT_DIR/Generated" "$work/src/"
     python3 -B "$joint" host "$AIRSPIRE_JOINT_DIR" "$work/src/iOS"
+    if [[ "$AIRSPIRE_DEVICE_FAMILY" == modlab ]]; then
+        xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -std=gnu11 \
+            -Wall -Wextra -Werror -c iOS/ModLabStartup.c -o iOS/ModLabStartup.o
+    fi
 else
     pwsh -NoProfile -File ./Prepare-Fixtures.ps1
 fi
@@ -71,12 +75,15 @@ if [[ "${AIRSPIRE_LINK_INVENTORY:-false}" == true ]]; then
         tee "$work/ios-build.log" |
         awk '
             /: error (CS|IL|MT|NETSDK|MSB|NU)[0-9]+:/ { if (++errors <= 8) print; fflush(); next }
-            /Determining projects to restore|Restored .*csproj|M24-LINK (PRE|POST)|Optimizing assemblies|Compiling to native code|Build succeeded|Build FAILED/ {
+            /Determining projects to restore|Restored .*csproj|M24-LINK (PRE|POST)|AIRSPIRE LINK|Optimizing assemblies|Compiling to native code|Build succeeded|Build FAILED/ {
                 print "[iOS]", $0
                 fflush()
             }
         ' || status=$?
     printf 'BUILD END stage=dotnet-ios-host elapsed=%ss exit=%s\n' "$((SECONDS-started))" "$status"
+    if [[ "$status" == 0 && "${AIRSPIRE_DEVICE_FAMILY:-}" == modlab && -n "${AIRSPIRE_JOINT_DIR:-}" ]]; then
+        grep -Fq 'AIRSPIRE LINK hot_reload=full' "$work/ios-build.log" || fail 'Missing Mod Lab link confirmation'
+    fi
     pre_re='^[[:space:]]*M24-LINK PRE runtimeCandidates=[0-9]+ runtimeExact=(true|false) inputCandidates=[0-9]+ inputExact=(true|false)[[:space:]]*$'
     post_re='^[[:space:]]*M24-LINK POST outputCandidates=[0-9]+ outputExact=(true|false) intermediateLinkedFile=(true|false) linkedExact=(true|false) linkedSha256=(none|[0-9A-Fa-f]{64})[[:space:]]*$'
     if [[ -n "${AIRSPIRE_JOINT_DIR:-}" ]]; then
@@ -130,6 +137,10 @@ apps=("$work/src/iOS/bin/Release/net9.0-ios/ios-arm64/"*.app)
 app="${apps[0]}"
 if [[ -n "${AIRSPIRE_JOINT_DIR:-}" ]]; then
     stage=joint-embed
+    if [[ "$AIRSPIRE_DEVICE_FAMILY" == modlab ]]; then
+        LC_ALL=C grep -aFq 'AIRSPIRE_MONO_PREMAIN' "$app/iOS" || fail 'Missing Mod Lab constructor marker'
+        LC_ALL=C grep -aFq 'Metadata update enabled for debuggable assemblies' "$app/iOS" || fail 'Missing full Hot Reload implementation'
+    fi
     python3 -B "$joint" embed "$AIRSPIRE_JOINT_DIR" "$app"
 fi
 stage=device-bundle

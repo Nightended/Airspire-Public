@@ -200,7 +200,9 @@ def stage_host(work, ios):
         for name in ("DllModAudit.cs", "LocalMods.cs", "InputCheck.cs"):
             shutil.copyfile(HERE / name, ios / name)
         shutil.copyfile(work / "harmony-fixture" / "AirspireHarmonyFixture.dll", ios / "AirspireHarmonyFixture.bin")
-        # Microsoft.iOS 26.2.9008 feeds these items to native startup before Mono initializes.
+        for name in ("ModLabStartup.c", "ModLabStartup.targets"):
+            shutil.copyfile(HERE / "ModInterop" / name, ios / name)
+        # Keep SDK startup settings as a fallback to the pre-main constructor.
         roots += ('<EmbeddedResource Include="AirspireHarmonyFixture.bin" LogicalName="AirspireHarmonyFixture.bin" />'
                   '<_BundlerEnvironmentVariables Include="DOTNET_MODIFIABLE_ASSEMBLIES" Value="debug" Overwrite="true" />')
         roots += "".join(f'<TrimmerRootAssembly Include="{name}" />' for name in (
@@ -211,7 +213,7 @@ def stage_host(work, ios):
         text = text.replace("</Project>", """<PropertyGroup>
             <MetadataUpdaterSupport>true</MetadataUpdaterSupport>
             <DefineConstants>$(DefineConstants);AIRSPIRE_HARMONY_PROOF</DefineConstants>
-        </PropertyGroup></Project>""")
+        </PropertyGroup><Import Project="ModLabStartup.targets" /></Project>""")
     # The dynamically loaded fixture is not a linker input. Root its generic
     # intrinsics by metadata name in the implementation assembly, not a facade.
     (ios / "ExternalApis.xml").write_text("""<linker>

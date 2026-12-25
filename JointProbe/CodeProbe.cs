@@ -21,6 +21,31 @@ internal static partial class CodeProbe
     static readonly HashSet<int> Attempts = new();
 
 #if AIRSPIRE_HARMONY_PROOF
+    // In the pinned Mono CoreLib, 1 queries the component only. 0 also tests
+    // its cached environment decision. Neither call applies a metadata delta.
+    [System.Diagnostics.CodeAnalysis.DynamicDependency("ApplyUpdateEnabled", typeof(MetadataUpdater))]
+    private static void LogUpdateState(Action<string> log)
+    {
+        var marker = Environment.GetEnvironmentVariable("AIRSPIRE_MONO_PREMAIN");
+        string startup = marker == "ready" ? "ready" : marker == "failed" ? "failed" : "missing";
+        try
+        {
+            var check = typeof(MetadataUpdater).GetMethod("ApplyUpdateEnabled",
+                BindingFlags.NonPublic | BindingFlags.Static, null, new[] { typeof(int) }, null);
+            if (check == null || check.ReturnType != typeof(int))
+            {
+                log($"HARMONY native premain={startup} query=unavailable");
+                return;
+            }
+            bool ReadFlag(int mode) => (int)check.Invoke(null, new object[] { mode })! != 0;
+            log($"HARMONY native premain={startup} component={ReadFlag(1)} enabled={ReadFlag(0)}");
+        }
+        catch (Exception error)
+        {
+            log($"HARMONY native premain={startup} query={error.GetType().Name}");
+        }
+    }
+
     internal static string ProbeHarmony(string documents, Action<string> log)
     {
         if (!MonoEntry.Ready || !Host.ModLabEnabled ||
@@ -38,6 +63,7 @@ internal static partial class CodeProbe
             StringComparison.OrdinalIgnoreCase);
         bool compiled = System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled;
         log($"HARMONY runtime config={(configured ? enabled.ToString() : "unset")} debug={debug} supported={MetadataUpdater.IsSupported} compiled={compiled}");
+        LogUpdateState(log);
         // A capability check alone has not modified any assemblies. Leave vanilla boot available.
         if (!MetadataUpdater.IsSupported) return "HARMONY BLOCKED / Mono metadata updates unavailable";
         if (compiled) return "HARMONY BLOCKED / Expected the iOS interpreter";

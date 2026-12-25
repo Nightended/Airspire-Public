@@ -35,8 +35,17 @@ internal static class HarmonyProof
         AppContext.SetData("MonoMod.DMDType", "cecil");
         var scenePostfix = typeof(HarmonyProof).GetMethod(nameof(ScenePostfix))!;
         using var host = new HarmonyUpdates(harmony, scenePostfix);
-        host.Register(target, fixtureBytes);
-        var method = target.GetType("Airspire.HarmonyFixture.Arithmetic", true)!.GetMethod("Sum")!;
+        log("HARMONY PROOF registering synthetic metadata delta");
+        var updates = host.Register(target, fixtureBytes);
+        var arithmetic = target.GetType("Airspire.HarmonyFixture.Arithmetic", true)!;
+        var before = arithmetic.GetMethod("BeforeUpdate")!;
+        var after = arithmetic.GetMethod("AfterUpdate")!;
+        if ((int)before.Invoke(null, null)! != 7) throw new InvalidDataException("Unexpected update baseline.");
+        log("HARMONY PROOF applying direct synthetic update");
+        updates.Redirect(new (MethodBase, IntPtr)[] { (before, MethodDetour.FunctionPointer(after)) });
+        if ((int)before.Invoke(null, null)! != 11) throw new InvalidDataException("Direct metadata update failed.");
+        log("HARMONY PROOF direct update passed 7 -> 11");
+        var method = arithmetic.GetMethod("Sum")!;
         // The generated replacement must resolve a type that exists only in the same load context.
         var offset = Activator.CreateInstance(target.GetType("Airspire.HarmonyFixture.Offset", true)!)!;
         int Read() => (int)method.Invoke(null, new object[] { 2, offset })!;

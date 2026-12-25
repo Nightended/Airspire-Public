@@ -1,5 +1,6 @@
 import hashlib
 import os
+import shutil
 import subprocess
 from pathlib import Path
 import plistlib
@@ -292,6 +293,8 @@ test "$(cat editor)" = fixture
         project = (ios / "iOS.csproj").read_text()
         self.assertNotIn("MetadataUpdaterSupport", project)
         self.assertNotIn("DOTNET_MODIFIABLE_ASSEMBLIES", project)
+        self.assertNotIn("ModLabStartup", project)
+        self.assertFalse((ios / "ModLabStartup.c").exists())
 
     def test_mod_lab_stages_only_the_synthetic_method_update_target(self):
         ios = self.work / "ios"
@@ -308,6 +311,9 @@ test "$(cat editor)" = fixture
         project = (ios / "iOS.csproj").read_text()
         self.assertIn('<_BundlerEnvironmentVariables Include="DOTNET_MODIFIABLE_ASSEMBLIES" Value="debug" Overwrite="true"', project)
         self.assertEqual(ET.fromstring(project).findtext(".//MetadataUpdaterSupport"), "true")
+        self.assertIsNotNone(ET.fromstring(project).find("Import[@Project='ModLabStartup.targets']"))
+        self.assertTrue((ios / "ModLabStartup.c").is_file())
+        self.assertIsNotNone(ET.parse(ios / "ModLabStartup.targets").find("Target[@BeforeTargets='_LinkNativeExecutable']"))
         self.assertIn('LogicalName="AirspireHarmonyFixture.bin"', project)
         self.assertIn("AIRSPIRE_HARMONY_PROOF", project)
         self.assertEqual((ios / "AirspireHarmonyFixture.bin").read_bytes(), b"MZ synthetic fixture")
@@ -316,6 +322,49 @@ test "$(cat editor)" = fixture
         for name in ("DllModLaunch.cs", "DllModAudit.cs", "LocalMods.cs", "InputCheck.cs"):
             self.assertTrue((ios / name).exists())
         self.assertFalse((ios / "0Harmony.dll").exists())
+
+    @unittest.skipUnless(shutil.which("dotnet"), "MSBuild unavailable")
+    def test_mod_lab_link_inputs(self):
+        full = "libmono-component-hot_reload-static.a"
+        stub = "libmono-component-hot_reload-stub-static.a"
+        obj = "ModLabStartup.o"
+        for name in (full, stub, obj, "other.a"):
+            (self.work / name).touch()
+        shutil.copyfile(joint.HERE / "ModInterop/ModLabStartup.targets", self.work / "link.targets")
+        project = self.work / "test.proj"
+        project.write_text("""<Project>
+          <Import Project="link.targets" />
+          <ItemGroup><_XamarinMainLibraries Include="other.a;$(Components)" /></ItemGroup>
+          <Target Name="_LinkNativeExecutable">
+            <WriteLinesToFile File="selected.txt" Lines="@(_XamarinMainLibraries);@(_NativeExecutableObjectFiles)" Overwrite="true" />
+          </Target>
+        </Project>""")
+        for case in ([full], [stub], [full, stub], [], [full, full]):
+            with self.subTest(case=case):
+                result = subprocess.run(["dotnet", "msbuild", project.name, "-nologo", "-t:_LinkNativeExecutable"],
+                                        env=dict(os.environ, Components=";".join(case)), cwd=self.work,
+                                        capture_output=True)
+                if not case or case.count(full) > 1:
+                    self.assertNotEqual(result.returncode, 0)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stdout)
+                    selected = (self.work / "selected.txt").read_text(encoding="utf-8-sig").splitlines()
+                    self.assertCountEqual([Path(p).name for p in selected], ["other.a", full, obj])
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("cc"), "POSIX compiler required")
+    def test_mod_lab_constructor_runs_before_main(self):
+        (self.work / "main.c").write_text("""#include <stdlib.h>
+        #include <string.h>
+        int main(void) {
+            const char *flag = getenv("DOTNET_MODIFIABLE_ASSEMBLIES");
+            const char *marker = getenv("AIRSPIRE_MONO_PREMAIN");
+            return !(flag && marker && !strcmp(flag, "debug") && !strcmp(marker, "ready"));
+        }""")
+        subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                        joint.HERE / "ModInterop/ModLabStartup.c", "main.c", "-o", "startup"],
+                       cwd=self.work, check=True)
+        subprocess.run([self.work / "startup"], env=dict(os.environ, DOTNET_MODIFIABLE_ASSEMBLIES="off",
+                       AIRSPIRE_MONO_PREMAIN="unset"), check=True)
 
     def test_mod_lab_rejects_disabled_update_feature_in_release_host(self):
         flag = b"\x36System.Reflection.Metadata.MetadataUpdater.IsSupported"
