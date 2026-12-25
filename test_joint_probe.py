@@ -129,6 +129,9 @@ class JointTest(unittest.TestCase):
         joint.stage_godot(self.work, godot)
         self.assertIn("AllowUnsafeBlocks", project.read_text())
         script = (godot / "ManagedProbe.cs").read_text(encoding="utf-8")
+        dashboard = (godot / "LauncherDashboard.cs").read_text(encoding="utf-8")
+        self.assertEqual((godot / "airspire-launcher-banner.jpg").read_bytes(),
+                         (joint.HERE / "airspire-launcher-banner.jpg").read_bytes())
         self.assertTrue((godot / "RoundNode.cs").is_file())
         self.assertTrue((godot / "RoundTrip.cs").is_file())
         self.assertTrue((godot / "InputCheck.cs").is_file())
@@ -148,7 +151,7 @@ class JointTest(unittest.TestCase):
         self.assertTrue((godot / "ParticlePlan.cs").is_file())
         self.assertTrue((godot / "MenuWarmup.cs").is_file())
         self.assertTrue((godot / "MenuOverlay.cs").is_file())
-        self.assertIn("boot.Pressed += BeginBoot", script)
+        self.assertIn("if (_canStartGame) BeginBoot();", dashboard)
         self.assertIn("Request(8,10,", script)
         self.assertIn("CodeProbe.FirstBoot", (ios / "Program.cs").read_text())
         bridge = (joint.ROOT / "JointProbe" / "Bridge.m").read_text()

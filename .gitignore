@@ -102,6 +102,8 @@
 !/JointProbe/Smoke.csproj
 !/JointProbe/prepare.sh
 !/JointProbe/ManagedProbe.cs
+!/JointProbe/LauncherDashboard.cs
+!/JointProbe/airspire-launcher-banner.jpg
 !/JointProbe/LaunchProfiles.cs
 !/JointProbe/LauncherLanguage.cs
 !/JointProbe/LauncherFont.gd

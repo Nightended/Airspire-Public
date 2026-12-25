@@ -73,85 +73,19 @@ public partial class ManagedProbe : Control
         var window = GetTree().Root;
         if (OS.HasFeature("ios"))
         {
-            window.ContentScaleSize = SupportsTabletLayout ? new Vector2I(640, 480) : new Vector2I(375, 310);
+            window.ContentScaleSize = SupportsTabletLayout ? new Vector2I(1024, 768) : new Vector2I(375, 310);
             window.ContentScaleAspect = Window.ContentScaleAspectEnum.Expand;
         }
-        _homeScroll = LauncherScroll(followFocus: true);
-        _homeScroll.Name = "LauncherScroll";
-        AddChild(_homeScroll);
-        _homeScroll.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
-        var home = LauncherColumn();
-        _homeScroll.AddChild(home);
-        Resized += LayoutLauncher;
-        LayoutLauncher();
-        Callable.From(LayoutLauncher).CallDeferred();
-
         _status = GetNode<Label>("Status");
         RemoveChild(_status);
         _status.SetAnchorsAndOffsetsPreset(LayoutPreset.TopLeft);
         _status.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-        _status.AddThemeFontSizeOverride("font_size", 14);
+        _status.AddThemeFontSizeOverride("font_size", 15);
         LoadLastGameCheck();
-        var heading = new HBoxContainer();
-        home.AddChild(heading);
-        var title = new Label {
-            Text = ModLab ? "Airspire Mod Lab" : "Airspire",
-            SizeFlagsHorizontal = SizeFlags.ExpandFill,
-            TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis
-        };
-        title.AddThemeFontSizeOverride("font_size", 23);
-        heading.AddChild(title);
-        _languageChoice = new OptionButton { Name = "LauncherLanguage", CustomMinimumSize = new Vector2(116, 44) };
-        _languageChoice.AddItem("简体中文", 0);
-        _languageChoice.AddItem("English", 1);
-        _languageChoice.Select(_language.IsChinese ? 0 : 1);
-        _languageChoice.ItemSelected += SelectLanguage;
-        heading.AddChild(_languageChoice);
-        var version = new Label { Text = Lab.Label, AutowrapMode = TextServer.AutowrapMode.WordSmart };
-        version.AddThemeFontSizeOverride("font_size", 13);
-        home.AddChild(version);
+        BuildLauncher();
+        Resized += LayoutLauncher;
+        Callable.From(LayoutLauncher).CallDeferred();
 
-        var boot = LauncherButton("Start");
-        boot.Name = "StartGame";
-        boot.CustomMinimumSize = new Vector2(0, 52);
-        boot.AddThemeFontSizeOverride("font_size", 20);
-        foreach (var (state, color) in new[] {
-            ("normal", new Color("#24685d")), ("hover", new Color("#2d796c")), ("pressed", new Color("#1d534a")) })
-        {
-            var fill = new StyleBoxFlat { BgColor = color };
-            fill.SetCornerRadiusAll(8);
-            boot.AddThemeStyleboxOverride(state, fill);
-        }
-        BindHome(boot, "Start");
-        boot.Pressed += BeginBoot;
-        home.AddChild(boot);
-        home.AddChild(_status);
-        var actions = new HFlowContainer();
-        home.AddChild(actions);
-        _localFiles = LauncherButton("Game files & saves");
-        BindHome(_localFiles, "Game files & saves");
-        _localFiles.Pressed += ShowLocalFiles;
-        actions.AddChild(_localFiles);
-        _presets = LauncherButton("Presets");
-        BindHome(_presets, "Presets");
-        _presets.Pressed += () => ShowLaunchConfigs();
-        actions.AddChild(_presets);
-        _check = LauncherButton("Check files");
-        _check.Pressed += ToggleScan;
-        actions.AddChild(_check);
-        if (ModLab) BindHome(AddActionButton(actions, "Local Mods", ShowMods), "Local Mods");
-
-        _profiles = new OptionButton {
-            FitToLongestItem = false, CustomMinimumSize = new Vector2(0, 44),
-            TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis
-        };
-        home.AddChild(_profiles);
-        home.AddChild(new HSeparator());
-        _launchOptions = new GridContainer { Name = "LaunchOptions" };
-        _launchOptions.AddThemeConstantOverride("h_separation", 10);
-        _launchOptions.AddThemeConstantOverride("v_separation", 4);
-        home.AddChild(_launchOptions);
-        LayoutLauncher();
         CheckButton Option(string text)
         {
             var box = new CheckButton {
@@ -180,14 +114,6 @@ public partial class ManagedProbe : Control
             _launchConfigMessage = "Using Default.\n" + ex.Message;
         }
         ApplyLaunchOptions(_launchProfiles.Active.Options);
-        home.AddChild(new HSeparator());
-        var diagnosticsToggle = new CheckButton { CustomMinimumSize = new Vector2(0, 44) };
-        BindHome(diagnosticsToggle, "Diagnostic tools");
-        home.AddChild(diagnosticsToggle);
-        _diagnostics = LauncherColumn();
-        _diagnostics.Visible = false;
-        diagnosticsToggle.Toggled += visible => _diagnostics.Visible = visible;
-        home.AddChild(_diagnostics);
         var tools = new HFlowContainer();
         _diagnostics.AddChild(tools);
         AddRun(tools, "A", 8);
@@ -228,17 +154,6 @@ public partial class ManagedProbe : Control
                 lab.Call("configure", Lab.Label, missing);
             }
         }
-    }
-
-    private void LayoutLauncher()
-    {
-        var safe = TouchAssist.SafeGameplayArea(GetTree().Root);
-        float margin = Mathf.Max(safe.Size.X >= 540 ? 24 : 12, (safe.Size.X - 840) * 0.5f);
-        _homeScroll.OffsetLeft = safe.Position.X + margin;
-        _homeScroll.OffsetTop = safe.Position.Y + 12;
-        _homeScroll.OffsetRight = safe.End.X - Size.X - margin;
-        _homeScroll.OffsetBottom = safe.End.Y - Size.Y - 12;
-        if (_launchOptions != null) _launchOptions.Columns = safe.Size.X >= 540 ? 2 : 1;
     }
 
     private static ScrollContainer LauncherScroll(bool followFocus = false) => new() {
@@ -386,6 +301,7 @@ public partial class ManagedProbe : Control
     private Button _presets;
     private string _launchConfigMessage = "";
     private string _localMessage = "";
+    private string _saveMessage = "";
     private const string CheckRecord = "user://Airspire-game-check.cfg";
     private (bool Passed, DateTimeOffset Time)? _lastGameCheck;
     private bool _returnToFiles;
@@ -418,13 +334,20 @@ public partial class ManagedProbe : Control
     {
         string documents = OS.GetEnvironment("AIRSPIRE_DOCUMENTS");
         var issues = InputCheck.InputIssues(documents);
-        _status.Text = L("Current game") + "   " + L(InputCheck.CurrentVersion(documents)) +
-            "   |   " + LaunchConfigurationLabel() +
-            "\n" + L("Last full check") + "   " + LastGameCheck + "\n" +
-            (issues.Count == 0 ? L("Required files present") : _language.Detail(string.Join("\n", issues)).Replace("\n", "  ·  "));
-        if (detail.Length > 0 && issues.Count == 0) _status.Text += "\n" + detail;
-        if (ModLab) _status.Text += "\n" + L("Next launch Mod") + "   " + LaunchModLabel();
-        else if (_modLabState < 0) _status.Text += "\n" + L("Mod Lab requires a separate app identifier.");
+        _canStartGame = issues.Count == 0;
+        _startGame.Text = L(_canStartGame ? "Start" : "Import game files");
+        _gameVersion.Text = L(InputCheck.CurrentVersion(documents));
+        _status.Text = _canStartGame
+            ? L("Required files present") + "\n" + L("Last full check") + "   " + LastGameCheck
+            : _language.Detail(string.Join("\n", issues));
+        if (detail.Length > 0) _status.Text += "\n" + detail;
+        if (_modLabState < 0) _status.Text += "\n" + L("Mod Lab requires a separate app identifier.");
+        _homeMod.Text = ModLab
+            ? L("Next launch Mod") + "\n" + LaunchModLabel()
+            : L("Available in Mod Lab");
+        _homeSave.Text = (ModLab ? L("Separate Mod Lab saves") : L("Current save")) +
+                         "\n" + string.Format(L("Save backups: {0}"), _profiles.ItemCount - 1);
+        _homePreset.Text = LaunchConfigurationLabel();
     }
 
     private string L(string english) => _language.Get(english);
@@ -450,6 +373,9 @@ public partial class ManagedProbe : Control
     private void RefreshLanguage()
     {
         foreach (var (button, english) in _homeLabels) button.Text = L(english);
+        foreach (var (label, english) in _launcherHeadings) label.Text = L(english);
+        _settingsTitle.Text = L("Settings");
+        _unlock.TooltipText = L("Coming later");
         _languageChoice.TooltipText = L("Language");
         _preloadLimit.SetItemText(0, L("1 request"));
         _preloadLimit.SetItemText(1, L("2 requests"));
@@ -460,6 +386,7 @@ public partial class ManagedProbe : Control
         RefreshProfiles();
         if (selectedSave > 0 && selectedSave < _profiles.ItemCount) _profiles.Select(selectedSave);
         ShowHomeStatus();
+        RefreshSaveSettings();
     }
 
     private LaunchOptions ReadLaunchOptions() => new(_delayDraw.ButtonPressed, _noParticles.ButtonPressed,
@@ -549,8 +476,7 @@ public partial class ManagedProbe : Control
         if (Directory.Exists(root))
             foreach (var dir in LabProfile.Backups(root))
             {
-                _profiles.AddItem(L("Backup") + " " + dir.LastWriteTime.ToString("MM-dd HH:mm") + " " +
-                    dir.Name.Substring(LabProfile.BackupPrefix.Length, 6));
+                _profiles.AddItem(L("Backup") + " " + BackupLabel(dir, LabProfile.BackupPrefix.Length));
                 _profiles.SetItemMetadata(_profiles.ItemCount - 1, dir.Name);
             }
         _profiles.Selected = 0;
@@ -574,7 +500,7 @@ public partial class ManagedProbe : Control
         if (_scan != null || _pickerPath != null || _localOperation != null || _gpuProbe != null || _bootLog != null || _packAttempted) return;
         string documents = OS.GetEnvironment("AIRSPIRE_DOCUMENTS");
         string root = ProjectSettings.GlobalizePath("user://");
-        var page = new AcceptDialog { Title = L("Game files & saves"), OkButtonText = L("Close") };
+        var page = new AcceptDialog { Title = L("Game files"), OkButtonText = L("Close") };
         var content = LauncherColumn();
         void DismissPage() { page.Hide(); page.QueueFree(); }
         void ClosePage() { DismissPage(); ShowHomeStatus(); }
@@ -591,31 +517,15 @@ public partial class ManagedProbe : Control
             _returnToFiles = true;
             BeginScan(false, replacement);
         }
-        void Run(Func<string> operation)
-        {
-            DismissPage();
-            StartLocalOperation(operation);
-        }
-
         Line(L("Current game") + "   " + L(InputCheck.CurrentVersion(documents)));
         Line(L("Last full check") + "   " + LastGameCheck);
         var gameActions = new HFlowContainer();
         content.AddChild(gameActions);
         AddActionButton(gameActions, "Check game", () => Scan());
-        if (OS.HasFeature("ios"))
-        {
-            AddActionButton(gameActions, "Import game", () => {
-                DismissPage();
-                BeginDocumentPicker(DocumentOperation.GameFolder, InputCheck.PickedImportPrefix + Guid.NewGuid().ToString("N"));
-            });
-            Line(L("Choose the folder containing release_info.json and SlayTheSpire2.pck in Files."));
-        }
-        else
-        {
-            AddActionButton(gameActions, "Verify & import game", () => Scan(InputCheck.ImportFolder));
-            Line(L("Place new game files in Game Import."));
-        }
-        AddActionButton(gameActions, "Launch configs", () => ShowLaunchConfigs(page));
+        AddActionButton(gameActions, "Import game files", () => { DismissPage(); ImportGameFiles(); });
+        Line(L(OS.HasFeature("ios")
+            ? "Choose the folder containing release_info.json and SlayTheSpire2.pck in Files."
+            : "Place new game files in Game Import."));
         var backupActions = new HFlowContainer();
         content.AddChild(backupActions);
         var gameBackups = new OptionButton {
@@ -658,73 +568,68 @@ public partial class ManagedProbe : Control
             }
         };
 
-        var saves = new OptionButton {
-            FitToLongestItem = false, CustomMinimumSize = new Vector2(0, 44),
-            TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis
-        };
-        saves.AddItem(L("Current save"));
-        if (Directory.Exists(root))
-            foreach (var folder in LabProfile.Backups(root))
-            {
-                saves.AddItem(L("Backup") + " " + BackupLabel(folder, LabProfile.BackupPrefix.Length));
-                saves.SetItemMetadata(saves.ItemCount - 1, folder.Name);
-            }
-        saves.Selected = 0;
-        content.AddChild(saves);
-        var saveActions = new HFlowContainer();
-        content.AddChild(saveActions);
-        AddActionButton(saveActions, "Back up save", () => Run(() => {
-            LabProfile.BackupDefault(root);
-            return "Save backup created.";
-        }));
-        var restore = AddActionButton(saveActions, "Restore backup", () => {
-            string name = saves.GetItemMetadata(saves.Selected).AsString();
-            string label = saves.GetItemText(saves.Selected);
-            DismissPage();
-            ConfirmSaveRestore(name, label, boot: false);
-        });
-        restore.Disabled = true;
-        saves.ItemSelected += index => restore.Disabled = index <= 0;
-        AddActionButton(saveActions, "Export ZIP", () => {
-            string backup = saves.Selected > 0 ? saves.GetItemMetadata(saves.Selected).AsString() : null;
-            if (OS.HasFeature("ios"))
-            {
-                DismissPage();
-                StartLocalOperation(() => SaveZip.PrepareExport(root, backup),
-                    path => BeginDocumentPicker(DocumentOperation.SaveExport, path));
-            }
-            else Run(() => "Exported to Files\n" + SaveZip.Export(root, documents, backup));
-        });
-        AddActionButton(saveActions, "Import ZIP", () => {
-            if (OS.HasFeature("ios"))
-            {
-                DismissPage();
-                try
-                {
-                    string directory = SaveZip.CreatePickerStaging(root);
-                    BeginDocumentPicker(DocumentOperation.SaveImport, Path.Combine(directory, SaveZip.ImportName));
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    _localMessage = "Save operation failed\n" + Diagnose(ex);
-                    Callable.From(ShowLocalFiles).CallDeferred();
-                }
-            }
-            else PickSaveZip(page, documents, root);
-        });
-        if (!OS.HasFeature("ios")) Line(L("Copy a save ZIP to the Airspire folder in Files, then select it here."));
-        AddActionButton(content, "Export diagnostic ZIP", () => {
-            DismissPage();
-            bool picker = OS.HasFeature("ios");
-            StartLocalOperation(() => {
-                string result = DiagnosticZip.Export(documents, root, picker);
-                return picker ? result : "Exported to Files\n" + result;
-            }, picker ? path => BeginDocumentPicker(DocumentOperation.SaveExport, path, diagnostic: true) : null,
-            diagnostic: true);
-        });
         if (_localMessage.Length > 0) Line(_language.Detail(_localMessage));
-        if (ModLab) AddActionButton(content, "Local Mods", () => { DismissPage(); ShowMods(); });
         OpenLauncherPage(page, content, 560, 520);
+    }
+
+    private void ImportGameFiles()
+    {
+        if (LauncherBusy) return;
+        if (OS.HasFeature("ios"))
+            BeginDocumentPicker(DocumentOperation.GameFolder, InputCheck.PickedImportPrefix + Guid.NewGuid().ToString("N"));
+        else
+        {
+            _returnToFiles = true;
+            BeginScan(false, InputCheck.ImportFolder);
+        }
+    }
+
+    private void ImportSaveZip()
+    {
+        if (LauncherBusy) return;
+        string root = ProjectSettings.GlobalizePath("user://");
+        if (!OS.HasFeature("ios"))
+        {
+            PickSaveZip(OS.GetEnvironment("AIRSPIRE_DOCUMENTS"), root);
+            return;
+        }
+        try
+        {
+            string directory = SaveZip.CreatePickerStaging(root);
+            BeginDocumentPicker(DocumentOperation.SaveImport, Path.Combine(directory, SaveZip.ImportName));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _saveMessage = "Save operation failed\n" + Diagnose(ex);
+            ShowSettings(LauncherSettings.Saves);
+        }
+    }
+
+    private void ExportSaveZip(string backup)
+    {
+        if (LauncherBusy) return;
+        string root = ProjectSettings.GlobalizePath("user://");
+        if (OS.HasFeature("ios"))
+            StartLocalOperation(() => SaveZip.PrepareExport(root, backup),
+                path => BeginDocumentPicker(DocumentOperation.SaveExport, path));
+        else
+        {
+            string documents = OS.GetEnvironment("AIRSPIRE_DOCUMENTS");
+            StartLocalOperation(() => "Exported to Files\n" + SaveZip.Export(root, documents, backup));
+        }
+    }
+
+    private void ExportDiagnosticZip()
+    {
+        if (LauncherBusy) return;
+        string root = ProjectSettings.GlobalizePath("user://");
+        string documents = OS.GetEnvironment("AIRSPIRE_DOCUMENTS");
+        bool picker = OS.HasFeature("ios");
+        StartLocalOperation(() => {
+            string result = DiagnosticZip.Export(documents, root, picker);
+            return picker ? result : "Exported to Files\n" + result;
+        }, picker ? path => BeginDocumentPicker(DocumentOperation.SaveExport, path, diagnostic: true) : null,
+            diagnostic: true);
     }
 
     private Button AddActionButton(Container row, string label, Action action)
@@ -894,14 +799,14 @@ public partial class ManagedProbe : Control
         touchRow.AddChild(scales);
         content.AddChild(touchRow);
         content.AddChild(name);
-        var update = LauncherButton(L("Update active from home"));
+        var update = LauncherButton(L("Save changes to active preset"));
         AddActionButton(row, "Use selected", () => Change(() => {
             _launchProfiles.Use(_launchProfiles.Entries[choices.Selected]);
             ApplyLaunchOptions(_launchProfiles.Active.Options);
-        }, "Configuration applied to home switches."));
+        }, "Launch preset applied."));
         update.Pressed += () => Change(() => _launchProfiles.Update(ReadLaunchOptions()), "Active configuration updated.");
         row.AddChild(update);
-        AddActionButton(content, "Save home switches as new", () => Change(() => {
+        AddActionButton(content, "Save as new preset", () => Change(() => {
             _launchProfiles.SaveCopy(name.Text, ReadLaunchOptions());
             name.Clear();
         }, "Configuration saved and selected."));
@@ -975,7 +880,7 @@ public partial class ManagedProbe : Control
         _ => "Adaptive layout"
     };
 
-    private void PickSaveZip(AcceptDialog page, string documents, string root)
+    private void PickSaveZip(string documents, string root)
     {
         var prompt = new ConfirmationDialog {
             Title = L("Import save ZIP from Files"), OkButtonText = L("Import as backup"), CancelButtonText = L("Cancel")
@@ -1001,14 +906,13 @@ public partial class ManagedProbe : Control
         prompt.Confirmed += () => {
             string selected = archives.GetItemText(archives.Selected);
             prompt.Hide();
-            page.Hide();
-            page.QueueFree();
+            prompt.QueueFree();
             StartLocalOperation(() => {
                 SaveZip.Import(root, documents, selected);
                 return "Imported as a save backup. Select it to restore.";
             });
         };
-        OpenLauncherPage(prompt, content, 440, 170, page);
+        OpenLauncherPage(prompt, content, 440, 170);
     }
 
     private void StartLocalOperation(Func<string> operation, Action<string> onSuccess = null, bool diagnostic = false,
@@ -1021,6 +925,7 @@ public partial class ManagedProbe : Control
         _status.Text = L(modOperation ? "Checking Mod package..." : diagnostic ? "Preparing diagnostic ZIP..." : "Working with local saves...");
         _localFailureLabel = auditDll ? "DLL Mod inspection failed" :
             modOperation ? "Mod import failed" : diagnostic ? "Diagnostic export failed" : "Save operation failed";
+        _localDiagnostic = diagnostic;
         _onLocalSuccess = onSuccess;
         _localOperation = Task.Run(operation);
     }
@@ -1050,9 +955,7 @@ public partial class ManagedProbe : Control
             ShowMods();
             return;
         }
-        _status.Text = _language.Detail(_localMessage);
-        RefreshProfiles();
-        ShowLocalFiles();
+        ReportLocalResult(game: false, _localDiagnostic);
     }
 
     private void ConfirmProfileAndLaunch()
@@ -1285,7 +1188,7 @@ public partial class ManagedProbe : Control
             return;
         }
         _localMessage = "Could not open Files";
-        Callable.From(ShowLocalFiles).CallDeferred();
+        ReportLocalResult(operation == DocumentOperation.GameFolder, diagnostic);
     }
 
     private unsafe void PollDocumentPicker()
@@ -1351,7 +1254,28 @@ public partial class ManagedProbe : Control
         };
         if (string.IsNullOrEmpty(_localMessage)) _localMessage = "Files operation failed";
         LogInput(_localMessage);
-        Callable.From(ShowLocalFiles).CallDeferred();
+        ReportLocalResult(_pickerOperation == DocumentOperation.GameFolder, _pickerDiagnostic);
+    }
+
+    private void ReportLocalResult(bool game, bool diagnostic)
+    {
+        if (game)
+        {
+            Callable.From(ShowLocalFiles).CallDeferred();
+            return;
+        }
+        if (diagnostic)
+        {
+            ShowDashboard();
+            ShowHomeStatus(_language.Detail(_localMessage));
+            _localMessage = "";
+            return;
+        }
+        _saveMessage = _localMessage;
+        _localMessage = "";
+        RefreshProfiles();
+        ShowHomeStatus();
+        ShowSettings(LauncherSettings.Saves);
     }
 
     private void ToggleScan()
