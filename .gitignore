@@ -104,6 +104,8 @@
 !/JointProbe/ManagedProbe.cs
 !/JointProbe/LaunchProfiles.cs
 !/JointProbe/LauncherLanguage.cs
+!/JointProbe/LauncherFont.gd
+!/JointProbe/NotoSansCJK-OFL.txt
 !/JointProbe/TouchAssist.cs
 !/JointProbe/TouchConfirmation.cs
 !/JointProbe/LocalMods.cs

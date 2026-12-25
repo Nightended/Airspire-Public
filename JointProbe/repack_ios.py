@@ -141,6 +141,9 @@ def repack(artifact_path, donor_path, output, artifact_sha, donor_sha, expected_
             notices.mkdir()
             for name in ("Godot-LICENSE.txt", "Godot-COPYRIGHT.txt", "dotnet-LICENSE.txt", "dotnet-ThirdPartyNotices.txt", "MonoApi-LICENSE.txt"):
                 (notices / name).write_bytes(artifact.read("licenses/" + name))
+            for name in ("Airspire-Harmony-bridge-MIT.txt", "NotoSansCJK-OFL.txt"):
+                if "licenses/" + name in artifact.namelist():
+                    (notices / name).write_bytes(artifact.read("licenses/" + name))
             for name in ("NativeNotices.txt", "AstcLicense.txt"):
                 (notices / name).write_bytes(additions[name])
             (delivery / "SHA256SUMS").write_text(f"{result_sha}  {candidate.name}\n{joint_check['lab_sha256'].lower()}  {joint.NAME}\n", encoding="ascii")

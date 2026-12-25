@@ -70,12 +70,20 @@ godot="${editors[0]}"
 if [[ -n "${AIRSPIRE_JOINT_DIR:-}" ]]; then
     start_stage joint-bindings
     bash JointProbe/prepare.sh "$AIRSPIRE_JOINT_DIR" "$work/tools"
+    font="$work/NotoSansCJKsc-Regular.otf"
+    curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
+        --retry 3 --connect-timeout 20 --max-time 120 \
+        'https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf' \
+        -o "$font"
+    printf '%s  %s\n' '2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b' "$font" | shasum -a 256 -c -
+    mkdir "$work/pck-test"
+    printf 'config_version=5\n' > "$work/pck-test/project.godot"
+    "$godot" --headless --path "$work/pck-test" --script "$PWD/JointProbe/LauncherFont.gd" -- \
+        "$font" "$work/src/airspire_launcher_font.res"
     python3 -B JointProbe/joint.py godot "$AIRSPIRE_JOINT_DIR" "$work/src"
     start_stage direct-external-script
     bash JointProbe/desktop-round.sh "$godot" "$AIRSPIRE_JOINT_DIR" "$work/script-round"
     start_stage independent-pck-test
-    mkdir "$work/pck-test"
-    printf 'config_version=5\n' > "$work/pck-test/project.godot"
     cp JointProbe/pack.gd "$work/pck-test/"
     "$godot" --headless --path "$work/pck-test" --script res://pack.gd -- \
         "$AIRSPIRE_JOINT_DIR/A.pck" "$AIRSPIRE_JOINT_DIR/B.pck" | tee "$work/pck-test.log"
@@ -124,6 +132,19 @@ for file in "$out/project.pbxproj" "$work/export/CSharpProbe.pck" \
     "$icons/Contents.json" "$icons/Icon-58.png" "$icons/Icon-1024.png"; do
     test -s "$file" || { echo "Godot export incomplete: $file" >&2; exit 1; }
 done
+if [[ -n "${AIRSPIRE_JOINT_DIR:-}" ]]; then
+    python3 -B - "$work/export/CSharpProbe.pck" <<'PY'
+from pathlib import Path
+import sys
+
+from JointProbe.native_lab import unpack_host
+
+files = unpack_host(Path(sys.argv[1]).read_bytes())
+font = "airspire_launcher_font.res"
+if not files.get(font, b"").startswith((b"RSRC", b"RSCC")) or ("res://" + font).encode() not in files["project.binary"]:
+    raise SystemExit("Godot export is missing the configured launcher font")
+PY
+fi
 if ! grep -Fq AirspireManagedProbe_aot.xcframework "$out/project.pbxproj"; then
     echo "Missing AirspireManagedProbe_aot.xcframework reference in CSharpProbe.xcodeproj/project.pbxproj" >&2
     echo "Generated xcframework directories (relative to staging root):" >&2

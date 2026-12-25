@@ -258,6 +258,7 @@ def stage_godot(work, src):
     settings = src / "project.godot"
     if settings.is_file():
         with settings.open("a", encoding="utf8") as cfg:
+            cfg.write('\n[gui]\ntheme/custom_font="res://airspire_launcher_font.res"\n')
             cfg.write("\n[Fmod]\nGeneral/is_live_update_enabled=false\n")
     for name in ("ManagedProbe.cs", "LaunchProfiles.cs", "LauncherLanguage.cs", "TouchAssist.cs", "TouchConfirmation.cs", "DiagnosticZip.cs", "LocalMods.cs", "DllModAudit.cs", "ModTextures.cs", "MenuOverlay.cs", "OverlayCache.cs", "ParticlePlan.cs", "MenuWarmup.cs", "BootLogger.cs", "ResourceTrace.cs", "RoundNode.cs", "RoundTrip.cs", "InputCheck.cs", "SaveZip.cs", "NativeLab.gd", "PackCheck.gd", "AssetLab.gd", "HostCheck.gd"):
         shutil.copyfile(HERE / name, src / name)

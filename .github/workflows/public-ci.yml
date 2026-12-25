@@ -86,6 +86,7 @@ jobs:
           output="$RUNNER_TEMP/airspire-probe/licenses"
           mkdir "$output"
           cp JointProbe/ModInterop/LICENSE "$output/Airspire-Harmony-bridge-MIT.txt"
+          cp JointProbe/NotoSansCJK-OFL.txt "$output/NotoSansCJK-OFL.txt"
           godot=https://raw.githubusercontent.com/godotengine/godot/4.5.1-stable
           runtime=https://raw.githubusercontent.com/dotnet/runtime/v9.0.15
           curl --fail --silent --show-error --retry 3 "$godot/LICENSE.txt" -o "$output/Godot-LICENSE.txt"

@@ -28,7 +28,7 @@ python -B -m JointProbe.repack_ios PUBLIC_ARTIFACT.zip LOCAL_DONOR.ipa NEW_OUTPU
 
 ## 启动器语言
 
-启动器首次打开使用简体中文。可在首页的语言下拉框切换到 **English**，选择会保存在本机。游戏本体的语言继续在游戏设置中选择。
+启动器首次打开使用简体中文。构建时会校验并打包 Noto Sans CJK SC，启动器在离线状态下也能显示中文。可在首页的语言下拉框切换到 **English**，选择会保存在本机。游戏本体的语言继续在游戏设置中选择。[Noto Sans CJK 许可](NotoSansCJK-OFL.txt)
 
 ## 本地游戏版本与存档
 
