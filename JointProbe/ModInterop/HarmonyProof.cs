@@ -76,7 +76,8 @@ internal static class HarmonyProof
 
         var instanceType = harmony.GetType("HarmonyLib.Harmony", true)!;
         var patchType = harmony.GetType("HarmonyLib.HarmonyMethod", true)!;
-        var instance = Activator.CreateInstance(instanceType, "app.airspire.modlab.harmony-proof");
+        const string proofOwner = "app.airspire.modlab.harmony-proof";
+        var instance = Activator.CreateInstance(instanceType, proofOwner);
         var patch = instanceType.GetMethods().Single(info => info.Name == "Patch" &&
             info.GetParameters().Length == 5 && info.GetParameters()[0].ParameterType == typeof(MethodBase));
         object? Hook(string name) => Activator.CreateInstance(patchType,
@@ -97,14 +98,18 @@ internal static class HarmonyProof
             if (scene.Pack(source) != Error.Ok) throw new InvalidDataException("Could not pack the synthetic scene.");
         }
         finally { source.Free(); }
-        CheckRoot(scene.Instantiate(), converted: false);
+        CheckRoot(scene.Instantiate(), "baseline", false, log);
         var sceneHook = Activator.CreateInstance(patchType, scenePostfix);
         log($"HARMONY PROOF installing PackedScene postfix token={scenePostfix.MetadataToken:X8}");
         patch.Invoke(instance, new[] { PackedScenePostfix.Target, null, sceneHook, null, null });
-        CheckRoot(scene.Instantiate<Label>(), converted: true);
-        var unpatch = instanceType.GetMethod("Unpatch", new[] { typeof(MethodBase), typeof(MethodInfo) })!;
-        unpatch.Invoke(instance, new object[] { PackedScenePostfix.Target, scenePostfix });
-        CheckRoot(scene.Instantiate(), converted: false);
+        CheckRoot(scene.Instantiate<Label>(), "patched", true, log);
+        // Harmony's MethodInfo overload compares reflection wrappers again on
+        // removal. Scope removal to this method, patch kind and proof owner.
+        var kind = harmony.GetType("HarmonyLib.HarmonyPatchType", true)!;
+        var unpatch = instanceType.GetMethod("Unpatch", new[] { typeof(MethodBase), kind, typeof(string) })!;
+        log("HARMONY PROOF removing PackedScene postfix by owner");
+        unpatch.Invoke(instance, new object[] { PackedScenePostfix.Target, Enum.Parse(kind, "Postfix"), proofOwner });
+        CheckRoot(scene.Instantiate(), "removed", false, log);
         log("HARMONY PROOF PackedScene postfix converted the root and cleared cleanly");
         return "HARMONY PROOF PASSED / 6 -> 18 -> 24";
     }
@@ -116,12 +121,17 @@ internal static class HarmonyProof
         return null;
     }
 
-    private static void CheckRoot(Node node, bool converted)
+    private static void CheckRoot(Node node, string phase, bool converted, Action<string> log)
     {
+        if (node == null) throw new InvalidDataException($"PackedScene {phase} returned null.");
         try
         {
-            if ((node is Label) != converted || node.Name.ToString() != (converted ? "Converted" : "Original"))
-                throw new InvalidDataException("Unexpected synthetic PackedScene root.");
+            string name = node.Name.ToString();
+            string observed = $"PackedScene {phase} type={node.GetType().FullName} name={name}";
+            log("HARMONY PROOF " + observed);
+            if (node.GetType() != (converted ? typeof(Label) : typeof(Node)) ||
+                name != (converted ? "Converted" : "Original"))
+                throw new InvalidDataException("Unexpected synthetic root: " + observed);
         }
         finally { node.Free(); }
     }
