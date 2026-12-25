@@ -55,10 +55,12 @@ public partial class ManagedProbe
         AddChild(_navigation);
         _navigation.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         _homeTab = HomeAction(_navigation, "Home", ShowDashboard);
-        HomeAction(_navigation, "Local Mods", ShowMods).Disabled = !ModLab;
+        HomeAction(_navigation, "Mods", ShowMods).Disabled = !ModLab;
         HomeAction(_navigation, "Versions", ShowLocalFiles);
         _settingsTab = HomeAction(_navigation, "Settings", () => ShowSettings(LauncherSettings.Display));
+        HomeAction(_navigation, "About", ShowAbout);
         PaintButton(_homeTab, selected: true);
+        _navigation.MinimumSizeChanged += LayoutLauncher;
         LayoutLauncher();
     }
 
@@ -82,8 +84,7 @@ public partial class ManagedProbe
         _localFiles.Name = "OpenSaveManagement";
         _localFiles.TextOverrunBehavior = TextServer.OverrunBehavior.NoTrimming;
         _localFiles.SizeFlagsHorizontal = SizeFlags.ShrinkEnd;
-        var build = DashboardLabel(Lab.Label, 13, MutedColor);
-        _dashboard.AddChild(build);
+
 
         _heroRow = new HBoxContainer { Name = "LauncherHeroRow" };
         _heroRow.AddThemeConstantOverride("separation", 10);
@@ -109,22 +110,39 @@ public partial class ManagedProbe
 
         var advanced = HomeGroup("AdvancedTools", "Advanced tools", 1);
         _check = HomeAction(advanced, "Check files", ToggleScan, bind: false);
-        HomeAction(advanced, "Game backups & rollback", ShowLocalFiles);
+        HomeAction(advanced, "Game files", ShowLocalFiles);
+        HomeAction(advanced, "Display", () => ShowSettings(LauncherSettings.Display));
+        HomeAction(advanced, "Controls", () => ShowSettings(LauncherSettings.Controls));
 
         var startup = HomeGroup("LaunchAndDiagnostics", "Launch & diagnostics", 2);
         _presets = HomeAction(startup, "Presets", () => ShowLaunchConfigs());
         HomeAction(startup, "Export logs", ExportDiagnosticZip);
+        HomeAction(startup, "System", () => ShowSettings(LauncherSettings.System));
         var diagnostics = HomeAction(startup, "Diagnostic tools");
         diagnostics.ToggleMode = true;
-        _homePreset = DashboardLabel("", 13, MutedColor);
+        _homePreset = DashboardLabel("", 14, MutedColor);
         var startupContent = startup.GetParent<VBoxContainer>();
         startupContent.AddChild(_homePreset);
-        startupContent.MoveChild(_homePreset, 1);
+
 
         _diagnostics = LauncherColumn();
         _diagnostics.Visible = false;
         diagnostics.Toggled += visible => _diagnostics.Visible = visible;
         _dashboard.AddChild(_diagnostics);
+    }
+
+    private void ShowAbout()
+    {
+        if (LauncherBusy) return;
+        var dialog = new AcceptDialog { Title = L("About"), OkButtonText = L("Close") };
+        var content = LauncherColumn();
+        content.AddChild(DashboardLabel(ModLab ? "Airspire · Mod Lab" : "Airspire", 24, AccentColor));
+        content.AddChild(DashboardLabel(Lab.Label, 16));
+        content.AddChild(DashboardLabel(L("Current game") + "   " + _gameVersion.Text, 16));
+        content.AddChild(DashboardLabel(L("For troubleshooting, export logs from Launch & diagnostics."), 15, MutedColor));
+        dialog.Confirmed += dialog.QueueFree;
+        dialog.Canceled += dialog.QueueFree;
+        OpenLauncherPage(dialog, content, 440, 270);
     }
 
     private Control CreateBanner()
@@ -169,7 +187,7 @@ public partial class ManagedProbe
     private void RefreshUnlockAction()
     {
         bool queued = File.Exists(UnlockRequestPath);
-        _unlock.Text = L(queued ? "Cancel unlock all" : "Unlock all");
+        _unlock.Text = L(queued ? "Cancel unlock" : "Unlock all");
         _unlock.TooltipText = _canStartGame || queued ? "" : L("Import and check the game files first.");
         _unlock.Disabled = !_canStartGame && !queued;
     }
@@ -238,6 +256,9 @@ public partial class ManagedProbe
         var body = DashboardCard(parent, "");
         HomeAction(body, title, action).Disabled = !enabled;
         detail = DashboardLabel("", 15, MutedColor);
+        detail.VerticalAlignment = VerticalAlignment.Center;
+        detail.HorizontalAlignment = HorizontalAlignment.Center;
+        detail.SizeFlagsVertical = SizeFlags.ExpandFill;
         body.AddChild(detail);
         return body.GetParent<PanelContainer>();
     }
@@ -276,9 +297,26 @@ public partial class ManagedProbe
             _settingsTabs[(int)section].Name = section + "Tab";
         }
         var display = SettingsGroup(LauncherSettings.Display, "Display");
-        HomeAction(display, "Display & quality presets", () => ShowLaunchConfigs());
+        AddChoice(display, "Graphics", new[] { "Balanced", "Native clarity" },
+            () => _displayOptions.NativeGraphics ? 1 : 0, i => _displayOptions with { NativeGraphics = i == 1 });
+        if (SupportsTabletLayout)
+        {
+            var layouts = Enum.GetValues<GameLayout>();
+            AddChoice(display, "Aspect", Array.ConvertAll(layouts, layout => layout switch {
+                GameLayout.Tablet4By3 => "4:3", GameLayout.Wide16By9 => "16:9", _ => "Auto"
+            }),
+                () => Array.IndexOf(layouts, _displayOptions.Layout), i => _displayOptions with { Layout = layouts[i] });
+        }
+        AddPresetLink(display);
         var controls = SettingsGroup(LauncherSettings.Controls, "Controls");
-        HomeAction(controls, "Touch & card text", () => ShowLaunchConfigs());
+        AddChoice(controls, "Input", new[] { "Touch assist", "Original input" },
+            () => _displayOptions.TouchAssist ? 0 : 1, i => _displayOptions with { TouchAssist = i == 0 });
+        SettingsHint(controls, "Touch assist adds card previews and confirmation for card rewards and shop relics.");
+        int[] scales = { 100, 120, 140 };
+        AddChoice(controls, "Reader", Array.ConvertAll(scales, scale => scale + "%"),
+            () => Array.IndexOf(scales, _displayOptions.ReaderScale), i => _displayOptions with { ReaderScale = scales[i] },
+            () => _displayOptions.TouchAssist);
+        AddPresetLink(controls);
 
         var saves = SettingsGroup(LauncherSettings.Saves, "Save management");
         _profiles = new OptionButton {
@@ -321,6 +359,43 @@ public partial class ManagedProbe
         _launchOptions.AddThemeConstantOverride("h_separation", 10);
         _launchOptions.AddThemeConstantOverride("v_separation", 4);
         system.AddChild(_launchOptions);
+        AddPresetLink(system);
+    }
+
+    private readonly List<Action> _refreshChoices = new();
+
+    private void SettingsHint(Container parent, string title)
+    {
+        var label = DashboardLabel("", 15, MutedColor);
+        _launcherHeadings.Add((label, title));
+        parent.AddChild(label);
+    }
+
+    private void AddPresetLink(Container parent)
+    {
+        SettingsHint(parent, "Changes apply to the next launch. Save a preset to keep them.");
+        HomeAction(parent, "Launch presets", () => ShowLaunchConfigs());
+    }
+
+    private void AddChoice(Container parent, string title, string[] names, Func<int> selected,
+        Func<int, LaunchOptions> change, Func<bool> enabled = null)
+    {
+        SettingsHint(parent, title);
+        var row = new HBoxContainer { Name = title + "Choices" };
+        parent.AddChild(row);
+        for (int index = 0; index < names.Length; index++)
+        {
+            int choice = index;
+            var button = HomeAction(row, names[index], () => {
+                if (LauncherBusy) return;
+                _displayOptions = change(choice);
+                RefreshLaunchSummary();
+            });
+            _refreshChoices.Add(() => {
+                button.Disabled = enabled != null && !enabled();
+                PaintButton(button, selected: selected() == choice);
+            });
+        }
     }
 
     private VBoxContainer SettingsGroup(LauncherSettings section, string title)
@@ -364,6 +439,7 @@ public partial class ManagedProbe
             PaintButton(_settingsTabs[i], selected: active);
         }
         RefreshSaveSettings();
+        foreach (var refresh in _refreshChoices) refresh();
         PaintButton(_homeTab);
         PaintButton(_settingsTab, selected: true);
         _homeScroll.ScrollVertical = 0;
@@ -378,11 +454,12 @@ public partial class ManagedProbe
         _homeScroll.OffsetLeft = safe.Position.X + margin;
         _homeScroll.OffsetRight = safe.End.X - Size.X - margin;
         _homeScroll.OffsetTop = safe.Position.Y + 10;
-        _homeScroll.OffsetBottom = safe.End.Y - Size.Y - 68;
+        float navHeight = Mathf.Max(62, _navigation.GetCombinedMinimumSize().Y);
+        _homeScroll.OffsetBottom = safe.End.Y - Size.Y - navHeight - 18;
         float navMargin = Mathf.Max(10, (safe.Size.X - (wide ? 520 : 440)) * 0.5f);
         _navigation.OffsetLeft = safe.Position.X + navMargin;
         _navigation.OffsetRight = safe.End.X - Size.X - navMargin;
-        _navigation.OffsetTop = safe.End.Y - 58;
+        _navigation.OffsetTop = safe.End.Y - navHeight - 8;
         _navigation.OffsetBottom = safe.End.Y - Size.Y - 8;
         if (_maintenanceRow.Vertical == wide)
         {
@@ -396,9 +473,13 @@ public partial class ManagedProbe
         }
         _banner.SizeFlagsStretchRatio = wide ? 2.3f : 1;
         _banner.CustomMinimumSize = new Vector2(0, wide ? 250 : 184);
-        _toolGrids[0].Columns = wide ? 1 : 2;
-        _toolGrids[1].Columns = wide ? 1 : 2;
-        _toolGrids[2].Columns = wide ? 1 : 2;
+        float width = safe.Size.X - 2 * margin;
+        foreach (var grid in _toolGrids)
+        {
+            grid.Columns = wide || width < (_language.IsChinese ? 366 : 560) ? 2 : 4;
+            foreach (Button tile in grid.GetChildren())
+                tile.CustomMinimumSize = new Vector2(44, wide ? 100 : 72);
+        }
         _launchOptions.Columns = safe.Size.X >= 570 ? 2 : 1;
     }
 
@@ -408,10 +489,45 @@ public partial class ManagedProbe
         button.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
         button.CustomMinimumSize = new Vector2(48, 46);
         PaintButton(button);
+        if (parent == _navigation || parent is GridContainer grid && Array.IndexOf(_toolGrids, grid) >= 0)
+        {
+            button.Icon = TileIcon(label);
+            button.AddThemeConstantOverride("v_separation", 3);
+            button.IconAlignment = HorizontalAlignment.Center;
+            button.VerticalIconAlignment = VerticalAlignment.Top;
+            button.AddThemeFontSizeOverride("font_size", parent == _navigation ? 12 : 14);
+            button.CustomMinimumSize = new Vector2(44, parent == _navigation ? 60 : 72);
+        }
         if (bind) BindHome(button, label);
         if (action != null) button.Pressed += action;
         parent.AddChild(button);
         return button;
+    }
+
+    private static Texture2D TileIcon(string action)
+    {
+        string path = action switch {
+            "Home" => "M3 11L12 3L21 11V21H15V14H9V21H3Z",
+            "Mods" => "M3 6H9C7 0 17 0 15 6H20V11C14 9 14 19 20 17V21H3Z",
+            "Versions" => "M2 8L12 3L22 8L12 13Z M2 12L12 17L22 12 M2 16L12 21L22 16",
+            "Settings" => "M3 7H8M13 7H21M3 17H13M18 17H21 M8 5H13V9H8Z M13 15H18V19H13Z",
+            "About" => "M12 2A10 10 0 1 0 12 22A10 10 0 1 0 12 2 M12 11V17 M12 7V7.5",
+            "Import game files" => "M3 9L6 4H18L21 9V21H3Z M3 9H21 M9 15L12 12L15 15 M12 12V18",
+            "Import save" => "M12 3V16M7 11L12 16L17 11M3 16V21H21V16",
+            "Export save" => "M12 16V3M7 8L12 3L17 8M3 16V21H21V16",
+            "Unlock all" => "M5 10H19V21H5Z M8 10V6A4 4 0 0 1 16 6 M12 14V17",
+            "Check files" => "M12 2L21 6V11Q21 18 12 22Q3 18 3 11V6Z M8 12L11 15L16 9",
+            "Game files" => "M2 5H9L12 8H22V20H2Z M2 11H22",
+            "Display" => "M2 4H22V17H2Z M12 17V21M7 21H17",
+            "Controls" => "M9 14V5A2 2 0 0 1 13 5V11L20 13V17L17 22H10L4 15Q4 12 9 14 M4 8Q2 3 7 2",
+            "Presets" => "M4 3H20V21H4Z M8 8H16 M8 12H16 M8 16H12",
+            "Export logs" => "M11 3H4V21H20V14 M10 14L21 3 M14 3H21V10",
+            "System" => "M6 6H18V18H6Z M9 2V6M15 2V6M9 18V22M15 18V22M2 9H6M2 15H6M18 9H22M18 15H22",
+            _ => "M2 12H7L10 4L14 20L17 12H22"
+        };
+        using var image = new Image();
+        string svg = $"<svg xmlns='http://www.w3.org/2000/svg' width='22' height='22' viewBox='0 0 24 24'><path d='{path}' stroke='#94e4c4' stroke-width='1.8' stroke-linejoin='round' stroke-linecap='round' fill='none'/></svg>";
+        return image.LoadSvgFromString(svg) == Error.Ok ? ImageTexture.CreateFromImage(image) : null;
     }
 
     private VBoxContainer DashboardCard(Container parent, string title)
@@ -450,6 +566,7 @@ public partial class ManagedProbe
 
     private static void PaintButton(Button button, bool selected = false, bool primary = false)
     {
+        int padding = button.Icon != null ? 4 : 8;
         var fill = primary ? AccentColor : selected ? new Color("#29423d") : new Color("#1e2c30");
         var font = primary ? new Color("#102622") : selected ? AccentColor : TextColor;
         button.AddThemeColorOverride("font_color", font);
@@ -457,10 +574,10 @@ public partial class ManagedProbe
         button.AddThemeColorOverride("font_pressed_color", font);
         button.AddThemeColorOverride("font_focus_color", font);
         button.AddThemeColorOverride("font_disabled_color", MutedColor.Darkened(0.14f));
-        button.AddThemeStyleboxOverride("normal", CardStyle(fill, 10, 8));
-        button.AddThemeStyleboxOverride("hover", CardStyle(fill.Lightened(0.08f), 10, 8));
-        button.AddThemeStyleboxOverride("pressed", CardStyle(fill.Darkened(0.12f), 10, 8));
-        button.AddThemeStyleboxOverride("disabled", CardStyle(PanelColor, 10, 8));
+        button.AddThemeStyleboxOverride("normal", CardStyle(fill, 10, padding));
+        button.AddThemeStyleboxOverride("hover", CardStyle(fill.Lightened(0.08f), 10, padding));
+        button.AddThemeStyleboxOverride("pressed", CardStyle(fill.Darkened(0.12f), 10, padding));
+        button.AddThemeStyleboxOverride("disabled", CardStyle(PanelColor, 10, padding));
         var focus = CardStyle(Colors.Transparent, 10);
         focus.BorderColor = AccentColor;
         focus.SetBorderWidthAll(2);

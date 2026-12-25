@@ -349,6 +349,7 @@ public partial class ManagedProbe : Control
         _homeSave.Text = (ModLab ? L("Separate Mod Lab saves") : L("Current save")) +
                          "\n" + string.Format(L("Save backups: {0}"), _profiles.ItemCount - 1);
         _homePreset.Text = LaunchConfigurationLabel();
+        foreach (var refresh in _refreshChoices) refresh();
     }
 
     private string L(string english) => _language.Get(english);
@@ -376,6 +377,7 @@ public partial class ManagedProbe : Control
         foreach (var (button, english) in _homeLabels) button.Text = L(english);
         foreach (var (label, english) in _launcherHeadings) label.Text = L(english);
         _settingsTitle.Text = L("Settings");
+        LayoutLauncher();
         _languageChoice.TooltipText = L("Language");
         _preloadLimit.SetItemText(0, L("1 request"));
         _preloadLimit.SetItemText(1, L("2 requests"));
