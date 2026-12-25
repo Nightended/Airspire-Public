@@ -1,4 +1,6 @@
 import hashlib
+import os
+import subprocess
 from pathlib import Path
 import plistlib
 import struct
@@ -37,6 +39,34 @@ class JointTest(unittest.TestCase):
         joint.samples(self.work, gen)
         self.lab = self.work / joint.NAME
         self.pin = joint.sha(self.lab.read_bytes())
+
+    def test_public_cache_rechecks_downloads(self):
+        source = Path(__file__).with_name("csharp-probe-build.sh").read_text(encoding="utf-8")
+        download = source[source.index("download() {"):source.index("start_stage godot-download")]
+        script = """set -euo pipefail
+work=$PWD
+base=unused
+export AIRSPIRE_DOWNLOAD_CACHE="$work/cache"
+shasum() { sha256sum -c -; }
+curl() { printf fixture > "${!#}"; echo fetched >> calls; }
+""" + download + """
+digest=$(printf fixture | sha256sum | cut -d' ' -f1)
+download editor "$digest"
+download editor "$digest"
+test "$(wc -l < calls)" -eq 1
+printf broken > cache/editor
+download editor "$digest"
+test "$(wc -l < calls)" -eq 2
+test "$(cat editor)" = fixture
+"""
+        bash = "bash"
+        if os.name == "nt":
+            import shutil
+            bash = str(Path(shutil.which("git")).parent.parent / "bin" / "bash.exe")
+            if not Path(bash).is_file():
+                self.skipTest("Git Bash unavailable")
+        result = subprocess.run([bash, "-c", script], cwd=self.work, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_relay_and_managed_images(self):
         (self.work / "MonoEntry").write_bytes(b"relay")

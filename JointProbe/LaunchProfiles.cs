@@ -7,7 +7,9 @@ internal enum GameLayout { Adaptive, Tablet4By3, Wide16By9 }
 
 internal readonly record struct LaunchOptions(bool PauseBeforeMenu, bool MenuParticlesOff,
     bool AnimatedBackdropOff, bool WarmEffects, bool StagedPreload, int RequestLimit, bool PerfHud,
-    GameLayout Layout = GameLayout.Adaptive, bool NativeGraphics = false, bool TouchAssist = false, int ReaderScale = 120)
+    GameLayout Layout = GameLayout.Adaptive, bool NativeGraphics = false, bool TouchAssist = false, int ReaderScale = 120,
+    bool Snapshots = false, bool ConfirmCards = true, bool ConfirmRelics = true, bool CardGestures = false,
+    bool PowerSaving = false, bool HighFps = false)
 {
     internal static LaunchOptions Default => new(true, true, false, true, true, 2, false);
 }
@@ -57,7 +59,13 @@ internal sealed class LaunchProfiles
                 Enum.IsDefined(layout) ? layout : GameLayout.Adaptive,
                 config.GetValue(id, "native_graphics", false).AsBool(),
                 config.GetValue(id, "touch_assist", false).AsBool(),
-                readerScale is 100 or 140 ? readerScale : 120)));
+                readerScale is 100 or 140 ? readerScale : 120,
+                config.GetValue(id, "snapshots", false).AsBool(),
+                config.GetValue(id, "confirm_cards", true).AsBool(),
+                config.GetValue(id, "confirm_relics", true).AsBool(),
+                config.GetValue(id, "card_gestures", false).AsBool(),
+                config.GetValue(id, "power_saving", false).AsBool(),
+                config.GetValue(id, "high_fps", false).AsBool())));
         }
 
         string active = config.GetValue(Selection, "active", "default").AsString();
@@ -107,6 +115,12 @@ internal sealed class LaunchProfiles
             config.SetValue(item.Id, "native_graphics", options.NativeGraphics);
             config.SetValue(item.Id, "touch_assist", options.TouchAssist);
             config.SetValue(item.Id, "reader_scale", options.ReaderScale);
+            config.SetValue(item.Id, "snapshots", options.Snapshots);
+            config.SetValue(item.Id, "confirm_cards", options.ConfirmCards);
+            config.SetValue(item.Id, "confirm_relics", options.ConfirmRelics);
+            config.SetValue(item.Id, "card_gestures", options.CardGestures);
+            config.SetValue(item.Id, "power_saving", options.PowerSaving);
+            config.SetValue(item.Id, "high_fps", options.HighFps);
         }
 
         string temporary = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";

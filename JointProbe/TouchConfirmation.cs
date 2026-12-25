@@ -27,6 +27,7 @@ internal partial class TouchConfirmation : CanvasLayer
     private Panel _selection;
     private Choice _selected, _pressed;
     private Vector2 _pressPoint;
+    internal bool CardsEnabled = true, RelicsEnabled = true;
     private bool _moved;
     private Task _purchase;
 
@@ -196,7 +197,7 @@ internal partial class TouchConfirmation : CanvasLayer
         if (_confirm.Visible && Contains(_confirm, click.Position)) return;
         ClearSelection();
         var surface = CurrentSurface();
-        if (surface == null) return;
+        if (surface == null || !(surface.Cards == null ? RelicsEnabled : CardsEnabled)) return;
         foreach (var option in Options(surface))
         {
             if (option is not Control control || ChoiceAt(surface, control, click.Position) is not { } choice) continue;

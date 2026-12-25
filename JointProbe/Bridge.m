@@ -46,6 +46,10 @@ API int64_t airspire_footprint(void) {
     return (int64_t)info.phys_footprint;
 }
 
+API int airspire_thermal_state(void) {
+    return (int)NSProcessInfo.processInfo.thermalState;
+}
+
 API int64_t airspire_available_memory(void) {
     return (int64_t)os_proc_available_memory();
 }

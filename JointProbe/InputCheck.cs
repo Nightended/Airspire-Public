@@ -315,13 +315,72 @@ internal static class LabProfile
         return found;
     }
 
-    internal static bool IsBackup(string name) => name.StartsWith(BackupPrefix,StringComparison.Ordinal)
+    internal const string SnapshotPrefix = "Airspire-auto-v-";
+    internal static bool IsBackup(string name) =>
+        (name.StartsWith(BackupPrefix, StringComparison.Ordinal) || name.StartsWith(SnapshotPrefix, StringComparison.Ordinal))
         && Guid.TryParseExact(name[BackupPrefix.Length..],"N",out _);
+
+    // Only the previous active profile is parked here, never the newly staged copy.
+    internal static void RecoverRestore(string root)
+    {
+        string previous = Path.Combine(root, "Airspire-pending-previous");
+        if (!Directory.Exists(previous)) return;
+        if ((File.GetAttributes(previous) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException("Profile link");
+        string target = HasDefault(root) ? BackupPrefix + Guid.NewGuid().ToString("N") : "default";
+        Directory.Move(previous, Path.Combine(root, target));
+        if (target != "default") StampBackup(Path.Combine(root, target));
+    }
+
+    private static byte[] Fingerprint(DirectoryInfo folder)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        void Walk(DirectoryInfo dir)
+        {
+            if ((dir.Attributes & FileAttributes.ReparsePoint) != 0) throw new InvalidDataException("Profile link");
+            var items = dir.GetFileSystemInfos();
+            Array.Sort(items, (a, b) => string.CompareOrdinal(a.Name, b.Name));
+            foreach (var item in items)
+            {
+                if ((item.Attributes & FileAttributes.ReparsePoint) != 0) throw new InvalidDataException("Profile link");
+                string relative = Path.GetRelativePath(folder.FullName, item.FullName);
+                hash.AppendData(System.Text.Encoding.UTF8.GetBytes((item is DirectoryInfo ? "D" : "F") + relative + "\0"));
+                if (item is DirectoryInfo child) Walk(child);
+                else
+                {
+                    using var file = File.OpenRead(item.FullName);
+                    hash.AppendData(SHA256.HashData(file));
+                }
+            }
+        }
+        Walk(folder);
+        return hash.GetHashAndReset();
+    }
+
+    internal static void Snapshot(string root)
+    {
+        if (!HasDefault(root)) return;
+        var previous = Backups(root).FindAll(x => x.Name.StartsWith(SnapshotPrefix, StringComparison.Ordinal));
+        var current = new DirectoryInfo(Path.Combine(root, "default"));
+        var digest = Fingerprint(current);
+        if (previous.Count != 0 && CryptographicOperations.FixedTimeEquals(digest, Fingerprint(previous[0]))) return;
+        string id = Guid.NewGuid().ToString("N");
+        string stage = Path.Combine(root, "Airspire-snapshot-copy-" + id);
+        try
+        {
+            CopyTree(current, stage);
+            if (!CryptographicOperations.FixedTimeEquals(digest, Fingerprint(new DirectoryInfo(stage))))
+                throw new InvalidDataException("Snapshot verification failed");
+            Directory.Move(stage, Path.Combine(root, SnapshotPrefix + id));
+        }
+        finally { if (Directory.Exists(stage)) Directory.Delete(stage, true); }
+        for (int i = 4; i < previous.Count; i++) previous[i].Delete(true);
+    }
 
     internal static List<DirectoryInfo> Backups(string root)
     {
         var list = new List<DirectoryInfo>();
-        foreach (var folder in new DirectoryInfo(root).EnumerateDirectories(BackupPrefix + "*"))
+        foreach (var folder in new DirectoryInfo(root).EnumerateDirectories("Airspire-*"))
             if (IsBackup(folder.Name) && (folder.Attributes & FileAttributes.ReparsePoint)==0) list.Add(folder);
         list.Sort((a,b)=>b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc));
         return list;
@@ -363,17 +422,14 @@ internal static class LabProfile
     internal static void Restore(string root,string name)
     {
         if (!IsBackup(name)) throw new InvalidDataException("Invalid backup");
+        RecoverRestore(root);
         bool current=HasDefault(root);
         string staging=Path.Combine(root,"Airspire-restore-"+Guid.NewGuid().ToString("N"));
         string active=Path.Combine(root,"default");
         CopyTree(new DirectoryInfo(Path.Combine(root,name)),staging);
-        string? archived=current ? ArchiveDefault(root) : null;
+        if (current) Directory.Move(active, Path.Combine(root, "Airspire-pending-previous"));
         try { Directory.Move(staging,active); }
-        catch
-        {
-            if (archived!=null && !Directory.Exists(active)) Directory.Move(Path.Combine(root,archived),active);
-            throw;
-        }
+        finally { RecoverRestore(root); }
     }
 
     internal static string ArchiveDefault(string root)

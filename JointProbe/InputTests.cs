@@ -269,6 +269,16 @@ internal static class InputTests
                 throw new Exception("Restore did not preserve current");
             File.WriteAllText(Path.Combine(profile,"proof"),"changed");
             if (File.ReadAllText(Path.Combine(docs,archive,"proof"))!="retained") throw new Exception("Backup altered");
+            for (int i = 0; i < 7; i++)
+            {
+                File.WriteAllText(Path.Combine(profile, "proof"), i.ToString());
+                LabProfile.Snapshot(docs);
+            }
+            var snapshots = LabProfile.Backups(docs).FindAll(d => d.Name.StartsWith(LabProfile.SnapshotPrefix));
+            if (snapshots.Count != 5 || !Directory.Exists(Path.Combine(docs, archive))) throw new Exception("Snapshot rotation");
+            Directory.Move(profile, Path.Combine(docs, "Airspire-pending-previous"));
+            LabProfile.RecoverRestore(docs);
+            if (File.ReadAllText(Path.Combine(profile, "proof")) != "6") throw new Exception("Interrupted restore");
             LabProfile.ArchiveDefault(docs);
             File.WriteAllText(profile,"not a directory");
             Reject("Existing profile protected", () => LabProfile.ArchiveDefault(docs));

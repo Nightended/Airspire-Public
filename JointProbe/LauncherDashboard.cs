@@ -308,11 +308,17 @@ public partial class ManagedProbe
             }),
                 () => Array.IndexOf(layouts, _displayOptions.Layout), i => _displayOptions with { Layout = layouts[i] });
         }
+        AddChoice(display, "Frame limit", new[] { "Keep default", "60 FPS" },
+            () => _displayOptions.HighFps ? 1 : 0, i => _displayOptions with { HighFps = i == 1 });
+        SettingSwitch(display, "Idle and thermal limits", o => o.PowerSaving, (o,b) => o with { PowerSaving = b });
         AddPresetLink(display);
         var controls = SettingsGroup(LauncherSettings.Controls, "Controls");
         AddChoice(controls, "Input", new[] { "Touch assist", "Original input" },
             () => _displayOptions.TouchAssist ? 0 : 1, i => _displayOptions with { TouchAssist = i == 0 });
-        SettingsHint(controls, "Touch assist adds card previews and confirmation for card rewards and shop relics.");
+        SettingSwitch(controls, "Confirm reward cards", o => o.ConfirmCards, (o,b) => o with { ConfirmCards = b }, true);
+        SettingSwitch(controls, "Confirm shop relics", o => o.ConfirmRelics, (o,b) => o with { ConfirmRelics = b }, true);
+        SettingSwitch(controls, "Card tap and hold", o => o.CardGestures, (o,b) => o with { CardGestures = b }, true);
+        SettingsHint(controls, "Tap a card for a raised preview. Hold for 0.5 s for details.");
         int[] scales = { 100, 120, 140 };
         AddChoice(controls, "Reader", Array.ConvertAll(scales, scale => scale + "%"),
             () => Array.IndexOf(scales, _displayOptions.ReaderScale), i => _displayOptions with { ReaderScale = scales[i] },
@@ -345,6 +351,9 @@ public partial class ManagedProbe
             ExportSaveZip(_profiles.Selected > 0 ? _profiles.GetItemMetadata(_profiles.Selected).AsString() : null));
         _saveNotice = DashboardLabel("", 14, MutedColor);
         saves.AddChild(_saveNotice);
+        SettingSwitch(saves, "Snapshots before launch (keep 5)", o => o.Snapshots, (o,b) => o with { Snapshots = b });
+        SettingsHint(saves, "Backups use the current app only. Use ZIP export and import to transfer a copy between apps.");
+        AddPresetLink(saves);
 
         var system = SettingsGroup(LauncherSettings.System, "System");
         _languageChoice = new OptionButton { Name = "LauncherLanguage", FitToLongestItem = false, CustomMinimumSize = new Vector2(0, 44) };
@@ -370,7 +379,7 @@ public partial class ManagedProbe
         var dialog = new AcceptDialog { Title = L("Log viewer"), OkButtonText = L("Close") };
         var body = LauncherColumn();
         var filters = new OptionButton { CustomMinimumSize = new Vector2(0, 44) };
-        foreach (var label in new[] { "Recent events", "Resource events", "Mods", "Warnings" })
+        foreach (var label in new[] { "Recent events", "Resource events", "Mods", "Warnings", "Launch timings" })
             filters.AddItem(L(label));
         body.AddChild(filters);
         body.AddChild(DashboardLabel(L("Last 60 matching events · local time"), 14, MutedColor));
@@ -394,6 +403,24 @@ public partial class ManagedProbe
     }
 
     private readonly List<Action> _refreshChoices = new();
+
+    private void SettingSwitch(Container parent, string label, Func<LaunchOptions,bool> read,
+        Func<LaunchOptions,bool,LaunchOptions> set, bool needsTouch = false)
+    {
+        var toggle = new CheckButton { CustomMinimumSize = new Vector2(0, 48),
+            TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis };
+        BindHome(toggle, label);
+        parent.AddChild(toggle);
+        toggle.Toggled += value => {
+            if (!LauncherBusy) _displayOptions = set(_displayOptions, value);
+            toggle.SetPressedNoSignal(read(_displayOptions));
+            RefreshLaunchSummary();
+        };
+        _refreshChoices.Add(() => {
+            toggle.Disabled = needsTouch && !_displayOptions.TouchAssist;
+            toggle.SetPressedNoSignal(read(_displayOptions));
+        });
+    }
 
     private void SettingsHint(Container parent, string title)
     {

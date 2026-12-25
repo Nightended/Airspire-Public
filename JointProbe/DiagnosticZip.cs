@@ -19,7 +19,9 @@ internal static class DiagnosticZip
         ("gameDisplay", new(@"^GAME DISPLAY layout=(Adaptive|Tablet4By3|Wide16By9) native=(True|False) touch=(True|False) readerScale=(100|120|140)$"),
             "layout native touch readerScale"),
         ("overlay", new(@"^OVERLAY (scenes|textures) (hit|miss) reason=.+ ms=([0-9]+)$"), "kind cache elapsedMs"),
-        ("mods", new(@"^MOD STAGE (Starting|Checking DLL pair|DLL pair staged|DLL pair verified|Menu reached|Launch failed)$"), "phase"),
+        ("timing", new(@"^LAUNCH TIMING totalMs=([0-9]+) gameMs=([0-9]+)$"), "totalMs gameMs"),
+        ("power", new(@"^POWER fps=([0-9]+) thermal=(-?[0-9]+)$"), "fps thermal"),
+        ("mods", new(@"^MOD STAGE (Starting|Checking DLL pair|DLL pair staged|BaseLib loaded|BaseLib not loaded|QuickRestart loaded|QuickRestart not loaded|Patches incomplete|DLL pair verified|Menu reached|Launch failed)$"), "phase"),
         ("textures", new(@"^MOD textures mounted id=[a-z0-9_-]+ images=([0-9]+)$"), "images"),
         ("failure", new(@"^(?:Observation stopped: game reported startup failure|BOOT FAILURE)$"), ""),
         ("warmCache", new(@"^WARM cache verified$"), ""),
@@ -51,6 +53,7 @@ internal static class DiagnosticZip
             var message = line[(space + 1)..];
             foreach (var (name, pattern, fields) in BootPatterns)
             {
+                if (filter == 4 && name is not ("launch" or "timing" or "verify" or "mount" or "firstDraw" or "power")) continue;
                 if (filter == 1 && name is not ("overlay" or "mount" or "queue" or "queueIdle" or "warmBatch" or "warmCache")) continue;
                 if (filter == 2 && name is not ("mods" or "textures")) continue;
                 if (filter == 3 && name is not ("failure" or "memoryWarning")) continue;

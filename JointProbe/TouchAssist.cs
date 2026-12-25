@@ -19,6 +19,11 @@ internal partial class TouchAssist : CanvasLayer
     private int _scale;
     private double _untilRefresh;
     private bool _cancelPress;
+    internal bool CardGestures;
+    private Control _pressedCard, _previewCard;
+    private Label _preview;
+    private Vector2 _pressPosition;
+    private ulong _pressedAt;
 
     internal void Bind(Assembly game, int scale, Func<string, string> translate, Action<string> log)
     {
@@ -56,6 +61,15 @@ internal partial class TouchAssist : CanvasLayer
 
     public override void _Ready()
     {
+        _preview = new Label { Visible = false, AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            MouseFilter = Control.MouseFilterEnum.Ignore, MaxLinesVisible = 8,
+            TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis };
+        _preview.AddThemeFontSizeOverride("font_size", 22 * _scale / 100);
+        var panel = new StyleBoxFlat { BgColor = new Color("#102023f4") };
+        panel.SetCornerRadiusAll(14);
+        panel.SetContentMarginAll(14);
+        _preview.AddThemeStyleboxOverride("normal", panel);
+        AddChild(_preview);
         _read = AddButton("Read hand");
         _read.Pressed += ReadHand;
         _cancelButton = AddButton("Cancel card");
@@ -87,6 +101,8 @@ internal partial class TouchAssist : CanvasLayer
         bool usable = HandUsable();
         if (!usable && _reader != null) _reader.Hide();
         bool playing = usable && ActivePlay() != null;
+        if (!usable || playing || !IsInstanceValid(_previewCard) || !_previewCard.IsVisibleInTree())
+            _preview.Hide();
         _read.Visible = usable && !playing && _canPlayCards.Invoke(_hand, null) is true;
         _cancelButton.Visible = playing;
 
@@ -122,8 +138,43 @@ internal partial class TouchAssist : CanvasLayer
         if (HandUsable() && ActivePlay() is { } play) _cancel.Invoke(play, null);
     }
 
+    private Control HandCardAt(Vector2 point)
+    {
+        if (_holders.GetValue(_hand) is not Control holders) return null;
+        var hovered = GetViewport().GuiGetHoveredControl();
+        if (hovered != null && hovered != holders && !holders.IsAncestorOf(hovered)) return null;
+        Control candidate = null;
+        foreach (var child in holders.GetChildren())
+        {
+            if (child is not Control holder || !holder.IsVisibleInTree() ||
+                !_cardNode.DeclaringType.IsInstanceOfType(holder) ||
+                _cardNode.GetValue(holder) is not Control card || !card.IsVisibleInTree()) continue;
+            if (hovered != null && (hovered == holder || holder.IsAncestorOf(hovered))) return card;
+            if (new Rect2(Vector2.Zero, holder.Size).HasPoint(holder.GetGlobalTransformWithCanvas().AffineInverse() * point))
+                candidate = card;
+        }
+        return candidate;
+    }
+
+    private void PreviewCard(Control card, bool details)
+    {
+        if (!IsInstanceValid(card) || !HandUsable() || !card.IsVisibleInTree() || ActivePlay() != null ||
+            _holders.GetValue(_hand) is not Control holders || !holders.IsAncestorOf(card)) return;
+        if (details) { ReadHand(card); return; }
+        if (_title.GetValue(card) is not Label title || _description.GetValue(card) is not RichTextLabel text) return;
+        var area = SafeGameplayArea(GetTree().Root);
+        var width = Mathf.Min(520, area.Size.X * 0.6f);
+        _previewCard = card;
+        _preview.Text = title.Text + "\n" + text.GetParsedText();
+        _preview.Size = new Vector2(width, 0);
+        _preview.Position = area.Position + new Vector2((area.Size.X - width) / 2, area.Size.Y * 0.09f);
+        _preview.Show();
+    }
+
     public override void _Input(InputEvent input)
     {
+        if (_pressedCard != null && input is InputEventMouseMotion motion &&
+            motion.Position.DistanceTo(_pressPosition) > 32) _pressedCard = null;
         // Godot dispatches the emulated mouse event before the corresponding screen touch.
         if (_reader != null || input is not InputEventMouseButton {
                 ButtonIndex: MouseButton.Left, Device: (int)InputEvent.DeviceIdEmulation } touch)
@@ -138,6 +189,24 @@ internal partial class TouchAssist : CanvasLayer
             _cancelPress = false;
             if (!HandUsable()) return;
             var play = ActivePlay();
+            if (CardGestures && touch.Pressed)
+            {
+                _pressPosition = touch.Position;
+                _pressedAt = Time.GetTicksMsec();
+                _pressedCard = play == null ? HandCardAt(touch.Position) : null;
+                if (_preview.Visible && _pressedCard == _previewCard) _pressedCard = null;
+                _preview.Hide();
+            }
+            if (CardGestures && !touch.Pressed && _pressedCard != null)
+            {
+                var card = _pressedCard;
+                _pressedCard = null;
+                if (!touch.Canceled && touch.Position.DistanceTo(_pressPosition) <= 32)
+                {
+                    bool details = Time.GetTicksMsec() - _pressedAt >= 500;
+                    Callable.From(() => Try(() => PreviewCard(card, details))).CallDeferred();
+                }
+            }
             if (play == null) return;
             if (touch.Pressed)
             {
@@ -165,7 +234,9 @@ internal partial class TouchAssist : CanvasLayer
         });
     }
 
-    private void ReadHand() => Try(() => {
+    private void ReadHand() => ReadHand(null);
+    private void ReadHand(Control selected) => Try(() => {
+        _preview.Hide();
         if (_reader != null || !HandUsable() || _canPlayCards.Invoke(_hand, null) is not true ||
             _holders.GetValue(_hand) is not Control holders) return;
         var list = new VBoxContainer();
@@ -225,6 +296,7 @@ internal partial class TouchAssist : CanvasLayer
                 scroll.ScrollVertical = 0;
             };
             list.AddChild(row);
+            if (card == selected) row.EmitSignal(BaseButton.SignalName.Pressed);
         }
         if (list.GetChildCount() == 0)
             list.AddChild(new Label { Text = _translate("No hand cards to read.") });

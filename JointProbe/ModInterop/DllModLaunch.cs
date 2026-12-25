@@ -137,7 +137,7 @@ internal sealed class DllModLaunch
         if (mods.Count != _modules.Length) throw new InvalidDataException("Original ModManager did not discover the complete DLL pair.");
     }
 
-    internal void VerifyLoaded(Assembly game, Action<string> log)
+    internal void VerifyLoaded(Assembly game, Action<string> log, Action<string> record)
     {
         var mods = (IEnumerable)Find(game, "ModManager").GetMethod("GetLoadedMods", Static)!.Invoke(null, null)!;
         var loaded = new HashSet<string>(StringComparer.Ordinal);
@@ -146,6 +146,8 @@ internal sealed class DllModLaunch
             var manifest = mod.GetType().GetField("manifest")!.GetValue(mod)!;
             loaded.Add((string)manifest.GetType().GetField("id")!.GetValue(manifest)!);
         }
+        foreach (var module in _modules)
+            record(module.Id + (loaded.Contains(module.Id) ? " loaded" : " not loaded"));
         if (!loaded.SetEquals(_modules.Select(mod => mod.Id)))
         {
             log("DLL MOD initialization incomplete; loaded=" + string.Join(",", loaded));
@@ -164,6 +166,7 @@ internal sealed class DllModLaunch
         }
         if (_updates!.Refusal != null || counts.GetValueOrDefault("BaseLib") != 315 || counts.GetValueOrDefault("QuickRestart") != 4)
         {
+            record("Patches incomplete");
             if (_updates.Refusal is { } refusal) log("DLL MOD patch refused / " + refusal);
             throw new InvalidDataException($"DLL Mod patches incomplete (BaseLib {counts.GetValueOrDefault("BaseLib")}/315, QuickRestart {counts.GetValueOrDefault("QuickRestart")}/4). Restart Mod Lab.");
         }

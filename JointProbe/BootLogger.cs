@@ -33,7 +33,8 @@ public partial class BootLogger : Logger
     }
 
     public void Write(string line) => Append(line,false);
-    public void WriteQuit(string line) => Append(line,false,true);
+    public void Milestone(string line) => Append(line,false,true);
+    public void WriteQuit(string line) => Milestone(line);
     public string RecentAssetMiss()
     {
         var miss=Volatile.Read(ref _recentAssetMiss);

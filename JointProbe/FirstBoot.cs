@@ -227,7 +227,7 @@ internal static partial class CodeProbe
             if (main == null || !main.IsInsideTree() || !main.IsNodeReady()) return false;
             if (main is CanvasItem canvas && !canvas.IsVisibleInTree()) return false;
 #if AIRSPIRE_HARMONY_PROOF
-            dllModLaunch?.VerifyLoaded(game, log);
+            dllModLaunch?.VerifyLoaded(game, log, parent.RecordModStage);
             if (dllModLaunch != null) parent.RecordModStage("DLL pair verified");
 #endif
             if (steamActive.GetValue(null) is not false) throw new InvalidDataException("STEAM ACTIVE AT MENU");

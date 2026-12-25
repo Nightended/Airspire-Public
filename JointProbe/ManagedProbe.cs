@@ -148,6 +148,7 @@ public partial class ManagedProbe : Control
                 var engine = NativeLibrary.Load("@executable_path/Frameworks/AirspireEngine.framework/AirspireEngine");
                 _footprint = NativeLibrary.GetExport(engine, "airspire_footprint");
                 NativeLibrary.TryGetExport(engine, "airspire_available_memory", out _available);
+                NativeLibrary.TryGetExport(engine, "airspire_thermal_state", out _thermalState);
                 _sampleBoot = NativeLibrary.GetExport(engine, "airspire_sample_boot_memory");
                 var check = (delegate* unmanaged<IntPtr>)NativeLibrary.GetExport(engine, "airspire_audio_missing");
                 var missing = Marshal.PtrToStringAnsi(check()) ?? "";
@@ -223,7 +224,7 @@ public partial class ManagedProbe : Control
     public Func<bool> WatchStartup;
     public bool BootVerified { get; private set; }
     private bool _bootScan;
-    private ulong _bootStart, _nextSample;
+    private ulong _launchRequested, _bootStart, _nextSample;
     private BootLogger _bootLog;
     public bool EssentialsLoaded => _bootLog?.EssentialsLoaded == true;
     private ulong _menuStart, _nextMenuSample;
@@ -245,6 +246,7 @@ public partial class ManagedProbe : Control
             _status.Text = L("Boot needs native plugins and a clean launch. Restart app.");
             return;
         }
+        _launchRequested = Time.GetTicksMsec();
         _bootScan = true;
         BeginScan(true);
     }
@@ -368,11 +370,18 @@ public partial class ManagedProbe : Control
     public void RecordModStage(string stage)
     {
         if (!ModLab || !HasMods) return;
-        _bootLog?.Write("MOD STAGE " + stage);
+        _bootLog?.Milestone("MOD STAGE " + stage);
         try
         {
             var path = ModRecord;
-            if (stage == "Starting") _lastModStage = DateTime.UtcNow.ToString("u") + "  " + LaunchModLabel();
+            if (stage == "Starting")
+            {
+                _lastModStage = DateTime.UtcNow.ToString("u") + "  " + LaunchModLabel();
+                var selected = new System.Collections.Generic.List<string>(_textureMods);
+                if (DllModPairSelected) selected.Add(DllModAudit.PairName);
+                File.WriteAllLines(path + ".selection.tmp", selected);
+                File.Move(path + ".selection.tmp", path + ".selection", true);
+            }
             _lastModStage += "\n" + stage;
             string temp = path + "." + Guid.NewGuid().ToString("N");
             File.WriteAllText(temp, _lastModStage);
@@ -420,7 +429,9 @@ public partial class ManagedProbe : Control
 
     private LaunchOptions ReadLaunchOptions() => new(_delayDraw.ButtonPressed, _noParticles.ButtonPressed,
         _noBackground.ButtonPressed, _warm.ButtonPressed, StagedPreload, PreloadRequestLimit, _performanceHudToggle.ButtonPressed,
-        _displayOptions.Layout, _displayOptions.NativeGraphics, _displayOptions.TouchAssist, _displayOptions.ReaderScale);
+        _displayOptions.Layout, _displayOptions.NativeGraphics, _displayOptions.TouchAssist, _displayOptions.ReaderScale,
+        _displayOptions.Snapshots, _displayOptions.ConfirmCards, _displayOptions.ConfirmRelics, _displayOptions.CardGestures,
+        _displayOptions.PowerSaving, _displayOptions.HighFps);
 
     private string LaunchConfigurationLabel() => L("Config") + " " + ProfileName(_launchProfiles.Active) +
         (ReadLaunchOptions() == _launchProfiles.Active.Options ? "" : L(" (edited)"));
@@ -468,7 +479,7 @@ public partial class ManagedProbe : Control
     public void AttachTouchAssist(Node game)
     {
         if (!_displayOptions.TouchAssist) return;
-        var assist = new TouchAssist();
+        var assist = new TouchAssist { CardGestures = _displayOptions.CardGestures };
         try
         {
             assist.Bind(game.GetType().Assembly, _displayOptions.ReaderScale, L, _bootLog.Write);
@@ -482,7 +493,8 @@ public partial class ManagedProbe : Control
             assist.QueueFree();
             _bootLog.Write("TOUCH unavailable " + ex.GetType().Name);
         }
-        var confirmation = new TouchConfirmation();
+        if (!_displayOptions.ConfirmCards && !_displayOptions.ConfirmRelics) return;
+        var confirmation = new TouchConfirmation { CardsEnabled = _displayOptions.ConfirmCards, RelicsEnabled = _displayOptions.ConfirmRelics };
         try
         {
             confirmation.Bind(game.GetType().Assembly, L, _bootLog.Write);
@@ -505,7 +517,7 @@ public partial class ManagedProbe : Control
         if (Directory.Exists(root))
             foreach (var dir in LabProfile.Backups(root))
             {
-                _profiles.AddItem(L("Backup") + " " + BackupLabel(dir, LabProfile.BackupPrefix.Length));
+                _profiles.AddItem(L(dir.Name.StartsWith(LabProfile.SnapshotPrefix, StringComparison.Ordinal) ? "Snapshot" : "Backup") + " " + BackupLabel(dir, LabProfile.BackupPrefix.Length));
                 _profiles.SetItemMetadata(_profiles.ItemCount - 1, dir.Name);
             }
         _profiles.Selected = 0;
@@ -715,11 +727,23 @@ public partial class ManagedProbe : Control
             if (new FileInfo(ModRecord) is { Exists: true, Length: < 8192 } record &&
                 (record.Attributes & FileAttributes.ReparsePoint) == 0)
             {
+                if (new FileInfo(ModRecord + ".selection") is { Exists: true, Length: < 4096 } selection &&
+                    (selection.Attributes & FileAttributes.ReparsePoint) == 0)
+                {
+                    var saved = File.ReadAllLines(selection.FullName);
+                    AddActionButton(content, "Restore last selection", () => {
+                        if (Array.Exists(saved, id => !choices.Exists(entry => entry.Id == id)))
+                        { status.Text = L("Some Mods are missing."); return; }
+                        foreach (var item in choices) item.Box.ButtonPressed = Array.IndexOf(saved, item.Id) >= 0;
+                        status.Text = L("Selection restored. Apply to use.");
+                    });
+                }
                 var lines = File.ReadAllLines(ModRecord);
                 if (lines.Length > 1)
                 {
                     content.AddChild(DashboardLabel(L("Last Mod launch") + "\n" + lines[0] + "\n" +
-                        string.Join(" → ", Array.ConvertAll(lines[1..], L)), 14, MutedColor));
+                        string.Join(" → ", Array.ConvertAll(lines[1..], line =>
+                            line.StartsWith("Mounted ", StringComparison.Ordinal) ? L("Mounted") + line[7..] : L(line))), 14, MutedColor));
                     if (lines[^1] != "Menu reached")
                         content.AddChild(DashboardLabel(L("Menu not confirmed. Mods are off on restart."), 15, new Color("#efbf84")));
                 }
@@ -782,7 +806,7 @@ public partial class ManagedProbe : Control
                 status.Text = _language.Detail(report) + "\n" + L("Restart Mod Lab before starting the game.");
             });
         }
-        status.Text = _language.Detail(_modMessage);
+        if (_modMessage.Length > 0) status.Text = _language.Detail(_modMessage);
         content.AddChild(status);
         page.Confirmed += page.QueueFree;
         page.Canceled += page.QueueFree;
@@ -876,7 +900,14 @@ public partial class ManagedProbe : Control
                 $"\n{L("Warm all effects")} {L(options.WarmEffects ? "on" : "off")} · {L("Perf HUD")} {L(options.PerfHud ? "on" : "off")}" +
                 "\n" + L(options.NativeGraphics ? "Quality · Native clarity" : "Quality · Balanced") +
                 " · " + L(LayoutLabel(SupportsTabletLayout ? options.Layout : GameLayout.Adaptive)) +
-                $" · {L("Touch assist")} {L(options.TouchAssist ? "on" : "off")}";
+                $" · {L("Touch assist")} {L(options.TouchAssist ? "on" : "off")} · {options.ReaderScale}%" +
+                $"\n{L("Frame limit")} {(options.HighFps ? "60 FPS" : L("Keep default"))}" +
+                $" · {L("Idle and thermal limits")} {L(options.PowerSaving ? "on" : "off")}" +
+                $"\n{L("Snapshots before launch (keep 5)")} {L(options.Snapshots ? "on" : "off")}";
+            if (options.TouchAssist)
+                preview.Text += $"\n{L("Confirm reward cards")} {L(options.ConfirmCards ? "on" : "off")}" +
+                    $" · {L("Confirm shop relics")} {L(options.ConfirmRelics ? "on" : "off")}" +
+                    $" · {L("Card tap and hold")} {L(options.CardGestures ? "on" : "off")}";
         }
         choices.ItemSelected += _ => Preview();
 
@@ -1017,7 +1048,24 @@ public partial class ManagedProbe : Control
 
     private void ConfirmProfileAndLaunch()
     {
-        if (_profiles.Selected<=0) { LaunchVerified(); return; }
+        if (_profiles.Selected<=0)
+        {
+            string root = ProjectSettings.GlobalizePath("user://");
+            if (_displayOptions.Snapshots || Directory.Exists(Path.Combine(root, "Airspire-pending-previous")))
+            {
+                bool snapshot = _displayOptions.Snapshots;
+                StartLocalOperation(() => {
+                    LabProfile.RecoverRestore(root);
+                    if (snapshot) LabProfile.Snapshot(root);
+                    return "";
+                }, onSuccess: _ => {
+                    try { LaunchVerified(); }
+                    catch (Exception ex) { BootError(ex); }
+                });
+            }
+            else LaunchVerified();
+            return;
+        }
         string name=_profiles.GetItemMetadata(_profiles.Selected).AsString();
         ConfirmSaveRestore(name, _profiles.GetItemText(_profiles.Selected), boot: true);
     }
@@ -1051,8 +1099,8 @@ public partial class ManagedProbe : Control
         _delayDraw.Hide();
         _packAttempted = true;
         _packButton.Disabled = true;
-        PrepareBoot(_documents, _nativeLab);
         RecordModStage("Starting");
+        PrepareBoot(_documents, _nativeLab);
         BeginPhoneLandscape();
         // Keep diagnostics independent of the hidden probe and the game's fade.
         ProcessMode = ProcessModeEnum.Always;
@@ -1135,6 +1183,35 @@ public partial class ManagedProbe : Control
         _bootLog.Write("Observation started, task callback installed");
     }
 
+    private IntPtr _thermalState;
+    private ulong _lastInteraction, _nextPowerSample;
+    private int _heat = -1, _touchCount, _baseFps;
+    private bool _governorActive;
+
+    public override void _Input(InputEvent input)
+    {
+        if (!_governorActive) return;
+        if (input is InputEventScreenTouch touch) _touchCount = Math.Max(0, _touchCount + (touch.Pressed ? 1 : -1));
+        _lastInteraction = Time.GetTicksMsec();
+    }
+
+    private unsafe void UpdatePower()
+    {
+        if (!_governorActive || Time.GetTicksMsec() < _nextPowerSample) return;
+        ulong now = Time.GetTicksMsec();
+        _nextPowerSample = now + 250;
+        if (_thermalState != IntPtr.Zero) _heat = ((delegate* unmanaged<int>)_thermalState)();
+        if (!_displayOptions.PowerSaving) return;
+        int target = _baseFps;
+        if (_heat >= 3) target = Math.Min(target, 20);
+        else if (_heat >= 2 || (_touchCount == 0 && now - _lastInteraction >= 2000)) target = Math.Min(target, 30);
+        if (Engine.MaxFps != target)
+        {
+            Engine.MaxFps = target;
+            _bootLog.Write($"POWER fps={target} thermal={_heat}");
+        }
+    }
+
     private Label _performanceHud;
     private ulong _nextPerformanceHud;
 
@@ -1166,6 +1243,7 @@ public partial class ManagedProbe : Control
         long available=BootAvailable();
         string memory=available<0 ? "n/a" : $"{available/1048576} MiB";
         _performanceHud.Text=$"{L("Avail")} {memory}   |   FPS {Engine.GetFramesPerSecond():F0}";
+        if (_heat >= 0) _performanceHud.Text += $"   |   {L("Thermal")} {_heat}";
     }
 
     private void BootError(Exception error)
@@ -1175,7 +1253,7 @@ public partial class ManagedProbe : Control
         RestoreLauncherOrientation();
         WatchStartup = null;
         if ((DllModPairSelected || _unlockExecuting) && _bootStatus != null) GetTree().Paused = true;
-        _bootLog?.Write("BOOT FAILURE");
+        _bootLog?.Milestone("BOOT FAILURE");
         _bootLog?.Write(error.ToString());
         string message = L("BOOT STOP") + "   " + _language.Detail(error.Message) + "\nAirspire-Boot.txt / Airspire-Code.txt";
         if (_unlockExecuting) message = L("Unlock all failed. Reopen Airspire to check the save backup.") + "\nAirspire-Boot.txt / Airspire-Code.txt";
@@ -1679,6 +1757,7 @@ public partial class ManagedProbe : Control
             if (_localOperation.IsCompleted) FinishLocalOperation();
             return;
         }
+        UpdatePower();
         UpdatePerformanceHud();
         if (BootVerified && _bootLog != null && _bootLog.TakeTestQuitRequest() && OS.HasFeature("ios"))
         {
@@ -1777,9 +1856,16 @@ public partial class ManagedProbe : Control
                     RecordModStage("Menu reached");
                     _bootLog.Write("MENU READY footprint bytes=" + ReadFootprint());
                     _menuStart = Time.GetTicksMsec();
+                    if (_launchRequested > 0)
+                        _bootLog.Milestone($"LAUNCH TIMING totalMs={_menuStart - _launchRequested} gameMs={_menuStart - _bootStart}");
                     if (MenuCounters != null) BeginDrawTrace();
                     StartMenuTrace();
                     ObserveMenu();
+                    _baseFps = _displayOptions.HighFps ? 60 : Engine.MaxFps > 0 ? Engine.MaxFps : 30;
+                    if (_displayOptions.HighFps) Engine.MaxFps = _baseFps;
+                    _lastInteraction = Time.GetTicksMsec();
+                    _governorActive = _displayOptions.PowerSaving || _performanceHud != null;
+                    UpdatePower();
                     _bootLog.Write("MENU first observation returned");
                 }
                 else
