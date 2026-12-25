@@ -24,18 +24,38 @@ internal sealed class PackedScenePostfix : IDisposable
         if (_slot.GetValue(null) != null) throw new InvalidOperationException("PackedScene postfix hook is already in use.");
     }
 
+    // Mono can materialize distinct reflection objects for the same MethodDef.
+    // A token alone is local to a module. Never accept a different load context.
+    internal static bool SameDefinition(MethodInfo expected, MethodBase candidate)
+    {
+        if (ReferenceEquals(expected, candidate)) return true;
+        return candidate is MethodInfo actual && !actual.IsGenericMethod && !expected.IsGenericMethod &&
+            expected.DeclaringType != null && actual.DeclaringType == expected.DeclaringType &&
+            actual.IsStatic == expected.IsStatic && actual.Name == expected.Name &&
+            ReferenceEquals(actual.Module.Assembly, expected.Module.Assembly) &&
+            actual.Module.ModuleVersionId == expected.Module.ModuleVersionId &&
+            (expected.MetadataToken >> 24) == 6 && actual.MetadataToken == expected.MetadataToken;
+    }
+
+    private static string Describe(MethodInfo method) =>
+        $"{method.DeclaringType?.FullName}.{method.Name} module={method.Module.ModuleVersionId} token={method.MetadataToken:X8}";
+
     internal MethodInfo? Route(MethodBase method, object patchInfo)
     {
-        if (!Target.Equals(method)) return null;
+        if (!SameDefinition(Target, method)) return null;
         var info = patchInfo.GetType();
         Array Read(string name) => (Array)info.GetField(name)!.GetValue(patchInfo)!;
         foreach (string group in new[] { "prefixes", "transpilers", "finalizers", "innerprefixes", "innerpostfixes" })
             if (Read(group).Length != 0) throw new NotSupportedException("PackedScene supports only the approved postfix.");
         var postfixes = Read("postfixes");
         if (postfixes.Length == 0) { Dispose(); return Target; }
-        var patch = postfixes.Length == 1 ? postfixes.GetValue(0) : null;
-        if (patch == null || !_approved.Equals(patch.GetType().GetProperty("PatchMethod")!.GetValue(patch)))
-            throw new NotSupportedException("Unapproved PackedScene postfix.");
+        if (postfixes.Length != 1)
+            throw new NotSupportedException($"Expected one PackedScene postfix, got {postfixes.Length}.");
+        var patch = postfixes.GetValue(0);
+        if (patch?.GetType().GetProperty("PatchMethod")?.GetValue(patch) is not MethodInfo actual)
+            throw new NotSupportedException($"Missing PackedScene PatchMethod. Expected {Describe(_approved)}.");
+        if (!SameDefinition(_approved, actual))
+            throw new NotSupportedException($"PackedScene postfix mismatch. Expected {Describe(_approved)}, got {Describe(actual)}.");
         _slot.SetValue(null, _callback);
         return Target;
     }

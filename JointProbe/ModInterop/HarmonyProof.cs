@@ -98,7 +98,9 @@ internal static class HarmonyProof
         }
         finally { source.Free(); }
         CheckRoot(scene.Instantiate(), converted: false);
-        patch.Invoke(instance, new[] { PackedScenePostfix.Target, null, Hook(nameof(ScenePostfix)), null, null });
+        var sceneHook = Activator.CreateInstance(patchType, scenePostfix);
+        log($"HARMONY PROOF installing PackedScene postfix token={scenePostfix.MetadataToken:X8}");
+        patch.Invoke(instance, new[] { PackedScenePostfix.Target, null, sceneHook, null, null });
         CheckRoot(scene.Instantiate<Label>(), converted: true);
         var unpatch = instanceType.GetMethod("Unpatch", new[] { typeof(MethodBase), typeof(MethodInfo) })!;
         unpatch.Invoke(instance, new object[] { PackedScenePostfix.Target, scenePostfix });
