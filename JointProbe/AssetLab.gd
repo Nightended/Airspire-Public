@@ -1,4 +1,4 @@
-extends CanvasLayer
+extends VBoxContainer
 
 const BASE = "res://animations/vfx/vfx_laser/laser."
 const FONT = "res://.godot/imported/SourceHanSerifSC-Medium.otf-8b1ba143f94f2163fdbd47c3f56634f6.fontdata"
@@ -19,28 +19,24 @@ var fm
 var passed := false
 
 func _ready():
-    layer = 3
     lab = get_parent()
-    var panel = ColorRect.new()
-    panel.color = Color(0.10,0.12,0.16)
-    panel.position = Vector2(24,389)
-    panel.size = Vector2(592,86)
-    add_child(panel)
+    add_child(HSeparator.new())
+    var row = HFlowContainer.new()
+    add_child(row)
     for key in ["Run All"] + TYPES:
         var b = Button.new()
-        b.position = Vector2(32+116*controls.size(),395)
-        b.size = Vector2(112,38)
+        b.custom_minimum_size = Vector2(44, 44)
+        b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
         b.text = key
         b.pressed.connect(run.bind(key))
         controls.append(b)
-        add_child(b)
+        row.add_child(b)
     summary = Label.new()
-    summary.position = Vector2(32,440)
+    summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
     summary.add_theme_font_size_override("font_size",14)
     summary.text = "Real resources   /   two rounds"
     add_child(summary)
     sample = Label.new()
-    sample.position = Vector2(400,435)
     sample.add_theme_font_size_override("font_size",20)
     add_child(sample)
 

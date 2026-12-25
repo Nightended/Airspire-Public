@@ -135,6 +135,7 @@ internal sealed class LauncherLanguage
         ["Map"] = "映射",
         ["Unified"] = "联合探针",
         ["Language"] = "语言",
+        ["Diagnostic tools"] = "诊断工具",
         ["Could not save language preference."] = "无法保存语言设置。",
         ["Close"] = "关闭",
         ["Cancel"] = "取消",

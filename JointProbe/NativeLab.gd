@@ -1,4 +1,4 @@
-extends Node
+extends VBoxContainer
 
 const WAV = "res://samples/tone.wav"
 var status: Label
@@ -8,6 +8,7 @@ var busy := false
 var mounted := false
 var buttons := []
 var texture: ImageTexture
+var preview: Control
 
 var audio_missing := "host unchecked" if OS.has_feature("ios") else ""
 
@@ -40,17 +41,23 @@ func _ready():
         var docs = OS.get_environment("AIRSPIRE_DOCUMENTS")
         log_path = docs.path_join("Airspire-Native.txt") if docs.begins_with("/") else ""
     status = Label.new()
-    status.position = Vector2(32, 361)
+    status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
     status.add_theme_font_size_override("font_size", 14)
     add_child(status)
+    var row = HFlowContainer.new()
+    add_child(row)
     for mode in ["Spine", "FMOD", "Both"]:
         var button = Button.new()
-        button.position = Vector2(32 + buttons.size() * 150, 408)
-        button.size = Vector2(142, 40)
         button.text = mode
+        button.custom_minimum_size = Vector2(44, 44)
+        button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
         button.pressed.connect(run.bind(mode))
         buttons.append(button)
-        add_child(button)
+        row.add_child(button)
+    preview = Control.new()
+    preview.custom_minimum_size.y = 60
+    preview.hide()
+    add_child(preview)
 
 func record(message):
     status.text = message
@@ -168,15 +175,18 @@ func spine():
     if not data.is_skeleton_data_loaded():
         return "DATA"
     var sprite = ClassDB.instantiate("SpineSprite")
-    sprite.position = Vector2(510, 340)
+    preview.show()
+    await get_tree().process_frame
+    sprite.position = preview.size * 0.5
     sprite.scale = Vector2(2, 2)
-    add_child(sprite)
+    preview.add_child(sprite)
     sprite.set_skeleton_data_res(data)
     var state = sprite.get_animation_state()
     var sk = sprite.get_skeleton()
     var arm = sk.find_bone("arm")
     if not arm or not state.set_animation("swing", true, 0):
         sprite.free()
+        preview.hide()
         return "TRACK"
     state.update(0.0)
     state.apply(sk)
@@ -188,6 +198,7 @@ func spine():
     await get_tree().create_timer(1.1).timeout
     var moved = abs(arm.get_rotation() - end) > 0.01
     sprite.free()
+    preview.hide()
     return "OK" if moved and is_equal_approx(start, -30.0) and is_equal_approx(end, 30.0) else "MOTION"
 
 func check_audio():

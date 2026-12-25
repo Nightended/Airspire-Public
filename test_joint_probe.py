@@ -138,7 +138,7 @@ class JointTest(unittest.TestCase):
         self.assertFalse((godot / "InputTests.cs").exists())
         self.assertFalse((godot / "DesktopRound.cs").exists())
         self.assertIn("HOST PROXY", script)
-        self.assertIn('AddCode("Unified", 378, 9)', script)
+        self.assertIn('AddCode(tools, "Unified", 9)', script)
         self.assertTrue((ios / "MonoEntry.cs").is_file())
         self.assertTrue((ios / "Unified.cs").is_file())
         self.assertTrue((ios / "FirstBoot.cs").is_file())

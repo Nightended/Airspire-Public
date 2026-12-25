@@ -16,6 +16,10 @@ public partial class ManagedProbe : Control
     private int _moves;
     private readonly RoundTrip _round = new();
     private string _proxy = "SKIP";
+    private ScrollContainer _homeScroll;
+    private GridContainer _launchOptions;
+    private VBoxContainer _diagnostics;
+    private Label _diagnosticStatus;
 
     // Godot generates managed dispatch for compatible script methods. Native-only
     // entry points must live on a non-Godot type to avoid direct calls (CS8901).
@@ -65,53 +69,109 @@ public partial class ManagedProbe : Control
     public override unsafe void _Ready()
     {
         _language.Load();
+        var window = GetTree().Root;
+        if (OS.HasFeature("ios"))
+        {
+            window.ContentScaleSize = SupportsTabletLayout ? new Vector2I(640, 480) : new Vector2I(375, 310);
+            window.ContentScaleAspect = Window.ContentScaleAspectEnum.Expand;
+        }
+        _homeScroll = LauncherScroll(followFocus: true);
+        _homeScroll.Name = "LauncherScroll";
+        AddChild(_homeScroll);
+        _homeScroll.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        var home = LauncherColumn();
+        _homeScroll.AddChild(home);
+        Resized += LayoutLauncher;
+        LayoutLauncher();
+        Callable.From(LayoutLauncher).CallDeferred();
+
         _status = GetNode<Label>("Status");
-        _status.Position = new Vector2(32, 126);
-        _status.Size = new Vector2(576, 174);
+        RemoveChild(_status);
+        _status.SetAnchorsAndOffsetsPreset(LayoutPreset.TopLeft);
+        _status.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         _status.AddThemeFontSizeOverride("font_size", 14);
-        _status.AddThemeConstantOverride("line_spacing", 0);
         LoadLastGameCheck();
-        var title = new Label { Position = new Vector2(32, 13), Text = Lab.Label };
-        title.AddThemeFontSizeOverride("font_size", 16);
-        AddChild(title);
-        _languageChoice = new OptionButton { Position = new Vector2(32, 37), Size = new Vector2(132, 24) };
+        var heading = new HBoxContainer();
+        home.AddChild(heading);
+        var title = new Label {
+            Text = ModLab ? "Airspire Mod Lab" : "Airspire",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis
+        };
+        title.AddThemeFontSizeOverride("font_size", 23);
+        heading.AddChild(title);
+        _languageChoice = new OptionButton { Name = "LauncherLanguage", CustomMinimumSize = new Vector2(116, 44) };
         _languageChoice.AddItem("简体中文", 0);
         _languageChoice.AddItem("English", 1);
         _languageChoice.Select(_language.IsChinese ? 0 : 1);
         _languageChoice.ItemSelected += SelectLanguage;
-        AddChild(_languageChoice);
-        AddRun("A", 32, 8);
-        AddRun("B", 80, 9);
-        AddCode("PE", 128, 2);
-        AddCode("Types", 208, 3);
-        AddCode("Mono", 288, 4);
-        AddCode("Steam", 368, 5);
-        AddCode("Map", 448, 6);
-        var boot = new Button { Text = "Start", Position = new Vector2(528,72), Size = new Vector2(80,50) };
+        heading.AddChild(_languageChoice);
+        var version = new Label { Text = Lab.Label, AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        version.AddThemeFontSizeOverride("font_size", 13);
+        home.AddChild(version);
+
+        var boot = LauncherButton("Start");
+        boot.Name = "StartGame";
+        boot.CustomMinimumSize = new Vector2(0, 52);
+        boot.AddThemeFontSizeOverride("font_size", 20);
+        foreach (var (state, color) in new[] {
+            ("normal", new Color("#24685d")), ("hover", new Color("#2d796c")), ("pressed", new Color("#1d534a")) })
+        {
+            var fill = new StyleBoxFlat { BgColor = color };
+            fill.SetCornerRadiusAll(8);
+            boot.AddThemeStyleboxOverride(state, fill);
+        }
         BindHome(boot, "Start");
         boot.Pressed += BeginBoot;
-        AddChild(boot);
-        CheckButton Option(string text,int x,int y)
+        home.AddChild(boot);
+        home.AddChild(_status);
+        var actions = new HFlowContainer();
+        home.AddChild(actions);
+        _localFiles = LauncherButton("Game files & saves");
+        BindHome(_localFiles, "Game files & saves");
+        _localFiles.Pressed += ShowLocalFiles;
+        actions.AddChild(_localFiles);
+        _presets = LauncherButton("Presets");
+        BindHome(_presets, "Presets");
+        _presets.Pressed += () => ShowLaunchConfigs();
+        actions.AddChild(_presets);
+        _check = LauncherButton("Check files");
+        _check.Pressed += ToggleScan;
+        actions.AddChild(_check);
+        if (ModLab) BindHome(AddActionButton(actions, "Local Mods", ShowMods), "Local Mods");
+
+        _profiles = new OptionButton {
+            FitToLongestItem = false, CustomMinimumSize = new Vector2(0, 44),
+            TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis
+        };
+        home.AddChild(_profiles);
+        home.AddChild(new HSeparator());
+        _launchOptions = new GridContainer { Name = "LaunchOptions" };
+        _launchOptions.AddThemeConstantOverride("h_separation", 10);
+        _launchOptions.AddThemeConstantOverride("v_separation", 4);
+        home.AddChild(_launchOptions);
+        LayoutLauncher();
+        CheckButton Option(string text)
         {
-            var box = new CheckButton {Text=text, Position=new Vector2(x,y), Size=new Vector2(274,42)};
+            var box = new CheckButton {
+                Text = text, CustomMinimumSize = new Vector2(0, 44), SizeFlagsHorizontal = SizeFlags.ExpandFill
+            };
             BindHome(box, text);
-            AddChild(box);
+            _launchOptions.AddChild(box);
             return box;
         }
-        _delayDraw=Option("Pause before menu",32,217);
-        _noParticles=Option("Menu particles off",330,217);
-        _noBackground=Option("Animated backdrop off",32,266);
-        _warm=Option("Warm all effects",330,266);
-        _preload=Option("Staged preload",32,314);
-        _preloadLimit=new OptionButton {Position=new Vector2(330,314),Size=new Vector2(144,42)};
+        _delayDraw = Option("Pause before menu");
+        _noParticles = Option("Menu particles off");
+        _noBackground = Option("Animated backdrop off");
+        _warm = Option("Warm all effects");
+        _preload = Option("Staged preload");
+        _preloadLimit = new OptionButton {
+            CustomMinimumSize = new Vector2(0, 44), SizeFlagsHorizontal = SizeFlags.ExpandFill
+        };
         _preloadLimit.AddItem("1 request",1);
         _preloadLimit.AddItem("2 requests",2);
-        _preloadLimit.Selected=1;
-        AddChild(_preloadLimit);
-        _performanceHudToggle=new CheckButton {Text="Perf HUD",Position=new Vector2(482,408),Size=new Vector2(126,40)};
-        BindHome(_performanceHudToggle, "Perf HUD");
-        _performanceHudToggle.TooltipText="Show available process memory and frames per second during play.";
-        AddChild(_performanceHudToggle);
+        _launchOptions.AddChild(_preloadLimit);
+        _performanceHudToggle = Option("Perf HUD");
         _launchProfiles = new LaunchProfiles(ProjectSettings.GlobalizePath("user://Airspire-launch.cfg"));
         try { _launchProfiles.Load(); }
         catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
@@ -119,29 +179,33 @@ public partial class ManagedProbe : Control
             _launchConfigMessage = "Using Default.\n" + ex.Message;
         }
         ApplyLaunchOptions(_launchProfiles.Active.Options);
-        ShowHomeStatus();
-        _profiles=new OptionButton { Position=new Vector2(332,448),Size=new Vector2(274,32),FitToLongestItem=false };
-        RefreshProfiles();
-        AddChild(_profiles);
-        _localFiles = new Button { Text = "Game files & saves", Position = new Vector2(32,448), Size = new Vector2(160,32) };
-        BindHome(_localFiles, "Game files & saves");
-        _localFiles.Pressed += ShowLocalFiles;
-        AddChild(_localFiles);
-        _presets = new Button { Text = "Presets", Position = new Vector2(200, 448), Size = new Vector2(106, 32) };
-        BindHome(_presets, "Presets");
-        _presets.Pressed += () => ShowLaunchConfigs();
-        AddChild(_presets);
-        AddCode("Unified", 378, 9);
-        _check = new Button { Text = "Check files", Position = new Vector2(482, 319), Size = new Vector2(126, 40) };
-        _check.Pressed += ToggleScan;
-        AddChild(_check);
-        _packButton = new Button { Text = "Mount PCK", Position = new Vector2(482, 16), Size = new Vector2(126, 42) };
+        home.AddChild(new HSeparator());
+        var diagnosticsToggle = new CheckButton { CustomMinimumSize = new Vector2(0, 44) };
+        BindHome(diagnosticsToggle, "Diagnostic tools");
+        home.AddChild(diagnosticsToggle);
+        _diagnostics = LauncherColumn();
+        _diagnostics.Visible = false;
+        diagnosticsToggle.Toggled += visible => _diagnostics.Visible = visible;
+        home.AddChild(_diagnostics);
+        var tools = new HFlowContainer();
+        _diagnostics.AddChild(tools);
+        AddRun(tools, "A", 8);
+        AddRun(tools, "B", 9);
+        AddCode(tools, "PE", 2);
+        AddCode(tools, "Types", 3);
+        AddCode(tools, "Mono", 4);
+        AddCode(tools, "Steam", 5);
+        AddCode(tools, "Map", 6);
+        AddCode(tools, "Unified", 9);
+        _packButton = LauncherButton("Mount PCK");
         _packButton.Pressed += () =>
         {
             if (_packAttempted) _nativeLab?.Call("toggle_assets");
             else BeginScan(true);
         };
-        AddChild(_packButton);
+        tools.AddChild(_packButton);
+        _diagnosticStatus = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart, Visible = false };
+        _diagnostics.AddChild(_diagnosticStatus);
         RefreshLanguage();
         Verified += Receive;
         foreach (var flag in new[] { _delayDraw, _noParticles, _noBackground, _warm, _preload, _performanceHudToggle })
@@ -150,10 +214,10 @@ public partial class ManagedProbe : Control
         if (System.IO.File.Exists(Path.Combine(Path.GetDirectoryName(OS.GetExecutablePath())!, "Native.pck")))
         {
             var lab = GD.Load<GDScript>("res://NativeLab.gd").Call("new").AsGodotObject() as Node;
-            if (lab != null)
+            if (lab is Control nativeControls)
             {
                 _nativeLab = lab;
-                AddChild(lab);
+                _diagnostics.AddChild(nativeControls);
                 var engine = NativeLibrary.Load("@executable_path/Frameworks/AirspireEngine.framework/AirspireEngine");
                 _footprint = NativeLibrary.GetExport(engine, "airspire_footprint");
                 NativeLibrary.TryGetExport(engine, "airspire_available_memory", out _available);
@@ -163,6 +227,64 @@ public partial class ManagedProbe : Control
                 lab.Call("configure", Lab.Label, missing);
             }
         }
+    }
+
+    private void LayoutLauncher()
+    {
+        var safe = TouchAssist.SafeGameplayArea(GetTree().Root);
+        float margin = Mathf.Max(safe.Size.X >= 540 ? 24 : 12, (safe.Size.X - 840) * 0.5f);
+        _homeScroll.OffsetLeft = safe.Position.X + margin;
+        _homeScroll.OffsetTop = safe.Position.Y + 12;
+        _homeScroll.OffsetRight = safe.End.X - Size.X - margin;
+        _homeScroll.OffsetBottom = safe.End.Y - Size.Y - 12;
+        if (_launchOptions != null) _launchOptions.Columns = safe.Size.X >= 540 ? 2 : 1;
+    }
+
+    private static ScrollContainer LauncherScroll(bool followFocus = false) => new() {
+        HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+        FollowFocus = followFocus, ScrollDeadzone = 8
+    };
+
+    private static VBoxContainer LauncherColumn()
+    {
+        var column = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        column.AddThemeConstantOverride("separation", 10);
+        return column;
+    }
+
+    private static Button LauncherButton(string title) => new() {
+        Text = title, CustomMinimumSize = new Vector2(44, 44), SizeFlagsHorizontal = SizeFlags.ExpandFill
+    };
+
+    private void OpenLauncherPage(AcceptDialog page, VBoxContainer content, int width, int height, Node owner = null)
+    {
+        var scroll = LauncherScroll(followFocus: true);
+        scroll.Name = "PageScroll";
+        scroll.AddChild(content);
+        page.AddChild(scroll);
+        page.GetOkButton().CustomMinimumSize = new Vector2(88, 44);
+        (owner ?? this).AddChild(page);
+
+        Rect2I Bounds()
+        {
+            var safe = TouchAssist.SafeGameplayArea(GetTree().Root).Grow(-16);
+            safe.Position += new Vector2(0, 20);
+            safe.Size -= new Vector2(0, 20);
+            var size = new Vector2(Mathf.Min(width, safe.Size.X), Mathf.Min(height, safe.Size.Y)).Floor();
+            return new Rect2I((Vector2I)(safe.GetCenter() - size * 0.5f).Floor(), (Vector2I)size);
+        }
+        void ResizePage()
+        {
+            var bounds = Bounds();
+            page.MinSize = bounds.Size;
+            page.Size = bounds.Size;
+            page.Position = bounds.Position;
+        }
+        Resized += ResizePage;
+        page.TreeExited += () => Resized -= ResizePage;
+        var initialBounds = Bounds();
+        page.MinSize = initialBounds.Size;
+        page.Popup(initialBounds);
     }
 
     private Node _nativeLab;
@@ -436,10 +558,7 @@ public partial class ManagedProbe : Control
         string documents = OS.GetEnvironment("AIRSPIRE_DOCUMENTS");
         string root = ProjectSettings.GlobalizePath("user://");
         var page = new AcceptDialog { Title = L("Game files & saves"), OkButtonText = L("Close") };
-        const int pageWidth = 440;
-        var content = new VBoxContainer { CustomMinimumSize = new Vector2(pageWidth, 0) };
-        content.AddThemeConstantOverride("separation", 7);
-        page.AddChild(content);
+        var content = LauncherColumn();
         void DismissPage() { page.Hide(); page.QueueFree(); }
         void ClosePage() { DismissPage(); ShowHomeStatus(); }
         page.Confirmed += ClosePage;
@@ -447,8 +566,7 @@ public partial class ManagedProbe : Control
 
         void Line(string text) => content.AddChild(new Label {
             Text = text,
-            AutowrapMode = TextServer.AutowrapMode.WordSmart,
-            CustomMinimumSize = new Vector2(pageWidth, 0)
+            AutowrapMode = TextServer.AutowrapMode.WordSmart
         });
         void Scan(string replacement = null)
         {
@@ -464,7 +582,7 @@ public partial class ManagedProbe : Control
 
         Line(L("Current game") + "   " + L(InputCheck.CurrentVersion(documents)));
         Line(L("Last full check") + "   " + LastGameCheck);
-        var gameActions = new HBoxContainer();
+        var gameActions = new HFlowContainer();
         content.AddChild(gameActions);
         AddActionButton(gameActions, "Check game", () => Scan());
         if (OS.HasFeature("ios"))
@@ -481,9 +599,12 @@ public partial class ManagedProbe : Control
             Line(L("Place new game files in Game Import."));
         }
         AddActionButton(gameActions, "Launch configs", () => ShowLaunchConfigs(page));
-        var backupActions = new HBoxContainer();
+        var backupActions = new HFlowContainer();
         content.AddChild(backupActions);
-        var gameBackups = new OptionButton { SizeFlagsHorizontal = SizeFlags.ExpandFill, FitToLongestItem = false };
+        var gameBackups = new OptionButton {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill, FitToLongestItem = false,
+            CustomMinimumSize = new Vector2(144, 44), TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis
+        };
         gameBackups.AddItem(L("Game backups"));
         gameBackups.SetItemDisabled(0, true);
         foreach (var folder in InputCheck.GameBackups(documents))
@@ -500,7 +621,7 @@ public partial class ManagedProbe : Control
         var rollback = AddActionButton(backupActions, "Roll back game", () => {
             string folder = gameBackups.GetItemMetadata(gameBackups.Selected).AsString();
             var confirm = new ConfirmationDialog {
-                Title = L("Roll back game files?"),
+                Title = L("Roll back game files?"), DialogAutowrap = true,
                 DialogText = L("Check the selected backup and keep the current game files as a new backup."),
                 OkButtonText = L("Verify & roll back"), CancelButtonText = L("Cancel")
             };
@@ -520,7 +641,10 @@ public partial class ManagedProbe : Control
             }
         };
 
-        var saves = new OptionButton();
+        var saves = new OptionButton {
+            FitToLongestItem = false, CustomMinimumSize = new Vector2(0, 44),
+            TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis
+        };
         saves.AddItem(L("Current save"));
         if (Directory.Exists(root))
             foreach (var folder in LabProfile.Backups(root))
@@ -530,7 +654,7 @@ public partial class ManagedProbe : Control
             }
         saves.Selected = 0;
         content.AddChild(saves);
-        var saveActions = new HBoxContainer();
+        var saveActions = new HFlowContainer();
         content.AddChild(saveActions);
         AddActionButton(saveActions, "Back up save", () => Run(() => {
             LabProfile.BackupDefault(root);
@@ -583,13 +707,12 @@ public partial class ManagedProbe : Control
         });
         if (_localMessage.Length > 0) Line(_language.Detail(_localMessage));
         if (ModLab) AddActionButton(content, "Local Mods", () => { DismissPage(); ShowMods(); });
-        AddChild(page);
-        page.PopupCentered();
+        OpenLauncherPage(page, content, 560, 520);
     }
 
     private Button AddActionButton(Container row, string label, Action action)
     {
-        var button = new Button { Text = L(label) };
+        var button = LauncherButton(L(label));
         button.Pressed += action;
         row.AddChild(button);
         return button;
@@ -601,8 +724,11 @@ public partial class ManagedProbe : Control
             _gpuProbe != null || _bootLog != null || _packAttempted) return;
         string root = ProjectSettings.GlobalizePath("user://");
         var page = new AcceptDialog { Title = L("Local Mods"), OkButtonText = L("Close") };
-        var content = new VBoxContainer { CustomMinimumSize = new Vector2(455, 0) };
-        var choices = new OptionButton { FitToLongestItem = false };
+        var content = LauncherColumn();
+        var choices = new OptionButton {
+            FitToLongestItem = false, CustomMinimumSize = new Vector2(0, 44),
+            TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis
+        };
         var status = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
         choices.AddItem(L("Off"));
         try
@@ -618,7 +744,9 @@ public partial class ManagedProbe : Control
         {
             _modMessage = Diagnose(ex);
         }
-        content.AddChild(new Label { Text = L("Texture Mods use the separate Mod Lab saves.") });
+        content.AddChild(new Label {
+            Text = L("Texture Mods use the separate Mod Lab saves."), AutowrapMode = TextServer.AutowrapMode.WordSmart
+        });
         content.AddChild(choices);
         AddActionButton(content, "Use for next launch", () => {
             _launchMod = choices.Selected > 0 ? choices.GetSelectedMetadata().AsString() : null;
@@ -669,9 +797,7 @@ public partial class ManagedProbe : Control
         content.AddChild(status);
         page.Confirmed += page.QueueFree;
         page.Canceled += page.QueueFree;
-        page.AddChild(content);
-        AddChild(page);
-        page.PopupCentered();
+        OpenLauncherPage(page, content, 510, 440);
     }
 
     private void ReadModZip(string path, bool staged, bool auditDll)
@@ -699,43 +825,44 @@ public partial class ManagedProbe : Control
     private void ShowLaunchConfigs(AcceptDialog page = null)
     {
         if (_scan != null || _pickerPath != null || _localOperation != null || _bootLog != null || _gpuProbe != null || _packAttempted) return;
-        const int width = 400;
         var dialog = new AcceptDialog { Title = L("Launch presets"), OkButtonText = L("Close") };
-        var content = new VBoxContainer { CustomMinimumSize = new Vector2(width, 0) };
-        content.AddThemeConstantOverride("separation", 8);
-        dialog.AddChild(content);
+        var content = LauncherColumn();
 
         var active = new Label { TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis };
-        var choices = new OptionButton { FitToLongestItem = false, CustomMinimumSize = new Vector2(0, 36) };
-        var preview = new Label();
-        var row = new HBoxContainer();
-        var message = new Label {
-            CustomMinimumSize = new Vector2(width, 0), AutowrapMode = TextServer.AutowrapMode.WordSmart
+        var choices = new OptionButton { FitToLongestItem = false, CustomMinimumSize = new Vector2(0, 44) };
+        var preview = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        var row = new HFlowContainer();
+        var message = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        var name = new LineEdit {
+            PlaceholderText = L("New configuration name"), MaxLength = 28, CustomMinimumSize = new Vector2(0, 44)
         };
-        var name = new LineEdit { PlaceholderText = L("New configuration name"), MaxLength = 28 };
         content.AddChild(active);
         content.AddChild(choices);
         content.AddChild(preview);
         content.AddChild(row);
-        var displayRow = new HBoxContainer();
-        var quality = new OptionButton { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        var displayRow = new HFlowContainer();
+        var quality = new OptionButton { SizeFlagsHorizontal = SizeFlags.ExpandFill, CustomMinimumSize = new Vector2(0, 44) };
         quality.AddItem(L("Quality · Balanced"));
         quality.AddItem(L("Quality · Native clarity"));
         displayRow.AddChild(quality);
-        var layout = new OptionButton { SizeFlagsHorizontal = SizeFlags.ExpandFill, Visible = SupportsTabletLayout };
+        var layout = new OptionButton {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill, Visible = SupportsTabletLayout, CustomMinimumSize = new Vector2(0, 44)
+        };
         foreach (var item in Enum.GetValues<GameLayout>()) layout.AddItem(L(LayoutLabel(item)), (int)item);
         displayRow.AddChild(layout);
         content.AddChild(displayRow);
-        var touchRow = new HBoxContainer();
-        var touch = new CheckBox { Text = L("Touch assist"), SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        var touchRow = new HFlowContainer();
+        var touch = new CheckBox {
+            Text = L("Touch assist"), SizeFlagsHorizontal = SizeFlags.ExpandFill, CustomMinimumSize = new Vector2(0, 44)
+        };
         touchRow.AddChild(touch);
-        var scales = new OptionButton();
+        var scales = new OptionButton { CustomMinimumSize = new Vector2(0, 44) };
         foreach (int percent in new[] { 100, 120, 140 })
             scales.AddItem(string.Format(L("Card reader · {0}%"), percent), percent);
         touchRow.AddChild(scales);
         content.AddChild(touchRow);
         content.AddChild(name);
-        var update = new Button { Text = L("Update active from home") };
+        var update = LauncherButton(L("Update active from home"));
         AddActionButton(row, "Use selected", () => Change(() => {
             _launchProfiles.Use(_launchProfiles.Entries[choices.Selected]);
             ApplyLaunchOptions(_launchProfiles.Active.Options);
@@ -807,8 +934,7 @@ public partial class ManagedProbe : Control
         Refresh(_launchConfigMessage);
         dialog.Confirmed += dialog.QueueFree;
         dialog.Canceled += dialog.QueueFree;
-        (page as Node ?? this).AddChild(dialog);
-        dialog.PopupCentered();
+        OpenLauncherPage(dialog, content, 520, 520, page);
     }
 
     private static string LayoutLabel(GameLayout layout) => layout switch {
@@ -822,7 +948,7 @@ public partial class ManagedProbe : Control
         var prompt = new ConfirmationDialog {
             Title = L("Import save ZIP from Files"), OkButtonText = L("Import as backup"), CancelButtonText = L("Cancel")
         };
-        var archives = new OptionButton { FitToLongestItem = false, CustomMinimumSize = new Vector2(390, 36) };
+        var archives = new OptionButton { FitToLongestItem = false, CustomMinimumSize = new Vector2(0, 44) };
         if (Path.IsPathFullyQualified(documents) && Directory.Exists(documents))
             foreach (string path in Directory.EnumerateFiles(documents, "*"))
             {
@@ -837,7 +963,8 @@ public partial class ManagedProbe : Control
         }
         archives.Selected = 0;
         prompt.GetOkButton().Disabled = archives.Disabled;
-        prompt.AddChild(archives);
+        var content = LauncherColumn();
+        content.AddChild(archives);
         prompt.Canceled += prompt.QueueFree;
         prompt.Confirmed += () => {
             string selected = archives.GetItemText(archives.Selected);
@@ -849,8 +976,7 @@ public partial class ManagedProbe : Control
                 return "Imported as a save backup. Select it to restore.";
             });
         };
-        page.AddChild(prompt);
-        prompt.PopupCentered();
+        OpenLauncherPage(prompt, content, 440, 170, page);
     }
 
     private void StartLocalOperation(Func<string> operation, Action<string> onSuccess = null, bool diagnostic = false,
@@ -908,8 +1034,9 @@ public partial class ManagedProbe : Control
     {
         string root = ProjectSettings.GlobalizePath("user://");
         var prompt=new ConfirmationDialog {
-            Title=string.Format(L("Restore {0}?"), label),
-            DialogText=L("Keep the current save as a backup and restore a copy of the selected save."),
+            Title=L("Restore backup"), DialogAutowrap = true,
+            DialogText=string.Format(L("Restore {0}?"), label) + "\n" +
+                L("Keep the current save as a backup and restore a copy of the selected save."),
             OkButtonText=L(boot ? "Restore & Boot" : "Restore backup"), CancelButtonText=L("Cancel")
         };
         prompt.Canceled += () => { prompt.QueueFree(); _profiles.Selected=0; _status.Text=L("Restore cancelled."); };
@@ -1719,17 +1846,16 @@ public partial class ManagedProbe : Control
         _scan = null;
     }
 
-    private void AddRun(string text, int x, int input)
+    private void AddRun(Container tools, string text, int input)
     {
-        var button = new Button { Text = text, Position = new Vector2(x, 72), Size = new Vector2(42, 50) };
+        var button = LauncherButton(text);
         button.Pressed += () => Run(input);
-        AddChild(button);
+        tools.AddChild(button);
     }
 
-    private void AddCode(string label, int x, int mode)
+    private void AddCode(Container tools, string label, int mode)
     {
-        var button = new Button { Text = label, Position = new Vector2(x, mode >= 8 ? 16 : 72),
-            Size = mode >= 8 ? new Vector2(96, 42) : new Vector2(74, 50) };
+        var button = LauncherButton(label);
         BindHome(button, label);
         button.Pressed += () =>
         {
@@ -1757,11 +1883,11 @@ public partial class ManagedProbe : Control
                     GD.Print(boundary);
                     text += "\n" + boundary;
                 }
-                _status.Text = label + "   /   Airspire-Code.txt\n" + text;
+                ReportDiagnostic(label + "   /   Airspire-Code.txt\n" + text);
             }
-            catch (Exception error) { _status.Text = Diagnose(error); }
+            catch (Exception error) { ReportDiagnostic(Diagnose(error)); }
         };
-        AddChild(button);
+        tools.AddChild(button);
     }
 
     // Exercise a compiled C# child on each live native base. The original game's
@@ -1860,8 +1986,12 @@ public partial class ManagedProbe : Control
             if (instance.Name.ToString() != "Sample" + id || image?.Texture is not GradientTexture2D ||
                 output == null || !int.TryParse(output.Text, out int sceneInput) || sceneInput != input)
                 throw new InvalidDataException("SCENE CONTENT");
-            instance.Position = new Vector2(32, 390);
-            AddChild(instance);
+            instance.CustomMinimumSize = new Vector2(0, 58);
+            image.ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize;
+            image.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+            output.AnchorRight = 1;
+            output.OffsetRight = -12;
+            _diagnostics.AddChild(instance);
             _scene = instance;
             _output = output;
             _output.Text = "PCK " + id + "   /   waiting for DLL";
@@ -1914,7 +2044,7 @@ public partial class ManagedProbe : Control
         if (_nativeLab != null && _nativeLab.Call("hide_assets_if_idle").AsBool() == false) return;
         if (_scan != null) EndScan("CANCELLED");
         string id = input == 8 ? "A" : "B";
-        if (_scene != null) { RemoveChild(_scene); _scene.QueueFree(); }
+        if (_scene != null) { _diagnostics.RemoveChild(_scene); _scene.QueueFree(); }
         _scene = null;
         _output = null;
         _calls = _received = _moves = 0;
@@ -1946,8 +2076,14 @@ public partial class ManagedProbe : Control
             dll.Contains("TEXT OK   TYPE OK   GUARD 4/4") && !dll.Contains("LOG WRITE FAILED") &&
             signal && _moves == 1 && _output != null && _output.Position.X == value && _output.Text == "Signal received   /   " + value;
         bool ok = baseline && _proxy == "OK";
-        _status.Text = $"{id}    /    {(ok ? "PASS" : "INCOMPLETE")}\nPCK   {pck}\nM2.8b.3   {dll}\nGODOT SIGNAL   {_received}    COUNT   {_calls}    MOVE   {_moves}\n{life}   {registry}\nBASE {(baseline ? "OK" : "FAIL")}   HOST PROXY {_proxy}";
+        ReportDiagnostic($"{id}    /    {(ok ? "PASS" : "INCOMPLETE")}\nPCK   {pck}\nM2.8b.3   {dll}\nGODOT SIGNAL   {_received}    COUNT   {_calls}    MOVE   {_moves}\n{life}   {registry}\nBASE {(baseline ? "OK" : "FAIL")}   HOST PROXY {_proxy}");
         GD.Print(_status.Text);
+    }
+
+    private void ReportDiagnostic(string text)
+    {
+        _status.Text = _diagnosticStatus.Text = text;
+        _diagnosticStatus.Show();
     }
 
     private static string Diagnose(Exception e) => e is InvalidDataException
