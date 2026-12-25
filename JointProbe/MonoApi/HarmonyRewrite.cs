@@ -147,6 +147,7 @@ internal static class HarmonyRewrite
         }
 
         ImporterModifiers.Add(module);
+        LoadGeneratedAssembliesInHost(module, host, func);
 
         // Harmony gives a replacement's parameters the original's attributes but not their default values, so under MonoMod's Cecil
         // generator a parameter is flagged as having a default with none stored. Mono's reflection aborts the process on that, for
@@ -225,5 +226,26 @@ internal static class HarmonyRewrite
 
         using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write);
         module.Write(output);
+    }
+
+    private static void LoadGeneratedAssembliesInHost(ModuleDefinition module, TypeDefinition host, TypeReference func)
+    {
+        var helper = module.GetType("MonoMod.Utils.ReflectionHelper");
+        var load = helper.Methods.Single(m => m.Name == "Load" && m.IsStatic && m.Parameters.Count == 1 &&
+            m.Parameters[0].ParameterType.FullName == "System.IO.Stream" && m.ReturnType.FullName == "System.Reflection.Assembly");
+        var delegateType = func.MakeGenericInstanceType(load.Parameters[0].ParameterType, load.ReturnType);
+        var handler = new FieldDefinition("LoadGeneratedAssembly", FieldAttributes.Public | FieldAttributes.Static, delegateType);
+        host.Fields.Add(handler);
+        var invoke = new MethodReference("Invoke", func.GenericParameters[1], delegateType) { HasThis = true };
+        invoke.Parameters.Add(new ParameterDefinition(func.GenericParameters[0]));
+
+        // Assembly.Load(byte[]) uses a separate load context. Keep Cecil replacements and their
+        // game/mod references in the Harmony context without a process-wide AssemblyResolve hook.
+        load.Body = new MethodBody(load);
+        var il = load.Body.GetILProcessor();
+        il.Emit(OpCodes.Ldsfld, handler);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Callvirt, invoke);
+        il.Emit(OpCodes.Ret);
     }
 }

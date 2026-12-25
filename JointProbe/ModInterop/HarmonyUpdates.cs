@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Reflection.Metadata;
+using System.Runtime.Loader;
 
 namespace Airspire.ModInterop;
 
@@ -12,6 +14,7 @@ namespace Airspire.ModInterop;
 internal sealed class HarmonyUpdates : IDisposable
 {
     private readonly Type _hooks;
+    private readonly AssemblyLoadContext _scope;
     private readonly Dictionary<Assembly, MethodDetour> _targets = new();
     private readonly Dictionary<(Module, int, Type?), (MethodBase Method, MethodBody? Body)> _originals = new();
     private readonly Dictionary<MethodBase, MethodInfo> _pending = new();
@@ -23,10 +26,12 @@ internal sealed class HarmonyUpdates : IDisposable
         if (!MetadataUpdater.IsSupported)
             throw new NotSupportedException("Mono metadata updates are unavailable.");
         _hooks = harmony.GetType("HarmonyLib.HostDetour", throwOnError: true)!;
+        _scope = AssemblyLoadContext.GetLoadContext(harmony) ?? throw new InvalidOperationException("Missing Harmony load context.");
         Bind("Apply", (Action<MethodBase, MethodBase>)Apply);
         Bind("Batch", (Action<bool>)Batch);
         Bind("Identity", (Func<MethodBase, MethodBase>)(method => Original(method).Method));
         Bind("Body", (Func<MethodBase, MethodBody?>)(method => Original(method).Body));
+        Bind("LoadGeneratedAssembly", (Func<Stream, Assembly>)LoadGeneratedAssembly);
     }
 
     internal void Register(Assembly assembly, byte[] image)
@@ -52,11 +57,27 @@ internal sealed class HarmonyUpdates : IDisposable
             throw new InvalidOperationException("Method replacements must run on the setup thread.");
     }
 
+    private Assembly LoadGeneratedAssembly(Stream stream)
+    {
+        CheckThread();
+        if (!stream.CanSeek)
+        {
+            using var image = new MemoryStream();
+            stream.CopyTo(image);
+            image.Position = 0;
+            return _scope.LoadFromStream(image);
+        }
+        stream.Position = 0;
+        return _scope.LoadFromStream(stream);
+    }
+
     private void Apply(MethodBase method, MethodBase replacement)
     {
         CheckThread();
-        if (!_targets.TryGetValue(method.Module.Assembly, out var updates) || replacement is not MethodInfo target)
-            throw new NotSupportedException("Method replacement target is outside the registered assemblies.");
+        if (!_targets.TryGetValue(method.Module.Assembly, out var updates))
+            throw new NotSupportedException($"Method replacement target {method.DeclaringType?.FullName}.{method.Name} is in an unregistered assembly ({method.Module.Assembly.GetName().Name}).");
+        if (replacement is not MethodInfo target)
+            throw new NotSupportedException("Harmony did not provide a callable replacement method.");
         updates.Check(method);
         var original = Original(method).Method;
         if (_batches != 0) _pending[original] = target;
@@ -88,7 +109,7 @@ internal sealed class HarmonyUpdates : IDisposable
 
     public void Dispose()
     {
-        foreach (string name in new[] { "Apply", "Batch", "Identity", "Body" }) Bind(name, null);
+        foreach (string name in new[] { "Apply", "Batch", "Identity", "Body", "LoadGeneratedAssembly" }) Bind(name, null);
         foreach (var target in _targets.Values) target.Dispose();
         _targets.Clear();
         _pending.Clear();

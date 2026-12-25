@@ -33,7 +33,9 @@ internal static class HarmonyProof
         using var host = new HarmonyUpdates(harmony);
         host.Register(target, fixtureBytes);
         var method = target.GetType("Airspire.HarmonyFixture.Arithmetic", true)!.GetMethod("Sum")!;
-        int Read() => (int)method.Invoke(null, new object[] { 2 })!;
+        // The generated replacement must resolve a type that exists only in the same load context.
+        var offset = Activator.CreateInstance(target.GetType("Airspire.HarmonyFixture.Offset", true)!)!;
+        int Read() => (int)method.Invoke(null, new object[] { 2, offset })!;
         if (Read() != 6) throw new InvalidDataException("Unexpected synthetic method result.");
 
         var instanceType = harmony.GetType("HarmonyLib.Harmony", true)!;
