@@ -47,7 +47,7 @@ class JointTest(unittest.TestCase):
         script = (joint.HERE / "prepare.sh").read_text(encoding="utf-8")
         sources = next(line for line in script.splitlines() if line.startswith("cp JointProbe/{Smoke.csproj,"))
         staged = set(sources.split("{", 1)[1].split("}", 1)[0].split(","))
-        for name in ("InputTests.cs", "DiagnosticZip.cs", "FrameRecorder.cs", "PortableMods.cs", "DllModAudit.cs"):
+        for name in ("InputTests.cs", "DiagnosticZip.cs", "FrameRecorder.cs", "PortableMods.cs", "DllModAudit.cs", "SavedPropertyFilter.cs"):
             self.assertIn(name, staged)
             self.assertTrue((joint.HERE / name).is_file())
 
@@ -336,7 +336,7 @@ test "$(cat editor)" = fixture
         self.assertEqual((ios / "AirspireHarmonyFixture.bin").read_bytes(), b"MZ synthetic fixture")
         self.assertTrue((ios / "HarmonyUpdates.cs").exists())
         self.assertTrue((ios / "PackedScenePostfix.cs").exists())
-        for name in ("DllModLaunch.cs", "DllModAudit.cs", "PortableMods.cs", "LocalMods.cs", "InputCheck.cs"):
+        for name in ("DllModLaunch.cs", "DllModAudit.cs", "PortableMods.cs", "SavedPropertyFilter.cs", "LocalMods.cs", "InputCheck.cs"):
             self.assertTrue((ios / name).exists())
         self.assertFalse((ios / "0Harmony.dll").exists())
 

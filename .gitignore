@@ -105,6 +105,7 @@
 !/JointProbe/LauncherDashboard.cs
 !/JointProbe/FrameRecorder.cs
 !/JointProbe/PortableMods.cs
+!/JointProbe/SavedPropertyFilter.cs
 !/JointProbe/BuiltinRestart.cs
 !/JointProbe/UnlockAllCommand.cs
 !/JointProbe/airspire-launcher-banner.jpg

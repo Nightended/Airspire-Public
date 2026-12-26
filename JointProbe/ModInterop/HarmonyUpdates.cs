@@ -103,19 +103,28 @@ internal sealed class HarmonyUpdates : IDisposable
         Bind("RouteCompiledPostfix", (Func<MethodBase, object, MethodInfo?>)RouteCompiledPostfix);
     }
 
-    internal void Register(Assembly assembly, byte[] image)
+    internal MetadataReader StageTarget(Assembly assembly, byte[] image)
     {
         CheckThread();
         if (assembly == PackedScenePostfix.Target.Module.Assembly)
             throw new NotSupportedException("Shared GodotSharp is outside the metadata update scope.");
         if (_targets.ContainsKey(assembly)) throw new InvalidOperationException("Duplicate method-update target.");
         var updates = new MethodDetour(assembly, image);
-        try
+        _targets.Add(assembly, updates);
+        return updates.Baseline;
+    }
+
+    // Keep the original metadata intact during Godot's script attribute scan.
+    // Probe every staged image before instantiating the first game node.
+    internal void ValidateTargets()
+    {
+        CheckThread();
+        foreach (var target in _targets.Values)
         {
-            updates.Redirect(Array.Empty<(MethodBase, IntPtr)>());
-            _targets.Add(assembly, updates);
+            if (target.Generation != 0) throw new InvalidOperationException("Unexpected early method update.");
+            target.Redirect(Array.Empty<(MethodBase, IntPtr)>());
         }
-        catch { updates.Dispose(); throw; }
+        Trace("metadata-ready");
     }
 
     internal void RegisterFixture(Assembly assembly, MethodDetour updates)

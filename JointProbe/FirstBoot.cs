@@ -125,7 +125,7 @@ internal static partial class CodeProbe
         bool interpreterBoot = OS.HasFeature("ios");
         int ordinaryLimit = parent.PreloadRequestLimit;
         if (parent.HasDllMods) parent.RecordModStage("Checking DLL selection");
-        var game = Identity(docs,sdk,log,interpreterBoot,ordinaryLimit,parent.HasDllMods,parent.DllModPairSelected,parent.BaseLibSelected,parent.PortableSelection).Assembly;
+        var game = Identity(docs,sdk,log,interpreterBoot,ordinaryLimit,parent.HasDllMods,parent.DllModPairSelected,parent.BaseLibSelected,parent.PortableSelection,parent.FastBaseLib).Assembly;
         if (parent.HasDllMods) parent.RecordModStage("DLL selection staged");
 #if AIRSPIRE_HARMONY_PROOF
         dllModLaunch?.Observe(parent.BootFootprint, parent.BootAvailable, parent.BootTrace);
@@ -152,9 +152,13 @@ internal static partial class CodeProbe
         bool limited = false;
         RestoreSettings(docs,log);
         StageScripts(game,log);
+#if AIRSPIRE_HARMONY_PROOF
+        dllModLaunch?.Trace("scripts-staged");
+#endif
         Godot.Bridge.ScriptManagerBridge.LookupScriptsInAssembly(game);
 #if AIRSPIRE_HARMONY_PROOF
         dllModLaunch?.Trace("scripts-ready");
+        dllModLaunch?.ValidateTargets();
 #endif
         log("BOOT scripts registered");
         var type = game.GetType(GameType,true)!;

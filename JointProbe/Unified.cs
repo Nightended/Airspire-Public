@@ -68,7 +68,7 @@ internal static partial class CodeProbe
 #endif
 
     internal static Type Identity(string docs, string sdk, Action<string> log, bool interpreterBoot = false, int ordinaryLimit = 2,
-        bool loadDllPair = false, bool includeQuickRestart = true, bool baseLib = true, string[]? extra = null)
+        bool loadDllPair = false, bool includeQuickRestart = true, bool baseLib = true, string[]? extra = null, bool fastBaseLib = true)
     {
         var api = typeof(Node).Assembly;
         CheckBridge();
@@ -106,7 +106,7 @@ internal static partial class CodeProbe
             throw new InvalidDataException("GAME IDENTITY");
         log($"GAME shared API verified {game.FullName} mvid={game.ManifestModule.ModuleVersionId}");
 #if AIRSPIRE_HARMONY_PROOF
-        dllModLaunch?.Install(scope, game, gameImage, log);
+        dllModLaunch?.Install(scope, game, gameImage, log, fastBaseLib);
 #endif
         return type;
     }

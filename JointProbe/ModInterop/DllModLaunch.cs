@@ -24,6 +24,12 @@ internal sealed class DllModLaunch
     private readonly StagedModule[] _modules;
     private readonly string _directory;
     private HarmonyUpdates? _updates;
+    private SavedPropertyFilter? _savedFilter;
+    private bool _delayValidation;
+    internal void ValidateTargets()
+    {
+        if (_delayValidation) _updates!.ValidateTargets();
+    }
     private Assembly? _harmony;
     private int ExpectedQuick => _modules.Any(m => m.Id == "QuickRestart") ? 4 : 0;
     private bool HasBase => _modules[0].Id == "BaseLib";
@@ -309,7 +315,7 @@ internal sealed class DllModLaunch
         log("DLL MOD save conditions verified 4/4");
     }
 
-    internal void Install(AssemblyLoadContext scope, Assembly game, byte[] gameImage, Action<string> log)
+    internal void Install(AssemblyLoadContext scope, Assembly game, byte[] gameImage, Action<string> log, bool fastBaseLib = true)
     {
         using var reflection = scope.EnterContextualReflection();
         VerifySaveConditions(game, log);
@@ -320,7 +326,17 @@ internal sealed class DllModLaunch
             Path.Combine(_directory, mod.Id, mod.Id + ".dll"))).ToArray();
         var conversion = HasBase ? assemblies[0].GetType("BaseLib.Patches.UI.SceneConversionPatch", true)!.GetMethod("Postfix", Static)! : null;
         _updates = new HarmonyUpdates(_harmony, conversion, log);
-        _updates.Register(game, gameImage);
+        var metadata = _updates.StageTarget(game, gameImage);
+        // The fast path is limited to the two tested packages. Other DLLs may
+        // implement their own save extensions and keep the original predicate.
+        _delayValidation = fastBaseLib && HasBase && _modules.Length == (ExpectedQuick != 0 ? 2 : 1);
+        log("DLL MOD fast startup=" + _delayValidation);
+        if (_delayValidation)
+        {
+            try { _savedFilter = SavedPropertyFilter.Install(game, metadata, Trace); }
+            catch (Exception ex) { log("DLL MOD saved filter fallback " + ex.GetType().Name); }
+            if (_savedFilter == null) log("DLL MOD saved filter inactive");
+        }
         if (HasBase)
         {
             var initializeScroll = assemblies[0].GetType("BaseLib.Patches.UI.ScrollCharSelectPatch", true)!
@@ -335,9 +351,10 @@ internal sealed class DllModLaunch
         for (int i = 0; i < assemblies.Length; i++)
         {
             if (_modules[i].Id is "BaseLib" or "QuickRestart")
-                _updates.Register(assemblies[i], _modules[i].Image);
+                _updates.StageTarget(assemblies[i], _modules[i].Image);
             _modules[i] = new StagedModule(_modules[i].Id, Array.Empty<byte>());
         }
+        if (!_delayValidation) _updates.ValidateTargets();
         // BaseLib registers its own scripts from its initializer; QuickRestart does not.
         if (ExpectedQuick != 0) Godot.Bridge.ScriptManagerBridge.LookupScriptsInAssembly(assemblies[1]);
 
@@ -362,11 +379,21 @@ internal sealed class DllModLaunch
     internal void BeforeMenu(Assembly game, Action<string> log)
     {
         _updates!.Trace("tree-ready");
+        if (_savedFilter?.HasRun == true) FinishSavedScan(log);
         _updates.Reclaim();
+    }
+
+    private void FinishSavedScan(Action<string> log)
+    {
+        if (_savedFilter == null) return;
+        _savedFilter.Dispose();
+        _savedFilter.Report(log);
+        _savedFilter = null;
     }
 
     internal void ModelsReady(Action<string> log)
     {
+        FinishSavedScan(log);
         _updates!.ModelsReady();
     }
 

@@ -9,7 +9,7 @@ internal readonly record struct LaunchOptions(bool PauseBeforeMenu, bool MenuPar
     bool AnimatedBackdropOff, bool WarmEffects, bool StagedPreload, int RequestLimit, bool PerfHud,
     GameLayout Layout = GameLayout.Adaptive, bool NativeGraphics = false, bool TouchAssist = false, int ReaderScale = 120,
     bool Snapshots = false, bool ConfirmCards = true, bool ConfirmRelics = true, bool CardGestures = false,
-    bool PowerSaving = false, bool HighFps = false, bool BuiltinRestart = true, bool RecordFrames = false)
+    bool PowerSaving = false, bool HighFps = false, bool BuiltinRestart = true, bool RecordFrames = false, bool FastBaseLib = true)
 {
     internal static LaunchOptions Default => new(true, true, false, true, true, 2, false);
 }
@@ -67,7 +67,8 @@ internal sealed class LaunchProfiles
                 config.GetValue(id, "power_saving", false).AsBool(),
                 config.GetValue(id, "high_fps", false).AsBool(),
                 config.GetValue(id, "builtin_restart", true).AsBool(),
-                config.GetValue(id, "record_frames", false).AsBool())));
+                config.GetValue(id, "record_frames", false).AsBool(),
+                config.GetValue(id, "fast_baselib", true).AsBool())));
         }
 
         string active = config.GetValue(Selection, "active", "default").AsString();
@@ -125,6 +126,7 @@ internal sealed class LaunchProfiles
             config.SetValue(item.Id, "high_fps", options.HighFps);
             config.SetValue(item.Id, "builtin_restart", options.BuiltinRestart);
             config.SetValue(item.Id, "record_frames", options.RecordFrames);
+            config.SetValue(item.Id, "fast_baselib", options.FastBaseLib);
         }
 
         string temporary = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";

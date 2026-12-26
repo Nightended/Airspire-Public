@@ -20,6 +20,7 @@ public partial class BootLogger : Logger
     public string MissingApi => Volatile.Read(ref _missing);
     private readonly object _gate = new();
 
+    private volatile bool _startupIndexReady, _startupLocale;
     private int _playLines;
     private int _preloadLines;
     public void Preload(string line)
@@ -84,6 +85,17 @@ public partial class BootLogger : Logger
                     return;
                 }
             }
+        }
+        // A fixed label is sufficient here. Never copy localization paths or Mod text.
+        if (!_startupIndexReady && message.Contains("ModelIdSerializationCache initialized.", System.StringComparison.Ordinal))
+        {
+            _startupIndexReady = true;
+            Milestone("STARTUP index-ready");
+        }
+        if (!_startupLocale && message.Contains("Loading locale path=res://localization/", System.StringComparison.Ordinal))
+        {
+            _startupLocale = true;
+            Milestone("STARTUP locale");
         }
         // Log callbacks may run on a worker. Change preload policy only on the main thread.
         if (message.Contains("Preloading 'MainMenuEssentials' Complete:", System.StringComparison.Ordinal))

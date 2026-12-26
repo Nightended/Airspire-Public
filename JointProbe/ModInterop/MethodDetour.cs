@@ -22,6 +22,7 @@ internal sealed class MethodDetour : IDisposable
     private readonly MetadataReader _baseline;
     private readonly Guid _moduleId;
     private int _generation;
+    internal MetadataReader Baseline => _baseline;
     internal int Generation => _generation;
     internal long UpdateBytes { get; private set; }
     private Guid _previousUpdate;

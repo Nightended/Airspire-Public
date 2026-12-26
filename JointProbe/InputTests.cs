@@ -11,6 +11,35 @@ using System.Reflection.PortableExecutable;
 
 internal static class InputTests
 {
+    [AttributeUsage(AttributeTargets.Property)]
+    private sealed class IndexMarker : Attribute { }
+
+    private class IndexBase
+    {
+        [IndexMarker] public virtual int Inherited => 1;
+        [IndexMarker] private int Hidden => 2;
+        public int Unmarked => 3;
+    }
+
+    private sealed class IndexChild : IndexBase
+    {
+        public override int Inherited => 4;
+        [IndexMarker] private int Hidden => 5;
+    }
+
+    private static void CheckSavedProperties()
+    {
+        using var stream = File.OpenRead(typeof(InputTests).Assembly.Location);
+        using var pe = new PEReader(stream, PEStreamOptions.PrefetchMetadata);
+        var reader = pe.GetMetadataReader();
+        var names = SavedPropertyFilter.Names(reader, typeof(IndexMarker).MetadataToken, out int count);
+        if (count != 3 || !names.SetEquals(new[] { "Inherited", "Hidden" }) ||
+            !Attribute.IsDefined(typeof(IndexChild).GetProperty("Inherited")!, typeof(IndexMarker), true))
+            throw new Exception("Saved property names must preserve inherited and non-public candidates");
+        if (SavedPropertyFilter.Install(typeof(InputTests).Assembly, reader, _ => { }) != null)
+            throw new Exception("Unknown game metadata enabled the saved property filter");
+    }
+
     private static void CheckPortable(string documents)
     {
         string root = Directory.CreateDirectory(Path.Combine(documents, "dll-test")).FullName;
@@ -140,6 +169,8 @@ internal static class InputTests
             stamp + "PLAY gapMs=1000 bytes=1048576 seed=PRIVATE-SEED path=/PRIVATE-PATH\n" +
             stamp + "PRELOAD QUEUE active id=1 name=\"PRIVATE-SESSION\" waiting=2 pending=3 inFlight=1 finalizing=0 " +
             "vfxPending=0 vfxActive=False loaded=12 activeObservedMs=0 waitObservedMs=5 completed=False footprintBytes=200 availableBytes=300\n" +
+            stamp + "STARTUP index-ready\n" +
+            stamp + "STARTUP PRIVATE-LOCALE\n" +
             stamp + "DLL MOD phase=verified ms=254 generated=364 generatedBytes=22 pending=0 redirects=326 updates=10 deltaBytes=39 managedBytes=41 footprintBytes=45 availableBytes=48\n" +
             stamp + "ENGINE /PRIVATE-PATH\n";
         var frames = new List<string>();
@@ -174,7 +205,7 @@ internal static class InputTests
             string counters = Read("memory.tsv");
             if (zip.Entries.Count != 2 || report.Contains("PRIVATE") || counters.Contains("1767225600") ||
                 !report.Contains("0\tverify\telapsedMs=321") || !report.Contains("viewport=1920x1440") ||
-                !report.Contains("harmony\tphase=verified elapsedMs=254") || !report.Contains("frames\tmode=base+textures combat=True") || !report.Contains("availableBytes=222") ||
+                !report.Contains("startup\tphase=index-ready") || !report.Contains("harmony\tphase=verified elapsedMs=254") || !report.Contains("frames\tmode=base+textures combat=True") || !report.Contains("availableBytes=222") ||
                 !report.Contains("queue\tphase=active id=1 waiting=2") ||
                 !counters.Contains("500\tprocess\tfootprintBytes=10240 availableBytes=8192") ||
                 !counters.Contains("500\tengine\tmetalBytes=4096"))
@@ -297,6 +328,7 @@ internal static class InputTests
             CheckDiagnosticZip(docs);
             CheckLocalMods(docs);
             CheckPortable(docs);
+            CheckSavedProperties();
             if (InputCheck.InputIssues(docs).Count != 4) throw new Exception("Missing input list incomplete");
             var header = new byte[52];
             void Put(int at, int value) => BitConverter.GetBytes(value).CopyTo(header,at);

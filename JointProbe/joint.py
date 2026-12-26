@@ -197,7 +197,7 @@ def stage_host(work, ios):
     if device_target()[0] == MOD_LAB_BUNDLE:
         for name in ("MethodDetour.cs", "HarmonyUpdates.cs", "HarmonyProof.cs", "PackedScenePostfix.cs", "DllModLaunch.cs"):
             shutil.copyfile(HERE / "ModInterop" / name, ios / name)
-        for name in ("DllModAudit.cs", "PortableMods.cs", "LocalMods.cs", "InputCheck.cs"):
+        for name in ("DllModAudit.cs", "PortableMods.cs", "SavedPropertyFilter.cs", "LocalMods.cs", "InputCheck.cs"):
             shutil.copyfile(HERE / name, ios / name)
         shutil.copyfile(work / "harmony-fixture" / "AirspireHarmonyFixture.dll", ios / "AirspireHarmonyFixture.bin")
         for name in ("ModLabStartup.c", "ModLabStartup.targets", "mono_update.py"):

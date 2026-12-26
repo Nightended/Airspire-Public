@@ -168,6 +168,14 @@ Build 16.1 的 Release 宿主关闭了元数据更新。重复复制 Harmony 文
 
 仅合并已核对的 BaseLib 3.4.10 序列化与章节补丁，顺序变化时立即提交已收集的方法。记录 `DLL MOD phase` 中的累计时间、更新次数、重定向数和内存。选择「性能诊断」预设同时记录帧率，导出日志后查看 `boot.tsv` 的 `harmony` 和 `frames`。在同一设备、相同预热缓存和画质下对照关闭 Mod、单开 BaseLib、组合包三次启动，分别检查首个房间、快速重启、同一战斗持续帧率和内存警告。桌面测试的更新次数不代表 iOS 实测性能。
 
+### M2.19.10 BaseLib 启动加速
+
+「设置 → 系统 → BaseLib 启动加速」默认开启，可随启动预设保存。仅适用于已验证的 BaseLib 3.4.10 单开或搭配 QuickRestart 2.0.0。额外选中其他 DLL 时使用原流程。关闭开关可在同一构建中恢复 r29 的校验时序和属性扫描，无需更换组合包或 Harmony 输入。
+
+- 将目标程序集的首次元数据更新校验放在 Godot 脚本注册之后、游戏节点实例化之前。校验失败则中止启动。Harmony 探针、最终补丁计数和存档条件检查继续执行。
+- 用已核对的 v0.115.0 程序集元数据筛选可能带存档标记的属性名。保留同名、继承、外部程序集属性的原版判断，继续由游戏决定序列化顺序和 ID。只在启动期间使用，元数据不匹配或已有自定义判断时沿用原逻辑。
+- 保持相同的画质、缓存和 Mod 选择，分别开启和关闭加速冷启动。比较 `boot.tsv` 中的 `scripts-staged`、`scripts-ready`、`metadata-ready`、`saved-scan`、`index-ready`、`root-added` 及进菜单总耗时。关闭时没有延后校验和扫描起点记录。`Airspire-Code.txt` 中 `sampledThreadBytes` 是本线程从首个属性到最近一次 4096 项采样点的累计托管分配，不代表进程峰值。验证首房间、保存后继续和重载，再检查系统内存警告。
+
 ### Harmony 探针
 
 Mod Lab 可以独立测试 Harmony 的方法替换。提取 [Lib.Harmony 2.4.2](https://www.nuget.org/packages/Lib.Harmony/2.4.2) 的 `lib/net9.0/0Harmony.dll`，用本地工具生成探针输入：
