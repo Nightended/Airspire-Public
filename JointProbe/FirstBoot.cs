@@ -221,8 +221,22 @@ internal static partial class CodeProbe
                 }
             }
             if (!task.IsCompleted) return false;
-            task.GetAwaiter().GetResult();
-            checkModels(true);
+            try
+            {
+                task.GetAwaiter().GetResult();
+                checkModels(true);
+#if AIRSPIRE_HARMONY_PROOF
+                dllModLaunch?.ModelsReady(log);
+#endif
+            }
+            catch
+            {
+#if AIRSPIRE_HARMONY_PROOF
+                try { dllModLaunch?.LogPatchCounts(game, log); }
+                catch (Exception ex) { log("DLL MOD counts unavailable " + ex.GetType().Name); }
+#endif
+                throw;
+            }
             var main = menu.GetValue(gameNode) as Node;
             if (main == null || !main.IsInsideTree() || !main.IsNodeReady()) return false;
             if (main is CanvasItem canvas && !canvas.IsVisibleInTree()) return false;

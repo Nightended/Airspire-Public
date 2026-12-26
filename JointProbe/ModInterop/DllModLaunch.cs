@@ -6,6 +6,9 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Reflection.PortableExecutable;
+using System.Buffers.Binary;
 using System.Runtime.Loader;
 using Airspire.ModInterop;
 using Godot;
@@ -22,6 +25,7 @@ internal sealed class DllModLaunch
     private readonly string _directory;
     private HarmonyUpdates? _updates;
     private Assembly? _harmony;
+    private MethodInfo? _initializeScroll;
 
     private DllModLaunch(StagedModule[] modules, string directory)
     {
@@ -61,7 +65,11 @@ internal sealed class DllModLaunch
                     if (Godot.FileAccess.FileExists("res://" + path) || ResourceLoader.HasCached("res://" + path))
                         throw new InvalidDataException("DLL Mod resource conflicts with a loaded path: " + path);
                 string folder = Directory.CreateDirectory(Path.Combine(directory, mod.Id)).FullName;
-                if (mod.Id == "BaseLib") MarkDebug(mod.Image, 0x10d154);
+                if (mod.Id == "BaseLib")
+                {
+                    MarkDebug(mod.Image, 0x10d154);
+                    DeferScrollSetup(mod.Image);
+                }
                 File.WriteAllBytes(Path.Combine(folder, mod.Id + ".json"), mod.Manifest);
                 File.WriteAllBytes(Path.Combine(folder, mod.Id + ".dll"), mod.Image);
                 File.WriteAllBytes(Path.Combine(folder, mod.Id + ".pck"), mod.Pack);
@@ -94,6 +102,93 @@ internal sealed class DllModLaunch
         Replace(image, 0x10ad64, "7eed160004252d0326162a28e15000062a", "172a00000000000000000000000000002a");
         // Mod loading is local; replace the optional Workshop query with Task.CompletedTask.
         Replace(image, 0x430355, "28b5500006", "28fd0d000a");
+        AllowGeneratedCalls(image);
+    }
+
+    private static int Row(PEReader pe, MetadataReader md, TableIndex table, int id)
+    {
+        if (id <= 0 || id > md.GetTableRowCount(table)) throw new InvalidDataException("Invalid Mod Lab metadata row.");
+        return pe.PEHeaders.MetadataStartOffset + md.GetTableMetadataOffset(table) + (id - 1) * md.GetTableRowSize(table);
+    }
+
+    // Mono 9 checks Family even for Cecil wrappers with IgnoresAccessChecksTo.
+    // Grant the assembly alternative only to protected members directly referenced
+    // by the pinned pair's generated wrappers and their same-module overrides.
+    private static void AllowGeneratedCalls(byte[] image)
+    {
+        using var pe = new PEReader(new MemoryStream(image, false));
+        var md = pe.GetMetadataReader();
+        if (md.GetGuid(md.GetModuleDefinition().Mvid) != new Guid("6672e056-6803-48b0-bd60-8036a84e7fbd"))
+            throw new InvalidDataException("Unexpected Mod Lab game module.");
+        var slots = new HashSet<(TypeDefinitionHandle, StringHandle, BlobHandle)>();
+        void Grant(TableIndex table, params int[] ids)
+        {
+            foreach (int id in ids)
+            {
+                // MethodDef flags follow RVA and ImplFlags. Field flags are first.
+                int pos = Row(pe, md, table, id) + (table == TableIndex.MethodDef ? 6 : 0);
+                if ((image[pos] & 7) != (int)MethodAttributes.Family)
+                    throw new InvalidDataException($"Unexpected Mod Lab access flags {table} {id:X}.");
+                image[pos] = (byte)((image[pos] & ~7) | (int)MethodAttributes.FamORAssem);
+                if (table == TableIndex.MethodDef)
+                {
+                    var method = md.GetMethodDefinition(MetadataTokens.MethodDefinitionHandle(id));
+                    if (method.Attributes.HasFlag(MethodAttributes.Virtual))
+                        slots.Add((method.GetDeclaringType(), method.Name, method.Signature));
+                }
+            }
+        }
+        Grant(TableIndex.Field, 0x0932, 0x32b0, 0x3683, 0x3689, 0x368a, 0x36b0);
+        Grant(TableIndex.MethodDef,
+            0x10be, 0x10ca, 0x184d, 0x184e, 0x1916, 0x1928, 0x1982, 0x19d7, 0x19eb, 0x1a51,
+            0x1a5c, 0x1a73, 0x1a7f, 0x1a95, 0x1ada, 0x1b07, 0x1b08, 0x1b37, 0x1b5f, 0x1c48,
+            0x1c9d, 0x1d36, 0x1d53, 0x1d89, 0x5344, 0x5bbb, 0x5bbc, 0x8200, 0x8206, 0x8f90, 0x8fa7, 0x8fb3,
+            0x91ec, 0x96bf, 0x96c0, 0x96cb, 0x96cc, 0x96cd, 0x96ce, 0x96cf, 0x96d3, 0x9b6c,
+            0x9b6e, 0x9b70, 0x9ba1, 0x9ba4, 0x9c1e, 0x9c22);
+
+        // A same-assembly override cannot reduce family-or-assembly to family.
+        // The pinned module interns identical names and signatures in its heaps.
+        var overrides = new List<int>();
+        foreach (var handle in md.MethodDefinitions)
+        {
+            var method = md.GetMethodDefinition(handle);
+            const MethodAttributes mask = MethodAttributes.MemberAccessMask | MethodAttributes.Virtual | MethodAttributes.NewSlot;
+            if ((method.Attributes & mask) != (MethodAttributes.Virtual | MethodAttributes.Family)) continue;
+            var parent = md.GetTypeDefinition(method.GetDeclaringType()).BaseType;
+            while (!parent.IsNil && parent.Kind == HandleKind.TypeDefinition)
+            {
+                var type = (TypeDefinitionHandle)parent;
+                if (slots.Contains((type, method.Name, method.Signature)))
+                {
+                    overrides.Add(MetadataTokens.GetRowNumber(handle));
+                    break;
+                }
+                parent = md.GetTypeDefinition(type).BaseType;
+            }
+        }
+        if (overrides.Count != 1602) throw new InvalidDataException($"Unexpected Mod Lab override count {overrides.Count}.");
+        Grant(TableIndex.MethodDef, overrides.ToArray());
+    }
+
+    // TargetMethods needs no models, but Mono eagerly runs the type initializer.
+    // Keep its original calculation as a private method, invoked after ModelDb.Init.
+    private static void DeferScrollSetup(byte[] image)
+    {
+        using var pe = new PEReader(new MemoryStream(image, false));
+        var md = pe.GetMetadataReader();
+        const int id = 0x378;
+        var init = md.GetMethodDefinition(MetadataTokens.MethodDefinitionHandle(id));
+        int name = MetadataTokens.GetHeapOffset(init.Name);
+        if (md.GetGuid(md.GetModuleDefinition().Mvid) != new Guid("76a40ac8-824b-4a60-bd09-5fb47f655b27") ||
+            md.GetString(init.Name) != ".cctor" || md.GetString(md.GetTypeDefinition(init.GetDeclaringType()).Name) != "ScrollCharSelectPatch" ||
+            md.GetHeapSize(HeapIndex.String) <= ushort.MaxValue)
+            throw new InvalidDataException("Unexpected BaseLib scroll initializer.");
+        int flags = Row(pe, md, TableIndex.MethodDef, id) + 6;
+        Replace(image, flags, "9118", "9100");
+        // Point at the suffix "cctor" without changing the shared string heap.
+        BinaryPrimitives.WriteInt32LittleEndian(image.AsSpan(flags + 2), name + 1);
+        foreach (int field in new[] { 0x1cd, 0x1ce })
+            Replace(image, Row(pe, md, TableIndex.Field, field), "3100", "1100");
     }
 
     private static void MarkDebug(byte[] image, int offset) =>
@@ -117,7 +212,10 @@ internal sealed class DllModLaunch
         var assemblies = _modules.Select(mod => scope.LoadFromAssemblyPath(
             Path.Combine(_directory, mod.Id, mod.Id + ".dll"))).ToArray();
         var conversion = assemblies[0].GetType("BaseLib.Patches.UI.SceneConversionPatch", true)!.GetMethod("Postfix", Static)!;
-        _updates = new HarmonyUpdates(_harmony, conversion);
+        _initializeScroll = assemblies[0].GetType("BaseLib.Patches.UI.ScrollCharSelectPatch", true)!
+            .GetMethod("cctor", Static) ?? throw new MissingMethodException("BaseLib scroll setup");
+        log("DLL MOD protected calls prepared / scroll setup deferred");
+        _updates = new HarmonyUpdates(_harmony, conversion, log);
         _updates.Register(game, gameImage);
         for (int i = 0; i < assemblies.Length; i++) _updates.Register(assemblies[i], _modules[i].Image);
         // BaseLib registers its own scripts from its initializer; QuickRestart does not.
@@ -138,6 +236,14 @@ internal sealed class DllModLaunch
         if (mods.Count != _modules.Length) throw new InvalidDataException("Original ModManager did not discover the complete DLL pair.");
     }
 
+    internal void ModelsReady(Action<string> log)
+    {
+        if (_initializeScroll == null) return;
+        _initializeScroll.Invoke(null, null);
+        _initializeScroll = null;
+        log("DLL MOD scroll setup complete");
+    }
+
     internal void VerifyLoaded(Assembly game, Action<string> log, Action<string> record)
     {
         var mods = (IEnumerable)Find(game, "ModManager").GetMethod("GetLoadedMods", Static)!.Invoke(null, null)!;
@@ -154,24 +260,39 @@ internal sealed class DllModLaunch
             log("DLL MOD initialization incomplete; loaded=" + string.Join(",", loaded));
             throw new InvalidDataException("DLL Mod initialization incomplete. Restart Mod Lab.");
         }
+        var (baseLib, reward, quick) = LogPatchCounts(game, log);
+        if (_updates!.Refusal != null || baseLib != 315 || !reward || quick != 4)
+        {
+            record("Patches incomplete");
+            if (_updates.Refusal is { } refusal) log("DLL MOD patch refused / " + refusal);
+            throw new InvalidDataException($"DLL Mod patches incomplete (BaseLib {baseLib}/315, reward={reward}, QuickRestart {quick}/4). Restart Mod Lab.");
+        }
+        log("DLL MOD ready BaseLib targets=316 QuickRestart targets=4");
+    }
+
+    internal (int BaseLib, bool Reward, int QuickRestart) LogPatchCounts(Assembly game, Action<string> log)
+    {
         var harmony = _harmony!.GetType("HarmonyLib.Harmony", true)!;
         var patches = (IEnumerable)harmony.GetMethod("GetAllPatchedMethods", Static)!.Invoke(null, null)!;
         var info = harmony.GetMethod("GetPatchInfo", Static)!;
-        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var target in patches)
+        int baseLib = 0, quick = 0;
+        bool reward = false;
+        foreach (MethodBase target in patches)
         {
             var patch = info.Invoke(null, new[] { target });
             if (patch == null) continue;
             foreach (string owner in (IEnumerable)patch.GetType().GetProperty("Owners")!.GetValue(patch)!)
-                counts[owner] = counts.GetValueOrDefault(owner) + 1;
+            {
+                if (owner == "QuickRestart") quick++;
+                if (owner != "BaseLib") continue;
+                // ModelDb.Init adds NRewardButton._Ready after the initial 315.
+                if (target.Module.Assembly == game && target.MetadataToken == 0x06008bab)
+                    reward = true;
+                else baseLib++;
+            }
         }
-        if (_updates!.Refusal != null || counts.GetValueOrDefault("BaseLib") != 315 || counts.GetValueOrDefault("QuickRestart") != 4)
-        {
-            record("Patches incomplete");
-            if (_updates.Refusal is { } refusal) log("DLL MOD patch refused / " + refusal);
-            throw new InvalidDataException($"DLL Mod patches incomplete (BaseLib {counts.GetValueOrDefault("BaseLib")}/315, QuickRestart {counts.GetValueOrDefault("QuickRestart")}/4). Restart Mod Lab.");
-        }
-        log("DLL MOD ready BaseLib targets=315 QuickRestart targets=4");
+        log($"DLL MOD targets BaseLib={baseLib}/315 reward={reward} QuickRestart={quick}/4");
+        return (baseLib, reward, quick);
     }
 
     private static Type Find(Assembly game, string type) => game.GetType("MegaCrit.Sts2.Core.Modding." + type, true)!;

@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
@@ -23,10 +22,13 @@ internal sealed class HarmonyUpdates : IDisposable
     private readonly Dictionary<MethodBase, MethodInfo> _pending = new();
     private readonly int _thread = Environment.CurrentManagedThreadId;
     private int _batches;
+    private readonly Action<string>? _log;
+    private int _redirects;
     internal string? Refusal { get; private set; }
 
-    internal HarmonyUpdates(Assembly harmony, MethodInfo? scenePostfix = null)
+    internal HarmonyUpdates(Assembly harmony, MethodInfo? scenePostfix = null, Action<string>? log = null)
     {
+        _log = log;
         if (!MetadataUpdater.IsSupported)
             throw new NotSupportedException("Mono metadata updates are unavailable.");
         _hooks = harmony.GetType("HarmonyLib.HostDetour", throwOnError: true)!;
@@ -112,7 +114,20 @@ internal sealed class HarmonyUpdates : IDisposable
         updates.Check(method);
         var original = Original(method).Method;
         if (_batches != 0) _pending[original] = target;
-        else updates.Redirect(new[] { (original, MethodDetour.FunctionPointer(target)) });
+        else
+        {
+            updates.Redirect(new[] { (original, MethodDetour.FunctionPointer(target)) });
+            Progress(1);
+        }
+    }
+
+    // Redirects include re-patches. Only Harmony's final owner counts certify the pair.
+    private void Progress(int count)
+    {
+        int previous = _redirects;
+        _redirects += count;
+        if (previous == 0 || previous / 64 != _redirects / 64)
+            _log?.Invoke($"DLL MOD redirects applied={_redirects}");
     }
 
     private void Batch(bool start)
@@ -124,7 +139,10 @@ internal sealed class HarmonyUpdates : IDisposable
         var pending = _pending.ToArray();
         _pending.Clear();
         foreach (var group in pending.GroupBy(pair => pair.Key.Module.Assembly))
+        {
             _targets[group.Key].Redirect(group.Select(pair => (pair.Key, MethodDetour.FunctionPointer(pair.Value))).ToArray());
+            Progress(group.Count());
+        }
     }
 
     private (MethodBase Method, MethodBody? Body) Original(MethodBase method)

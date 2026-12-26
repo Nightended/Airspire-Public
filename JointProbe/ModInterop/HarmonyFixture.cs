@@ -17,7 +17,13 @@ public static class Arithmetic
     public static int Sum(int value, Offset offset) => value + offset.Value;
 }
 
-public sealed class Offset
+// Exercise the same visibility and virtual dispatch as the adapted Reward getter.
+public abstract class OffsetBase
 {
-    public int Value => 4;
+    protected internal abstract int Value { get; }
+}
+
+public sealed class Offset : OffsetBase
+{
+    protected internal override int Value => 4;
 }

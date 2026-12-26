@@ -114,7 +114,9 @@ QuickRestart/QuickRestart.pck
 
 已核对的 DLL 是 BaseLib 3.4.10 发布 DLL（SHA-256 `584832b77ca07ddd103dddae0030faec793df8504c4c0e43932ead6210c91487`），以及上述 QuickRestart 2.0.0 本地编译 DLL（SHA-256 `6ceeb0e389c79b136c0fcdb188da16076a17af61f25319284765e3d3f24a84af`）。预检入口仍可检查其他候选版本。
 
-使用同一构建的 `Airspire-Harmony.bin` 运行下方探针，探针通过后彻底退出并重开 Mod Lab。在 **本地 Mod** 选择 **BaseLib 3.4.10 + QuickRestart 2.0.0**，点 **用于下次启动**。原版 ModManager 会处理两份清单和资源，再依次初始化 BaseLib 和 QuickRestart。成功时 `Airspire-Code.txt` 应出现 `DLL MOD ready BaseLib targets=315 QuickRestart targets=4`。失败后重开应用可回到默认的「关闭」。
+使用同一构建的 `Airspire-Harmony.bin` 运行下方探针，探针通过后彻底退出并重开 Mod Lab。在 **本地 Mod** 选择 **BaseLib 3.4.10 + QuickRestart 2.0.0**，点 **用于下次启动**。原版 ModManager 会处理两份清单和资源，再依次初始化 BaseLib 和 QuickRestart。成功时 `Airspire-Code.txt` 应出现 `DLL MOD ready BaseLib targets=316 QuickRestart targets=4`。失败后重开应用可回到默认的「关闭」。
+
+M2.19.5 在 Mod Lab 的已校验副本中为 Harmony 生成的方法调整受保护成员的可见性，保留原版启动路径。更新游戏或 Mod 时需重新核对生成方法的成员引用和同程序集重写链。日志中的 `redirects applied` 包含重复替换。模型注册完成后应看到 `DLL MOD scroll setup complete`，随后检查 BaseLib 初始 315 个目标、模型初始化追加的 `NRewardButton._Ready` 和 QuickRestart 的 4 个目标。房间重载仍需单独实测。
 
 Windows 已用真实 DLL 和合成 PCK 验证原版 ModManager 加载顺序、挂载与补丁数。对应 Mod 资源包、iOS 游戏内初始化和暂停菜单房间重载仍待真机验证。
 
