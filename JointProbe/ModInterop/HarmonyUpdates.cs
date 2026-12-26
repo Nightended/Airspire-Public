@@ -21,6 +21,59 @@ internal sealed class HarmonyUpdates : IDisposable
     private readonly Dictionary<(Module, int, Type?), (MethodBase Method, MethodBody? Body)> _originals = new();
     private readonly Dictionary<MethodBase, MethodInfo> _pending = new();
     private readonly int _thread = Environment.CurrentManagedThreadId;
+    // Only opt in known post-model UI targets. Never postpone ModelDb or save hooks.
+    private readonly Dictionary<MethodBase, MethodInfo> _deferred = new();
+    private readonly Queue<(string Name, Action Run)> _initializers = new();
+    private readonly HashSet<MethodBase> _afterModels = new();
+    private bool _flushing, _ready;
+
+    internal void AfterModels(string name, Action run)
+    {
+        CheckThread();
+        if (_ready || _flushing) throw new InvalidOperationException("Late model initializer");
+        _initializers.Enqueue((name, run));
+    }
+
+    internal void AfterModels(MethodBase method)
+    {
+        CheckThread();
+        if (_ready || _flushing || !_targets.ContainsKey(method.Module.Assembly))
+            throw new InvalidOperationException("Invalid deferred target");
+        _afterModels.Add(method);
+    }
+
+    internal bool ModelsApplied => _ready && Refusal == null;
+    internal void ModelsReady()
+    {
+        CheckThread();
+        if (_ready) return;
+        if (_flushing || _batches != 0 || Refusal != null)
+            throw new InvalidOperationException("Unsafe deferred patch flush: " + Refusal);
+        _flushing = true;
+        try
+        {
+            _log?.Invoke($"DLL MOD deferred initializers={_initializers.Count} redirects={_deferred.Count}");
+            while (_initializers.TryPeek(out var item))
+            {
+                _log?.Invoke("DLL MOD initializing " + item.Name);
+                item.Run();
+                _initializers.Dequeue();
+            }
+            if (_batches != 0 || Refusal != null) throw new InvalidOperationException("Incomplete initializer");
+            if (_deferred.Count != _afterModels.Count)
+                throw new InvalidOperationException("Missing expected deferred UI patch");
+            _afterModels.Clear();
+            Batch(true);
+            foreach (var entry in _deferred) _pending[entry.Key] = entry.Value;
+            Batch(false);
+            _deferred.Clear();
+            _ready = true;
+            _log?.Invoke("DLL MOD deferred complete");
+        }
+        catch (Exception e) { Refusal ??= e.GetBaseException().Message; throw; }
+        finally { _flushing = false; }
+    }
+
     private int _batches;
     private readonly Action<string>? _log;
     private int _redirects;
@@ -152,7 +205,8 @@ internal sealed class HarmonyUpdates : IDisposable
             throw new NotSupportedException("Harmony did not provide a callable replacement method.");
         updates.Check(method);
         var original = Original(method).Method;
-        if (_batches != 0) _pending[original] = target;
+        if (_afterModels.Contains(original)) _deferred[original] = target;
+        else if (_batches != 0) _pending[original] = target;
         else
         {
             updates.Redirect(new[] { (original, MethodDetour.FunctionPointer(target)) });
@@ -219,5 +273,8 @@ internal sealed class HarmonyUpdates : IDisposable
         _targets.Clear();
         _pending.Clear();
         _originals.Clear();
+        _afterModels.Clear();
+        _initializers.Clear();
+        _deferred.Clear();
     }
 }

@@ -25,7 +25,7 @@ internal sealed class DllModLaunch
     private readonly string _directory;
     private HarmonyUpdates? _updates;
     private Assembly? _harmony;
-    private MethodInfo? _initializeScroll;
+    private int ExpectedQuick => _modules.Length == 2 ? 4 : 0;
 
     private DllModLaunch(StagedModule[] modules, string directory)
     {
@@ -42,15 +42,16 @@ internal sealed class DllModLaunch
         else File.Delete(ProofFile);
     }
 
-    internal static DllModLaunch Prepare(string docs, Dictionary<string, byte[]> images, Action<string> log)
+    internal static DllModLaunch Prepare(string docs, Dictionary<string, byte[]> images, Action<string> log, bool includeQuickRestart)
     {
         if (!Host.ModLabEnabled || !MetadataUpdater.IsSupported || System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled ||
             !File.Exists(ProofFile) || File.ReadAllText(ProofFile) != ProofIdentity)
             throw new InvalidDataException("Run this build's Harmony probe successfully, then restart Mod Lab.");
         images["0Harmony"] = CodeProbe.Read(Path.Combine(docs, HarmonyName), 2331136, HarmonySha);
         var modules = DllModAudit.ReadPair(DllModAudit.PairPath(ProjectSettings.GlobalizePath("user://")));
-        PatchGame(images["sts2"]);
-        log("DLL MOD prepared BaseLib 3.4.10 and QuickRestart 2.0.0");
+        if (!includeQuickRestart) modules = modules.Where(m => m.Id == "BaseLib").ToArray();
+        PatchGame(images["sts2"], includeQuickRestart);
+        log("DLL MOD prepared BaseLib 3.4.10" + (includeQuickRestart ? " and QuickRestart 2.0.0" : ""));
         return Stage(modules);
     }
 
@@ -91,7 +92,7 @@ internal sealed class DllModLaunch
     }
 
     // The caller holds the verified v0.115.0 image after Airspire's normal iOS edits.
-    internal static void PatchGame(byte[] image)
+    internal static void PatchGame(byte[] image, bool includeQuickRestart = true)
     {
         MarkDebug(image, 0xa19e5b);
         // Opt-in only: keep --nomods in the process arguments; this one loader may proceed.
@@ -102,7 +103,7 @@ internal sealed class DllModLaunch
         Replace(image, 0x10ad64, "7eed160004252d0326162a28e15000062a", "172a00000000000000000000000000002a");
         // Mod loading is local; replace the optional Workshop query with Task.CompletedTask.
         Replace(image, 0x430355, "28b5500006", "28fd0d000a");
-        AllowGeneratedCalls(image);
+        AllowGeneratedCalls(image, includeQuickRestart);
     }
 
     private static int Row(PEReader pe, MetadataReader md, TableIndex table, int id)
@@ -113,7 +114,7 @@ internal sealed class DllModLaunch
 
     // Mono 9 checks Family even for Cecil wrappers with IgnoresAccessChecksTo.
     // Include the pinned pair's direct fields, generated wrappers and overrides.
-    private static void AllowGeneratedCalls(byte[] image)
+    private static void AllowGeneratedCalls(byte[] image, bool includeQuickRestart)
     {
         using var pe = new PEReader(new MemoryStream(image, false));
         var md = pe.GetMetadataReader();
@@ -144,13 +145,16 @@ internal sealed class DllModLaunch
             0x2e27, 0x31ce, 0x31db, 0x31dd, 0x33d4);
         // The portable QuickRestart DLL directly uses these two private fields
         // from another assembly when it creates and enables the pause button.
-        foreach (var (id, owner, name) in new[] {
-            (0x2a01, "NPauseMenu", "_runState"), (0x2a07, "NPauseMenuButton", "_hsv") })
+        if (includeQuickRestart)
         {
-            var field = md.GetFieldDefinition(MetadataTokens.FieldDefinitionHandle(id));
-            if (md.GetString(field.Name) != name || md.GetString(md.GetTypeDefinition(field.GetDeclaringType()).Name) != owner)
-                throw new InvalidDataException("Unexpected QuickRestart field " + name);
-            Replace(image, Row(pe, md, TableIndex.Field, id), "0100", "0600");
+            var pauseFields = new[] { (0x2a01, "NPauseMenu", "_runState"), (0x2a07, "NPauseMenuButton", "_hsv") };
+            foreach (var (id, owner, name) in pauseFields)
+            {
+                var field = md.GetFieldDefinition(MetadataTokens.FieldDefinitionHandle(id));
+                if (md.GetString(field.Name) != name || md.GetString(md.GetTypeDefinition(field.GetDeclaringType()).Name) != owner)
+                    throw new InvalidDataException("Unexpected QuickRestart field " + name);
+                Replace(image, Row(pe, md, TableIndex.Field, id), "0100", "0600");
+            }
         }
         Grant(TableIndex.MethodDef,
             0x10be, 0x10ca, 0x184d, 0x184e, 0x1916, 0x1928, 0x1982, 0x19d7, 0x19eb, 0x1a51,
@@ -271,6 +275,7 @@ internal sealed class DllModLaunch
     // The portable DLL registers these scripts, but its PCK contains assets only.
     internal void AddScriptPaths(HashSet<string> paths)
     {
+        if (_modules.Length == 1) return;
         foreach (string path in new[] { "res://HoldProgressIndicator.cs", "res://MainFile.cs", "res://NConfigKeybind.cs" })
             if (Godot.FileAccess.FileExists(path) || !paths.Add(path))
                 throw new InvalidDataException("QuickRestart script conflict " + path);
@@ -305,18 +310,23 @@ internal sealed class DllModLaunch
         var assemblies = _modules.Select(mod => scope.LoadFromAssemblyPath(
             Path.Combine(_directory, mod.Id, mod.Id + ".dll"))).ToArray();
         var conversion = assemblies[0].GetType("BaseLib.Patches.UI.SceneConversionPatch", true)!.GetMethod("Postfix", Static)!;
-        _initializeScroll = assemblies[0].GetType("BaseLib.Patches.UI.ScrollCharSelectPatch", true)!
+        var initializeScroll = assemblies[0].GetType("BaseLib.Patches.UI.ScrollCharSelectPatch", true)!
             .GetMethod("cctor", Static) ?? throw new MissingMethodException("BaseLib scroll setup");
         log("DLL MOD protected calls prepared / scroll setup deferred");
         _updates = new HarmonyUpdates(_harmony, conversion, log);
         _updates.Register(game, gameImage);
+        _updates.AfterModels("BaseLib.ScrollCharSelect", () => initializeScroll.Invoke(null, null));
+        if (assemblies.Length == 2)
+            _updates.AfterModels(game.GetType("MegaCrit.Sts2.Core.Nodes.Screens.PauseMenu.NPauseMenu", true)!
+                .GetMethod("_Ready", BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly)
+                ?? throw new MissingMethodException("Pause menu ready"));
         for (int i = 0; i < assemblies.Length; i++)
         {
             _updates.Register(assemblies[i], _modules[i].Image);
             _modules[i] = new StagedModule(_modules[i].Id, Array.Empty<byte>());
         }
         // BaseLib registers its own scripts from its initializer; QuickRestart does not.
-        Godot.Bridge.ScriptManagerBridge.LookupScriptsInAssembly(assemblies[1]);
+        if (assemblies.Length == 2) Godot.Bridge.ScriptManagerBridge.LookupScriptsInAssembly(assemblies[1]);
 
         var manager = Find(game, "ModManager");
         var fileIo = Activator.CreateInstance(Find(game, "ModManagerFileIo"));
@@ -330,7 +340,7 @@ internal sealed class DllModLaunch
             scan.Invoke(null, new[] { Path.Combine(_directory, mod.Id), source, null });
             log("DLL MOD queued " + mod.Id);
         }
-        if (mods.Count != _modules.Length) throw new InvalidDataException("Original ModManager did not discover the complete DLL pair.");
+        if (mods.Count != _modules.Length) throw new InvalidDataException("Original ModManager did not discover all selected DLLs.");
     }
 
     internal void Observe(Func<long> footprint, Func<long> available) =>
@@ -348,10 +358,7 @@ internal sealed class DllModLaunch
 
     internal void ModelsReady(Action<string> log)
     {
-        if (_initializeScroll == null) return;
-        _initializeScroll.Invoke(null, null);
-        _initializeScroll = null;
-        log("DLL MOD scroll setup complete");
+        _updates!.ModelsReady();
     }
 
     internal void VerifyLoaded(Assembly game, Action<string> log, Action<string> record)
@@ -371,13 +378,13 @@ internal sealed class DllModLaunch
             throw new InvalidDataException("DLL Mod initialization incomplete. Restart Mod Lab.");
         }
         var (baseLib, reward, quick) = LogPatchCounts(game, log);
-        if (_updates!.Refusal != null || baseLib != 315 || !reward || quick != 4)
+        if (!_updates!.ModelsApplied || baseLib != 315 || !reward || quick != ExpectedQuick)
         {
             record("Patches incomplete");
             if (_updates.Refusal is { } refusal) log("DLL MOD patch refused / " + refusal);
-            throw new InvalidDataException($"DLL Mod patches incomplete (BaseLib {baseLib}/315, reward={reward}, QuickRestart {quick}/4). Restart Mod Lab.");
+            throw new InvalidDataException($"DLL Mod patches incomplete (BaseLib {baseLib}/315, reward={reward}, QuickRestart {quick}/{ExpectedQuick}). Restart Mod Lab.");
         }
-        log("DLL MOD ready BaseLib targets=316 QuickRestart targets=4");
+        log($"DLL MOD ready BaseLib targets=316 QuickRestart targets={quick}");
     }
 
     internal (int BaseLib, bool Reward, int QuickRestart) LogPatchCounts(Assembly game, Action<string> log)
@@ -401,7 +408,7 @@ internal sealed class DllModLaunch
                 else baseLib++;
             }
         }
-        log($"DLL MOD targets BaseLib={baseLib}/315 reward={reward} QuickRestart={quick}/4");
+        log($"DLL MOD targets BaseLib={baseLib}/315 reward={reward} QuickRestart={quick}/{ExpectedQuick}");
         return (baseLib, reward, quick);
     }
 

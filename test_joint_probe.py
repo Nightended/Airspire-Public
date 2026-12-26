@@ -234,6 +234,7 @@ test "$(cat editor)" = fixture
         dashboard = (godot / "LauncherDashboard.cs").read_text(encoding="utf-8")
         self.assertEqual((godot / "airspire-launcher-banner.jpg").read_bytes(),
                          (joint.HERE / "airspire-launcher-banner.jpg").read_bytes())
+        self.assertTrue((godot / "FrameRecorder.cs").is_file())
         self.assertTrue((godot / "RoundNode.cs").is_file())
         self.assertTrue((godot / "RoundTrip.cs").is_file())
         self.assertTrue((godot / "InputCheck.cs").is_file())
@@ -247,6 +248,7 @@ test "$(cat editor)" = fixture
         self.assertTrue((ios / "MonoEntry.cs").is_file())
         self.assertTrue((ios / "Unified.cs").is_file())
         self.assertTrue((ios / "FirstBoot.cs").is_file())
+        self.assertTrue((ios / "BuiltinRestart.cs").is_file())
         self.assertTrue((ios / "UnlockAllCommand.cs").is_file())
         self.assertTrue((ios / "ModelOrder.cs").is_file())
         self.assertTrue((godot / "BootLogger.cs").is_file())

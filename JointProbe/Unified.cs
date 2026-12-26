@@ -68,7 +68,7 @@ internal static partial class CodeProbe
 #endif
 
     internal static Type Identity(string docs, string sdk, Action<string> log, bool interpreterBoot = false, int ordinaryLimit = 2,
-        bool loadDllPair = false)
+        bool loadDllPair = false, bool includeQuickRestart = true)
     {
         var api = typeof(Node).Assembly;
         CheckBridge();
@@ -92,7 +92,7 @@ internal static partial class CodeProbe
         files.Remove(Api);
 #if AIRSPIRE_HARMONY_PROOF
         var gameImage = files[Game];
-        if (loadDllPair && interpreterBoot) dllModLaunch = DllModLaunch.Prepare(docs, files, log);
+        if (loadDllPair && interpreterBoot) dllModLaunch = DllModLaunch.Prepare(docs, files, log, includeQuickRestart);
         else if (loadDllPair) throw new InvalidDataException("DLL Mod runtime requires the iOS Mod Lab.");
 #else
         if (loadDllPair) throw new InvalidDataException("DLL Mod runtime requires the iOS Mod Lab.");

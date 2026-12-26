@@ -174,7 +174,7 @@ def samples(work, generated, offline=False):
 
 
 def stage_host(work, ios):
-    for name in ("Sample.cs", "Host.cs", "MonoEntry.cs", "Unified.cs", "FirstBoot.cs", "UnlockAllCommand.cs", "ModelOrder.cs", "PreloadTrace.cs", "CodeProbe.cs", "GameCheck.cs", "BindCheck.cs"):
+    for name in ("Sample.cs", "Host.cs", "MonoEntry.cs", "Unified.cs", "FirstBoot.cs", "BuiltinRestart.cs", "UnlockAllCommand.cs", "ModelOrder.cs", "PreloadTrace.cs", "CodeProbe.cs", "GameCheck.cs", "BindCheck.cs"):
         shutil.copyfile(HERE / name, ios / ("Program.cs" if name == "Host.cs" else name))
     shutil.copyfile(work / "Lab.cs", ios / "Lab.cs")
     shutil.copyfile(HERE / "BindingCheck.cs", ios / "BindingCheck.cs")
@@ -271,7 +271,7 @@ def stage_godot(work, src):
         with settings.open("a", encoding="utf8") as cfg:
             cfg.write('\n[gui]\ntheme/custom_font="res://airspire_launcher_font.res"\n')
             cfg.write("\n[Fmod]\nGeneral/is_live_update_enabled=false\n")
-    for name in ("ManagedProbe.cs", "LauncherDashboard.cs", "airspire-launcher-banner.jpg", "LaunchProfiles.cs", "LauncherLanguage.cs", "TouchAssist.cs", "TouchConfirmation.cs", "DiagnosticZip.cs", "LocalMods.cs", "DllModAudit.cs", "ModTextures.cs", "MenuOverlay.cs", "OverlayCache.cs", "ParticlePlan.cs", "MenuWarmup.cs", "BootLogger.cs", "ResourceTrace.cs", "RoundNode.cs", "RoundTrip.cs", "InputCheck.cs", "SaveZip.cs", "NativeLab.gd", "PackCheck.gd", "AssetLab.gd", "HostCheck.gd"):
+    for name in ("ManagedProbe.cs", "FrameRecorder.cs", "LauncherDashboard.cs", "airspire-launcher-banner.jpg", "LaunchProfiles.cs", "LauncherLanguage.cs", "TouchAssist.cs", "TouchConfirmation.cs", "DiagnosticZip.cs", "LocalMods.cs", "DllModAudit.cs", "ModTextures.cs", "MenuOverlay.cs", "OverlayCache.cs", "ParticlePlan.cs", "MenuWarmup.cs", "BootLogger.cs", "ResourceTrace.cs", "RoundNode.cs", "RoundTrip.cs", "InputCheck.cs", "SaveZip.cs", "NativeLab.gd", "PackCheck.gd", "AssetLab.gd", "HostCheck.gd"):
         shutil.copyfile(HERE / name, src / name)
     shutil.copyfile(work / "Lab.cs", src / "Lab.cs")
     project = src / "AirspireManagedProbe.csproj"

@@ -124,9 +124,9 @@ internal static partial class CodeProbe
         log("BOOT verifying dependencies");
         bool interpreterBoot = OS.HasFeature("ios");
         int ordinaryLimit = parent.PreloadRequestLimit;
-        if (parent.DllModPairSelected) parent.RecordModStage("Checking DLL pair");
-        var game = Identity(docs,sdk,log,interpreterBoot,ordinaryLimit,parent.DllModPairSelected).Assembly;
-        if (parent.DllModPairSelected) parent.RecordModStage("DLL pair staged");
+        if (parent.BaseLibSelected) parent.RecordModStage("Checking DLL selection");
+        var game = Identity(docs,sdk,log,interpreterBoot,ordinaryLimit,parent.BaseLibSelected,parent.DllModPairSelected).Assembly;
+        if (parent.BaseLibSelected) parent.RecordModStage("DLL selection staged");
 #if AIRSPIRE_HARMONY_PROOF
         dllModLaunch?.Observe(parent.BootFootprint, parent.BootAvailable);
 #endif
@@ -251,7 +251,7 @@ internal static partial class CodeProbe
             if (main is CanvasItem canvas && !canvas.IsVisibleInTree()) return false;
 #if AIRSPIRE_HARMONY_PROOF
             dllModLaunch?.VerifyLoaded(game, log, parent.RecordModStage);
-            if (dllModLaunch != null) parent.RecordModStage("DLL pair verified");
+            if (dllModLaunch != null) parent.RecordModStage("DLL selection verified");
 #endif
             if (steamActive.GetValue(null) is not false) throw new InvalidDataException("STEAM ACTIVE AT MENU");
             if (parent.TakeUnlockAllRequest())
@@ -286,6 +286,8 @@ internal static partial class CodeProbe
                 parent.LogPreload($"PRELOAD run/act/room enabled ordinaryLimit={ordinaryLimit}");
             }
             else parent.LogPreload($"PRELOAD policy enabled={preload.GetValue(null)} warning={parent.BootMemoryWarning}");
+            if (parent.BuiltinRestart)
+                BuiltinRestart.Attach(parent.GetTree(), game, parent.ChineseRestart, parent.RestartTrace);
             if (interpreterBoot) parent.PlayState = () => ReadPlayState(game);
             log("PLATFORM Steam inactive at menu");
             if (interpreterBoot) parent.CheckMenuEffects(main);

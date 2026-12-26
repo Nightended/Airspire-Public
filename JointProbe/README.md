@@ -145,6 +145,17 @@ Build 16.1 的 Release 宿主关闭了元数据更新。重复复制 Harmony 文
 3. 在可重载的单人战斗中改变生命值，打开暂停菜单，使用 QuickRestart 按钮。检查坐标、房间和生命值是否恢复到进入战斗时的状态。
 4. 重开应用，关闭模组，确认原版入口仍可用。无需删除原有存档。
 
+### M2.19.8 单人重载、独立选择和性能对照
+
+参考 Android [暂停菜单重载](https://github.com/ModinMobileSTS/sts2-android-compat/blob/0e0fe31d9c6921148444fd933a1447fbc2172e85/STS2AndroidPortCompat/Patches/QuickRestartPatches.cs)与[延迟队列](https://github.com/ModinMobileSTS/sts2-android-compat/blob/0e0fe31d9c6921148444fd933a1447fbc2172e85/STS2AndroidPortCompat/Patches/DeferredModPatchQueue.cs)的设计。iOS 通过暂停菜单节点接入游戏自身的存档接口，内置功能不依赖 Harmony。
+
+- 设置 → 操作 → 内置快速重启默认开启。只在单人可续档的暂停菜单中提供，读取本局最近自动存档，放弃保存点之后的操作。开启外部 QuickRestart 时只使用外部按钮。
+- 使用原组合 ZIP，两个 DLL 仍在导入时一起校验。新构建启用 DLL 前先验证 Harmony 并重开。选择 QuickRestart 会勾选 BaseLib，取消 BaseLib 会取消 QuickRestart。点「用于下次启动」生效。重开默认关闭，允许手动勾选上次组合。
+- 模型就绪后按顺序执行 BaseLib 滚动选择初始化和已登记的暂停菜单方法替换。重复方法保留最后一次替换。队列异常或缺少预期目标会阻止进入游戏。日志应出现一次 `DLL MOD deferred complete`，BaseLib 单开预期为 316 和 0，组合预期为 316 和 4。未开放任意 DLL。
+- 设置 → 系统 → 记录帧率与性能默认关闭，可与右上角 HUD 独立使用。两个新开关均可存入启动预设。保持画质和帧率上限一致，分三次冷启动，关闭纹理模组，分别选择关闭、仅 BaseLib、完整组合。比较相同战斗的多个稳定窗口，并验证重载前后的房间坐标与血量。
+- 在日志查看器「帧率与性能」或导出的 `boot.tsv` 查看 `frames`。每约 5 秒记录主循环帧间隔，切换战斗状态或挂起时提前结算，排除后台时间。比较 `combat=True` 的完整窗口。P95/P99、最大间隔单位为微秒，`slow50` 为至少 50 毫秒的帧数，GC 各代计数是窗口增量，内存单位为字节。该采样不测 GPU 呈现时间，不能直接推断单个补丁耗时。
+
+
 
 Mod Lab 可以独立测试 Harmony 的方法替换。提取 [Lib.Harmony 2.4.2](https://www.nuget.org/packages/Lib.Harmony/2.4.2) 的 `lib/net9.0/0Harmony.dll`，用本地工具生成探针输入：
 

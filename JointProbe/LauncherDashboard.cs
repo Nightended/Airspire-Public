@@ -323,6 +323,8 @@ public partial class ManagedProbe
         AddChoice(controls, "Reader", Array.ConvertAll(scales, scale => scale + "%"),
             () => Array.IndexOf(scales, _displayOptions.ReaderScale), i => _displayOptions with { ReaderScale = scales[i] },
             () => _displayOptions.TouchAssist);
+        SettingSwitch(controls, "Built-in quick restart", o => o.BuiltinRestart, (o,b) => o with { BuiltinRestart = b });
+        SettingsHint(controls, "Single-player pause menu. External QuickRestart takes priority.");
         AddPresetLink(controls);
 
         var saves = SettingsGroup(LauncherSettings.Saves, "Save management");
@@ -369,6 +371,8 @@ public partial class ManagedProbe
         _launchOptions.AddThemeConstantOverride("h_separation", 10);
         _launchOptions.AddThemeConstantOverride("v_separation", 4);
         system.AddChild(_launchOptions);
+        SettingSwitch(system, "Record frame performance", o => o.RecordFrames, (o,b) => o with { RecordFrames = b });
+        SettingsHint(system, "Record FPS, frame times, memory and GC every 5 seconds in the boot log.");
         AddPresetLink(system);
         HomeAction(system, "Log viewer", ShowLogs);
     }
@@ -379,7 +383,7 @@ public partial class ManagedProbe
         var dialog = new AcceptDialog { Title = L("Log viewer"), OkButtonText = L("Close") };
         var body = LauncherColumn();
         var filters = new OptionButton { CustomMinimumSize = new Vector2(0, 44) };
-        foreach (var label in new[] { "Recent events", "Resource events", "Mods", "Warnings", "Launch timings" })
+        foreach (var label in new[] { "Recent events", "Resource events", "Mods", "Warnings", "Launch timings", "Frame performance" })
             filters.AddItem(L(label));
         body.AddChild(filters);
         body.AddChild(DashboardLabel(L("Last 60 matching events · local time"), 14, MutedColor));

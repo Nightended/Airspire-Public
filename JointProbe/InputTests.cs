@@ -81,8 +81,19 @@ internal static class InputTests
             stamp + "PRELOAD QUEUE active id=1 name=\"PRIVATE-SESSION\" waiting=2 pending=3 inFlight=1 finalizing=0 " +
             "vfxPending=0 vfxActive=False loaded=12 activeObservedMs=0 waitObservedMs=5 completed=False footprintBytes=200 availableBytes=300\n" +
             stamp + "ENGINE /PRIVATE-PATH\n";
+        var frames = new List<string>();
+        var recorder = new FrameRecorder("base+textures", frames.Add, () => 111, () => 222);
+        for (ulong i = 0; i <= 100; i++) recorder.Tick(i * 50000, true);
+        recorder.Suspend();
+        recorder.Tick(90000000, false);
+        recorder.Tick(90040000, false);
+        recorder.Suspend();
+        if (frames.Count != 2 || !frames[0].Contains("fps=20.0 p95Us=50000 p99Us=50000 maxUs=50000 slow50=100") ||
+            !frames[1].Contains("combat=False frames=1 elapsedUs=40000 fps=25.0"))
+            throw new Exception("Incorrect frame window or background time counted");
+        bootText += stamp + frames[0] + "\n" + stamp + frames[0] + " PRIVATE\n";
         File.WriteAllText(boot, bootText);
-        if (DiagnosticZip.Preview(folder, 0).Contains("PRIVATE") ||
+        if (!DiagnosticZip.Preview(folder, 5).Contains("fps=20.0") || DiagnosticZip.Preview(folder, 0).Contains("PRIVATE") ||
             !DiagnosticZip.Preview(folder, 1).Contains("queue") || DiagnosticZip.Preview(folder, 2) != "")
             throw new Exception("Unexpected diagnostic preview");
         File.WriteAllText(memory, "BOOT unix_seconds footprint_bytes available_bytes\n" +
@@ -102,6 +113,7 @@ internal static class InputTests
             string counters = Read("memory.tsv");
             if (zip.Entries.Count != 2 || report.Contains("PRIVATE") || counters.Contains("1767225600") ||
                 !report.Contains("0\tverify\telapsedMs=321") || !report.Contains("viewport=1920x1440") ||
+                !report.Contains("frames\tmode=base+textures combat=True") || !report.Contains("availableBytes=222") ||
                 !report.Contains("queue\tphase=active id=1 waiting=2") ||
                 !counters.Contains("500\tprocess\tfootprintBytes=10240 availableBytes=8192") ||
                 !counters.Contains("500\tengine\tmetalBytes=4096"))

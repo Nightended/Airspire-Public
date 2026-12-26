@@ -243,7 +243,7 @@ public partial class ManagedProbe : Control
             ShowHomeStatus(L("Restart Mod Lab before starting the game."));
             return;
         }
-        if (DllModPairSelected && !HasCurrentProof())
+        if (BaseLibSelected && !HasCurrentProof())
         {
             ShowHomeStatus(L("Run this build's Harmony probe successfully, then restart Mod Lab."));
             return;
@@ -293,8 +293,13 @@ public partial class ManagedProbe : Control
     private string _modMessage = "";
     private readonly System.Collections.Generic.List<string> _textureMods = new();
     private string _launchMod;
-    private bool HasMods => DllModPairSelected || _textureMods.Count != 0;
+    private bool HasMods => BaseLibSelected || _textureMods.Count != 0;
+    private const string BaseOnly = "BaseLib";
     public bool DllModPairSelected => ModLab && _launchMod == DllModAudit.PairName;
+    public bool BaseLibSelected => ModLab && (_launchMod == BaseOnly || DllModPairSelected);
+    public bool BuiltinRestart => _displayOptions.BuiltinRestart && !DllModPairSelected;
+    public bool ChineseRestart => _language.IsChinese;
+    public void RestartTrace(string message) => _bootLog.Milestone(message);
     private int _modLabState;
     private bool ModLab => _modLabState == 1;
 
@@ -373,7 +378,7 @@ public partial class ManagedProbe : Control
     {
         if (!HasMods) return L("Off");
         var labels = _textureMods.ConvertAll(name => name[..^21]);
-        if (DllModPairSelected) labels.Insert(0, DllModAudit.PairTitle);
+        if (BaseLibSelected) labels.Insert(0, DllModPairSelected ? DllModAudit.PairTitle : "BaseLib 3.4.10");
         return string.Join(" + ", labels);
     }
 
@@ -390,7 +395,7 @@ public partial class ManagedProbe : Control
             {
                 _lastModStage = DateTime.UtcNow.ToString("u") + "  " + LaunchModLabel();
                 var selected = new System.Collections.Generic.List<string>(_textureMods);
-                if (DllModPairSelected) selected.Add(DllModAudit.PairName);
+                if (BaseLibSelected) selected.Add(_launchMod);
                 File.WriteAllLines(path + ".selection.tmp", selected);
                 File.Move(path + ".selection.tmp", path + ".selection", true);
             }
@@ -443,7 +448,7 @@ public partial class ManagedProbe : Control
         _noBackground.ButtonPressed, _warm.ButtonPressed, StagedPreload, PreloadRequestLimit, _performanceHudToggle.ButtonPressed,
         _displayOptions.Layout, _displayOptions.NativeGraphics, _displayOptions.TouchAssist, _displayOptions.ReaderScale,
         _displayOptions.Snapshots, _displayOptions.ConfirmCards, _displayOptions.ConfirmRelics, _displayOptions.CardGestures,
-        _displayOptions.PowerSaving, _displayOptions.HighFps);
+        _displayOptions.PowerSaving, _displayOptions.HighFps, _displayOptions.BuiltinRestart, _displayOptions.RecordFrames);
 
     private string LaunchConfigurationLabel() => L("Config") + " " + ProfileName(_launchProfiles.Active) +
         (ReadLaunchOptions() == _launchProfiles.Active.Options ? "" : L(" (edited)"));
@@ -712,12 +717,13 @@ public partial class ManagedProbe : Control
         var page = new AcceptDialog { Title = L("Local Mods"), OkButtonText = L("Close") };
         var content = LauncherColumn();
         var choices = new System.Collections.Generic.List<(string Id, CheckBox Box)>();
-        void Choice(string id, string text, bool selected)
+        CheckBox Choice(string id, string text, bool selected)
         {
             var box = new CheckBox { Text = text, ButtonPressed = selected, CustomMinimumSize = new Vector2(0,44),
                 TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis };
             choices.Add((id, box));
             content.AddChild(box);
+            return box;
         }
         content.AddChild(DashboardLabel(L("Mods use the separate Mod Lab saves."), 15));
         var status = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
@@ -732,7 +738,10 @@ public partial class ManagedProbe : Control
         {
             if (OS.HasFeature("ios") && System.IO.File.Exists(DllModAudit.PairPath(root)))
             {
-                Choice(DllModAudit.PairName, DllModAudit.PairTitle, DllModPairSelected);
+                var library = Choice(BaseOnly, "BaseLib 3.4.10", BaseLibSelected);
+                var restart = Choice(DllModAudit.PairName, "QuickRestart 2.0.0", DllModPairSelected);
+                library.Toggled += on => { if (!on) restart.ButtonPressed = false; };
+                restart.Toggled += on => { if (on) library.ButtonPressed = true; };
                 content.AddChild(DashboardLabel(L("QuickRestart requires BaseLib and a successful Harmony probe."), 14, MutedColor));
             }
             foreach (string name in LocalMods.Installed(root))
@@ -775,15 +784,16 @@ public partial class ManagedProbe : Control
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { status.Text = L("Record unavailable"); }
         AddActionButton(content, "Use for next launch", () => {
             var selected = choices.FindAll(x => x.Box.ButtonPressed);
-            var textures = selected.FindAll(x => x.Id != DllModAudit.PairName).ConvertAll(x => x.Id);
+            var textures = selected.FindAll(x => x.Id != DllModAudit.PairName && x.Id != BaseOnly).ConvertAll(x => x.Id);
             try { LocalMods.CheckSelection(root, textures); }
             catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
             { status.Text = L("Check texture conflicts or package limits.") + "\n" + ex.Message; return; }
-            _launchMod = selected.Exists(x => x.Id == DllModAudit.PairName) ? DllModAudit.PairName : null;
+            _launchMod = selected.Exists(x => x.Id == DllModAudit.PairName) ? DllModAudit.PairName :
+                selected.Exists(x => x.Id == BaseOnly) ? BaseOnly : null;
             _textureMods.Clear();
             _textureMods.AddRange(textures);
             status.Text = L("Next launch Mod") + "   " + LaunchModLabel();
-            if (DllModPairSelected) status.Text += "\n" + L("Experimental DLL launch requires a successful Harmony probe for this build.");
+            if (BaseLibSelected) status.Text += "\n" + L("Experimental DLL launch requires a successful Harmony probe for this build.");
             ShowHomeStatus();
         });
         void PickMod(string name)
@@ -1245,6 +1255,8 @@ public partial class ManagedProbe : Control
     }
 
     private Label _performanceHud;
+    private FrameRecorder _frames;
+    private bool _suspended;
     private ulong _nextPerformanceHud;
 
     private void AttachPerformanceHud(CanvasLayer layer)
@@ -1284,7 +1296,7 @@ public partial class ManagedProbe : Control
         EndTrace();
         RestoreLauncherOrientation();
         WatchStartup = null;
-        if ((DllModPairSelected || _unlockExecuting) && _bootStatus != null) GetTree().Paused = true;
+        if ((BaseLibSelected || _unlockExecuting) && _bootStatus != null) GetTree().Paused = true;
         _bootLog?.Milestone("BOOT FAILURE");
         _bootLog?.Write(error.ToString());
         string message = L("BOOT STOP") + "   " + _language.Detail(error.Message) + "\nAirspire-Boot.txt / Airspire-Code.txt";
@@ -1562,6 +1574,11 @@ public partial class ManagedProbe : Control
 
     public override void _Notification(int what)
     {
+        if (what == NotificationApplicationPaused || what == NotificationApplicationResumed)
+        {
+            _suspended = what == NotificationApplicationPaused;
+            _frames?.Suspend();
+        }
         if (what == NotificationApplicationResumed && _status != null && _bootLog == null &&
             _scan == null && _pickerPath == null && _localOperation == null && !_packAttempted) ShowHomeStatus();
         if (_bootLog == null || _footprint == IntPtr.Zero) return;
@@ -1579,6 +1596,7 @@ public partial class ManagedProbe : Control
     public Func<string> PlayState;
     private ulong _nextPlaySample, _lastPlayTick;
     private string _lastPlayState;
+    private bool _inCombat;
     private CheckButton _preload, _delayDraw, _noParticles, _noBackground, _warm, _performanceHudToggle;
     private OptionButton _preloadLimit;
     private ResourceTrace _resources;
@@ -1791,6 +1809,7 @@ public partial class ManagedProbe : Control
         }
         UpdatePower();
         UpdatePerformanceHud();
+        if (!_suspended) _frames?.Tick(Time.GetTicksUsec(), _inCombat);
         if (BootVerified && _bootLog != null && _bootLog.TakeTestQuitRequest() && OS.HasFeature("ios"))
         {
             if (_bootLog.SaveError)
@@ -1828,6 +1847,7 @@ public partial class ManagedProbe : Control
                 try
                 {
                     string state=PlayState();
+                    _inCombat = state.Contains("combat=True", StringComparison.Ordinal);
                     if (state!=_lastPlayState || slow)
                     {
                         string detail=slow ? $" availableBytes={BootAvailable()} {_bootLog.RecentAssetMiss()}" : "";
@@ -1839,6 +1859,7 @@ public partial class ManagedProbe : Control
                 {
                     if (_lastPlayState!="unavailable") _bootLog.Play("PLAY unavailable "+e.GetType().Name);
                     _lastPlayState="unavailable";
+                    _inCombat = false;
                     _nextPlaySample=now+5000;
                 }
             }
@@ -1898,6 +1919,12 @@ public partial class ManagedProbe : Control
                     _lastInteraction = Time.GetTicksMsec();
                     _governorActive = _displayOptions.PowerSaving || _performanceHud != null;
                     UpdatePower();
+                    if (_displayOptions.RecordFrames)
+                    {
+                        string mode = DllModPairSelected ? "pair" : BaseLibSelected ? "base" : "off";
+                        if (_textureMods.Count > 0) mode += "+textures";
+                        _frames = new FrameRecorder(mode, _bootLog.Play, BootFootprint, BootAvailable);
+                    }
                     _bootLog.Write("MENU first observation returned");
                 }
                 else
