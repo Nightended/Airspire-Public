@@ -112,8 +112,7 @@ internal sealed class DllModLaunch
     }
 
     // Mono 9 checks Family even for Cecil wrappers with IgnoresAccessChecksTo.
-    // Grant the assembly alternative only to protected members directly referenced
-    // by the pinned pair's generated wrappers and their same-module overrides.
+    // Include the pinned pair's direct fields, generated wrappers and overrides.
     private static void AllowGeneratedCalls(byte[] image)
     {
         using var pe = new PEReader(new MemoryStream(image, false));
@@ -139,6 +138,20 @@ internal sealed class DllModLaunch
             }
         }
         Grant(TableIndex.Field, 0x0932, 0x32b0, 0x3683, 0x3689, 0x368a, 0x36b0);
+        // Direct references in BaseLib, including NSubmenu._stack and
+        // NClickableControl._isEnabled, are absent from generated wrappers.
+        Grant(TableIndex.Field, 0x16a6, 0x16a8, 0x180b, 0x2beb, 0x2e24, 0x2e26,
+            0x2e27, 0x31ce, 0x31db, 0x31dd, 0x33d4);
+        // The portable QuickRestart DLL directly uses these two private fields
+        // from another assembly when it creates and enables the pause button.
+        foreach (var (id, owner, name) in new[] {
+            (0x2a01, "NPauseMenu", "_runState"), (0x2a07, "NPauseMenuButton", "_hsv") })
+        {
+            var field = md.GetFieldDefinition(MetadataTokens.FieldDefinitionHandle(id));
+            if (md.GetString(field.Name) != name || md.GetString(md.GetTypeDefinition(field.GetDeclaringType()).Name) != owner)
+                throw new InvalidDataException("Unexpected QuickRestart field " + name);
+            Replace(image, Row(pe, md, TableIndex.Field, id), "0100", "0600");
+        }
         Grant(TableIndex.MethodDef,
             0x10be, 0x10ca, 0x184d, 0x184e, 0x1916, 0x1928, 0x1982, 0x19d7, 0x19eb, 0x1a51,
             0x1a5c, 0x1a73, 0x1a7f, 0x1a95, 0x1ada, 0x1b07, 0x1b08, 0x1b37, 0x1b5f, 0x1c48,
@@ -191,8 +204,60 @@ internal sealed class DllModLaunch
             Replace(image, Row(pe, md, TableIndex.Field, field), "3100", "1100");
     }
 
-    private static void MarkDebug(byte[] image, int offset) =>
-        Replace(image, offset, "080100020000000000", "080100070100000000");
+    // Roslyn interns attribute blobs. DebuggableAttribute shares its value
+    // with SavedProperty(SaveIfNotTypeDefault). Change only its own row.
+    private static void MarkDebug(byte[] image, int offset)
+    {
+        using var pe = new PEReader(new MemoryStream(image, false));
+        var md = pe.GetMetadataReader();
+        var headers = pe.PEHeaders;
+        int metadata = headers.MetadataStartOffset;
+        int heap = metadata + md.GetHeapMetadataOffset(HeapIndex.Blob);
+        int size = md.GetHeapSize(HeapIndex.Blob);
+        int end = heap + size;
+        var handle = md.GetAssemblyDefinition().GetCustomAttributes().Single(h =>
+        {
+            var ctor = md.GetCustomAttribute(h).Constructor;
+            if (ctor.Kind != HandleKind.MemberReference) return false;
+            var parent = md.GetMemberReference((MemberReferenceHandle)ctor).Parent;
+            if (parent.Kind != HandleKind.TypeReference) return false;
+            var type = md.GetTypeReference((TypeReferenceHandle)parent);
+            return md.StringComparer.Equals(type.Namespace, "System.Diagnostics") &&
+                   md.StringComparer.Equals(type.Name, "DebuggableAttribute");
+        });
+        int old = MetadataTokens.GetHeapOffset(md.GetCustomAttribute(handle).Value);
+        int index = Row(pe, md, TableIndex.CustomAttribute, MetadataTokens.GetRowNumber(handle))
+                    + md.GetTableRowSize(TableIndex.CustomAttribute) - 4;
+        int Read(int pos) => BinaryPrimitives.ReadInt32LittleEndian(image.AsSpan(pos, 4));
+        void Write(int pos, int value) => BinaryPrimitives.WriteInt32LittleEndian(image.AsSpan(pos, 4), value);
+        // Both pinned PEs end their metadata with #Blob, followed by CodeView,
+        // PDB checksum and an empty reproducible-build marker. Retire only the
+        // marker on the modified copy; the two data pointers and all RVAs stay put.
+        const int entry = 28;
+        int blobHeader = metadata + 0x5c;
+        int directory = headers.PEHeaderStartOffset +
+            (headers.PEHeader!.Magic == PEMagic.PE32Plus ? 112 : 96) + 6 * 8;
+        int metadataSize = headers.CorHeaderStartOffset + 12;
+        var debug = pe.ReadDebugDirectory();
+        if (size <= ushort.MaxValue || Read(index) != old || heap + old != offset ||
+            !image.AsSpan(offset, 9).SequenceEqual(Convert.FromHexString("080100020000000000")) ||
+            Read(blobHeader) != heap - metadata || Read(blobHeader + 4) != size ||
+            !image.AsSpan(blobHeader + 8, 6).SequenceEqual("#Blob\0"u8) ||
+            metadata + Read(metadataSize) != end || Read(directory + 4) != 3 * entry ||
+            !headers.TryGetDirectoryOffset(headers.PEHeader.DebugTableDirectory, out int start) || start != end ||
+            debug.Length != 3 || debug[0].Type != DebugDirectoryEntryType.CodeView ||
+            debug[1].Type != DebugDirectoryEntryType.PdbChecksum ||
+            debug[2].Type != DebugDirectoryEntryType.Reproducible || debug[2].DataSize != 0)
+            throw new InvalidDataException("Unexpected Mod Lab debug metadata layout.");
+        Array.Copy(image, end, image, end + entry, 2 * entry);
+        Write(directory, Read(directory) + entry);
+        Write(directory + 4, 2 * entry);
+        image.AsSpan(end, entry).Clear();
+        Convert.FromHexString("080100070100000000").CopyTo(image, end);
+        Write(blobHeader + 4, size + 12);
+        Write(metadataSize, Read(metadataSize) + 12);
+        Write(index, size);
+    }
 
     private static void Replace(byte[] image, int offset, string before, string after)
     {
@@ -203,9 +268,37 @@ internal sealed class DllModLaunch
         changed.CopyTo(image, offset);
     }
 
+    // The portable DLL registers these scripts, but its PCK contains assets only.
+    internal void AddScriptPaths(HashSet<string> paths)
+    {
+        foreach (string path in new[] { "res://HoldProgressIndicator.cs", "res://MainFile.cs", "res://NConfigKeybind.cs" })
+            if (Godot.FileAccess.FileExists(path) || !paths.Add(path))
+                throw new InvalidDataException("QuickRestart script conflict " + path);
+    }
+
+    private static void VerifySaveConditions(Assembly game, Action<string> log)
+    {
+        var attribute = game.GetType("MegaCrit.Sts2.Core.Saves.Runs.SavedPropertyAttribute", true)!;
+        var field = attribute.GetField("defaultBehaviour", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!;
+        void Check(string model, string property)
+        {
+            var type = game.GetType("MegaCrit.Sts2.Core.Models." + model, true)!;
+            var member = type.GetProperty(property, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)!;
+            var value = member.GetCustomAttribute(attribute, inherit: false);
+            if (value == null || Convert.ToInt32(field.GetValue(value)) != 2)
+                throw new InvalidDataException("Invalid save condition for " + model + "." + property);
+        }
+        Check("RelicModel", "IsWax");
+        Check("RelicModel", "IsMelted");
+        Check("Relics.JossPaper", "CardsExhausted");
+        Check("Cards.MadScience", "TinkerTimeRider");
+        log("DLL MOD save conditions verified 4/4");
+    }
+
     internal void Install(AssemblyLoadContext scope, Assembly game, byte[] gameImage, Action<string> log)
     {
         using var reflection = scope.EnterContextualReflection();
+        VerifySaveConditions(game, log);
         HarmonyProof.CheckSharedStateReferences(scope, log);
         AppContext.SetData("MonoMod.DMDType", "cecil");
         _harmony = scope.LoadFromAssemblyName(new AssemblyName("0Harmony"));

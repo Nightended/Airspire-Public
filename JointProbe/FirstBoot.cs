@@ -57,6 +57,9 @@ internal static partial class CodeProbe
                 throw new InvalidDataException("SCRIPT CONFLICT " + path);
         }
         if (!paths.Contains("res://src/Core/Nodes/NGame.cs")) throw new InvalidDataException("NO ROOT SCRIPT");
+#if AIRSPIRE_HARMONY_PROOF
+        dllModLaunch?.AddScriptPaths(paths);
+#endif
         string dir = Directory.CreateTempSubdirectory("AirspireBoot").FullName;
         string stub = Path.Combine(dir, "binding.txt"), pack = Path.Combine(dir, "bindings.pck");
         File.WriteAllText(stub, "// External script resource. Code lives in the verified assembly.\n");

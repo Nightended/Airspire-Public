@@ -136,6 +136,15 @@ Build 16.1 的 Release 宿主关闭了元数据更新。重复复制 Harmony 文
 
 验证前先关闭所有模组。若未通过，查看 Airspire-Code.txt 中的 HARMONY runtime 行，记录 config、debug、supported、compiled 和后续报错。配置正确时应看到 config=True、debug=True、supported=True、compiled=False，仍需合成补丁验证通过。验证通过后从应用切换器彻底关闭再打开，确认模组页显示当前构建和系统已通过验证，再勾选 DLL 组合。仅因运行时能力不足而中止的检查不会占用原版启动机会。
 
+### M2.19.7 存档与重载回归
+
+沿用 M2.19.6 的桥接文件和组合包。修改热更新标志时，程序集的调试属性应使用独立的元数据值。原有共享值还用于四个存档属性，必须保持为 `SaveIfNotTypeDefault`。Mod Lab 会在加载时检查这些属性，成功时写入 `DLL MOD save conditions verified 4/4`。
+
+1. 使用独立 Mod 测试档，打开设置中的 BaseLib 配置页并返回。检查没有字段访问异常。
+2. 用铁甲战士开局，进入起始事件和第一场战斗。确认保存本局成功，日志没有 `Invalid condition passed!`。
+3. 在可重载的单人战斗中改变生命值，打开暂停菜单，使用 QuickRestart 按钮。检查坐标、房间和生命值是否恢复到进入战斗时的状态。
+4. 重开应用，关闭模组，确认原版入口仍可用。无需删除原有存档。
+
 
 Mod Lab 可以独立测试 Harmony 的方法替换。提取 [Lib.Harmony 2.4.2](https://www.nuget.org/packages/Lib.Harmony/2.4.2) 的 `lib/net9.0/0Harmony.dll`，用本地工具生成探针输入：
 
