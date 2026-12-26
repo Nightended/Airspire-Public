@@ -185,6 +185,7 @@ internal sealed class LauncherLanguage
         ["Restart Mod Lab before the Harmony proof."] = "请彻底退出并重新打开 Mod Lab，再运行 Harmony 验证。",
         ["Prove Harmony interpreter"] = "验证 Harmony 解释器",
         ["Place Airspire-Harmony.bin in the Mod Lab folder."] = "请将 Airspire-Harmony.bin 放入 Mod Lab 的应用目录。",
+        ["HARMONY BLOCKED / Replace Airspire-Harmony.bin with this build's version."] = "请用本次构建配套的 Airspire-Harmony.bin 替换旧文件，再点验证。无需重新导入模组。",
         ["Restart Mod Lab before starting the game."] = "启动游戏前请彻底退出再打开 Mod Lab。",
         ["HARMONY BLOCKED / Mono metadata updates unavailable"] = "当前运行时无法更新 Mono 元数据。请关闭 DLL 模组并导出 Airspire-Code.txt，重复导入文件无效。",
         ["HARMONY BLOCKED / Expected the iOS interpreter"] = "Harmony 未启动：运行模式不符合 iOS 解释器预期。",

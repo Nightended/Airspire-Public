@@ -14,6 +14,12 @@ public static class Arithmetic
     public static int AfterUpdate() => 11;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
+    public static int BatchBefore(int input) => input - 1;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static int BatchAfter(int input) => input + 1;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public static int Sum(int value, Offset offset) => value + offset.Value;
 }
 

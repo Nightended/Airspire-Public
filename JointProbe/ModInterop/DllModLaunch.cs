@@ -217,7 +217,11 @@ internal sealed class DllModLaunch
         log("DLL MOD protected calls prepared / scroll setup deferred");
         _updates = new HarmonyUpdates(_harmony, conversion, log);
         _updates.Register(game, gameImage);
-        for (int i = 0; i < assemblies.Length; i++) _updates.Register(assemblies[i], _modules[i].Image);
+        for (int i = 0; i < assemblies.Length; i++)
+        {
+            _updates.Register(assemblies[i], _modules[i].Image);
+            _modules[i] = new StagedModule(_modules[i].Id, Array.Empty<byte>());
+        }
         // BaseLib registers its own scripts from its initializer; QuickRestart does not.
         Godot.Bridge.ScriptManagerBridge.LookupScriptsInAssembly(assemblies[1]);
 
@@ -234,6 +238,19 @@ internal sealed class DllModLaunch
             log("DLL MOD queued " + mod.Id);
         }
         if (mods.Count != _modules.Length) throw new InvalidDataException("Original ModManager did not discover the complete DLL pair.");
+    }
+
+    internal void Observe(Func<long> footprint, Func<long> available) =>
+        _updates!.Observe(footprint, available);
+
+    internal void BeforeMenu(Assembly game, Action<string> log)
+    {
+        _updates!.Trace("tree-ready");
+        // The menu can run out of memory before the final ownership check.
+        // An early snapshot is diagnostic only and never authorizes modded play.
+        try { LogPatchCounts(game, log); }
+        catch (Exception ex) { log("DLL MOD early counts unavailable " + ex.GetType().Name); }
+        _updates.Reclaim();
     }
 
     internal void ModelsReady(Action<string> log)

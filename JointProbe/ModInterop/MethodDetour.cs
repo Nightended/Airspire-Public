@@ -22,6 +22,8 @@ internal sealed class MethodDetour : IDisposable
     private readonly MetadataReader _baseline;
     private readonly Guid _moduleId;
     private int _generation;
+    internal int Generation => _generation;
+    internal long UpdateBytes { get; private set; }
     private Guid _previousUpdate;
     private int _strings, _userStrings, _blobs, _guids, _signatureRows;
 
@@ -29,7 +31,8 @@ internal sealed class MethodDetour : IDisposable
     internal MethodDetour(Assembly assembly, byte[] image)
     {
         _assembly = assembly;
-        _pe = new PEReader(new MemoryStream(image, writable: false));
+        // No IL is read from the original PE. Keep the metadata snapshot only.
+        _pe = new PEReader(new MemoryStream(image, writable: false), PEStreamOptions.PrefetchMetadata);
         _baseline = _pe.GetMetadataReader();
         _moduleId = _baseline.GetGuid(_baseline.GetModuleDefinition().Mvid);
         if (assembly.ManifestModule.ModuleVersionId != _moduleId)
@@ -163,6 +166,7 @@ internal sealed class MethodDetour : IDisposable
         MetadataUpdater.ApplyUpdate(_assembly, delta.ToArray(), il.ToArray(), ReadOnlySpan<byte>.Empty);
 
         _generation = generation;
+        UpdateBytes += delta.Count + il.Count;
         _signatureRows = signatureRows;
         _previousUpdate = update;
         _strings += root.Sizes.HeapSizes[(int)HeapIndex.String]; // As Roslyn's deltas: this heap is joined unaligned, the others aligned.

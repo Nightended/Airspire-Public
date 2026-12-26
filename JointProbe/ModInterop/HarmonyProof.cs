@@ -55,9 +55,18 @@ internal static class HarmonyProof
         var before = arithmetic.GetMethod("BeforeUpdate")!;
         var after = arithmetic.GetMethod("AfterUpdate")!;
         if ((int)before.Invoke(null, null)! != 7) throw new InvalidDataException("Unexpected update baseline.");
-        log("HARMONY PROOF applying direct synthetic update");
-        updates.Redirect(new (MethodBase, IntPtr)[] { (before, MethodDetour.FunctionPointer(after)) });
-        if ((int)before.Invoke(null, null)! != 11) throw new InvalidDataException("Direct metadata update failed.");
+        var second = arithmetic.GetMethod("BatchBefore")!;
+        int ReadSecond() => (int)second.Invoke(null, new object[] { 20 })!;
+        if (ReadSecond() != 19) throw new InvalidDataException("Unexpected batch baseline.");
+        log("HARMONY PROOF applying two synthetic redirects in one update");
+        int generation = updates.Generation;
+        updates.Redirect(new (MethodBase, IntPtr)[] {
+            (second, MethodDetour.FunctionPointer(arithmetic.GetMethod("BatchAfter")!)),
+            (before, MethodDetour.FunctionPointer(after))
+        });
+        if (updates.Generation != generation + 1 || (int)before.Invoke(null, null)! != 11 || ReadSecond() != 21)
+            throw new InvalidDataException("Batched metadata update failed.");
+        log("HARMONY PROOF batch passed methods=2 updates=1");
         log("HARMONY PROOF direct update passed 7 -> 11");
         CheckSharedStateReferences(scope, log);
         using var harmonyFile = new MemoryStream(harmonyBytes, writable: false);

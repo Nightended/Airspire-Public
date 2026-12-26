@@ -116,7 +116,9 @@ QuickRestart/QuickRestart.pck
 
 使用同一构建的 `Airspire-Harmony.bin` 运行下方探针，探针通过后彻底退出并重开 Mod Lab。在 **本地 Mod** 选择 **BaseLib 3.4.10 + QuickRestart 2.0.0**，点 **用于下次启动**。原版 ModManager 会处理两份清单和资源，再依次初始化 BaseLib 和 QuickRestart。成功时 `Airspire-Code.txt` 应出现 `DLL MOD ready BaseLib targets=316 QuickRestart targets=4`。失败后重开应用可回到默认的「关闭」。
 
-M2.19.5 在 Mod Lab 的已校验副本中为 Harmony 生成的方法调整受保护成员的可见性，保留原版启动路径。更新游戏或 Mod 时需重新核对生成方法的成员引用和同程序集重写链。日志中的 `redirects applied` 包含重复替换。模型注册完成后应看到 `DLL MOD scroll setup complete`，随后检查 BaseLib 初始 315 个目标、模型初始化追加的 `NRewardButton._Ready` 和 QuickRestart 的 4 个目标。房间重载仍需单独实测。
+M2.19.5 在 Mod Lab 的已校验副本中为 Harmony 生成的方法调整受保护成员的可见性，保留原版启动路径。更新游戏或 Mod 时需重新核对生成方法的成员引用和同程序集重写链。模型注册完成后应看到 `DLL MOD scroll setup complete`，随后检查 BaseLib 初始 315 个目标、模型初始化追加的 `NRewardButton._Ready` 和 QuickRestart 的 4 个目标。房间重载仍需单独实测。
+
+M2.19.6 需替换旧的 `Airspire-Harmony.bin` 并重新验证，已导入的模组组合包可继续使用。桥接文件将 BaseLib 的处理器循环纳入批处理，按程序集发布每个方法的最后一次替换。探针检查同一次更新中的两种方法签名。查看 `Airspire-Code.txt` 中的 `DLL MOD phase=`，比较生成期间、批量提交前后及菜单预加载前的耗时、托管内存、进程占用和剩余内存。`generated` 统计生成程序集，`redirects` 统计提交的重定向，`updates` 是三个程序集的累计元数据更新次数（含注册检查）。这些数字与最终按所有者核验的目标数含义不同。
 
 Windows 已用真实 DLL 和合成 PCK 验证原版 ModManager 加载顺序、挂载与补丁数。对应 Mod 资源包、iOS 游戏内初始化和暂停菜单房间重载仍待真机验证。
 

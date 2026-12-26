@@ -121,7 +121,12 @@ internal static class HarmonyRewrite
             && m.Parameters.Count > 0 && m.Parameters[0].ParameterType.FullName == "System.Reflection.Assembly").ToArray();
         if (batched.Length != 3 || batched.Any(m => m.IsStatic || m.ReturnType.FullName != "System.Void"))
             throw new InvalidOperationException("Unexpected PatchAll, PatchAllUncategorized or PatchCategory overloads.");
-        foreach (var method in batched)
+        // BaseLib 3.4.10 drives the processors via DoIf<(Type, PatchClassProcessor)>
+        // instead of Harmony.PatchAll. Scope batching to that closed generic call.
+        var loop = module.GetType("HarmonyLib.CollectionExtensions").Methods.Single(m =>
+            m.Name == "DoIf" && m.GenericParameters.Count == 1 && m.Parameters.Count == 3 &&
+            m.IsStatic && m.ReturnType.FullName == "System.Void" && !m.Body.HasExceptionHandlers);
+        foreach (var method in batched.Append(loop))
         {
             il = method.Body.GetILProcessor();
             var start = method.Body.Instructions[0];
@@ -131,14 +136,45 @@ internal static class HarmonyRewrite
                 exit.OpCode = OpCodes.Leave;
                 exit.Operand = end;
             }
+            VariableDefinition? inScope = null;
+            var enter = il.Create(OpCodes.Nop);
+            if (method == loop)
+            {
+                var tuple = new TypeReference("System", "ValueTuple`2", module, module.TypeSystem.CoreLibrary, true);
+                tuple.GenericParameters.Add(new GenericParameter(tuple));
+                tuple.GenericParameters.Add(new GenericParameter(tuple));
+                var processors = tuple.MakeGenericInstanceType(
+                    new TypeReference("System", "Type", module, module.TypeSystem.CoreLibrary),
+                    module.GetType("HarmonyLib.PatchClassProcessor"));
+                var getType = module.GetMemberReferences().OfType<MethodReference>().First(m =>
+                    m.DeclaringType.FullName == "System.Type" && m.Name == "GetTypeFromHandle");
+                inScope = new VariableDefinition(module.TypeSystem.Boolean);
+                method.Body.Variables.Add(inScope);
+                il.InsertBefore(start, il.Create(OpCodes.Ldtoken, loop.GenericParameters[0]));
+                il.InsertBefore(start, il.Create(OpCodes.Call, getType));
+                il.InsertBefore(start, il.Create(OpCodes.Ldtoken, processors));
+                il.InsertBefore(start, il.Create(OpCodes.Call, getType));
+                il.InsertBefore(start, il.Create(OpCodes.Ceq));
+                il.InsertBefore(start, il.Create(OpCodes.Dup));
+                il.InsertBefore(start, il.Create(OpCodes.Stloc, inScope));
+                il.InsertBefore(start, il.Create(OpCodes.Brfalse, enter));
+            }
             il.InsertBefore(start, il.Create(OpCodes.Ldsfld, batch));
             il.InsertBefore(start, il.Create(OpCodes.Ldc_I4_1));
             il.InsertBefore(start, il.Create(OpCodes.Callvirt, signal));
-            var handler = il.Create(OpCodes.Ldsfld, batch);
+            il.InsertBefore(start, enter);
+            var handler = il.Create(OpCodes.Nop);
+            var finish = il.Create(OpCodes.Endfinally);
             il.Append(handler);
+            if (inScope != null)
+            {
+                il.Emit(OpCodes.Ldloc, inScope);
+                il.Emit(OpCodes.Brfalse, finish);
+            }
+            il.Emit(OpCodes.Ldsfld, batch);
             il.Append(il.Create(OpCodes.Ldc_I4_0));
             il.Append(il.Create(OpCodes.Callvirt, signal));
-            il.Append(il.Create(OpCodes.Endfinally));
+            il.Append(finish);
             il.Append(end);
             method.Body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Finally)
             {

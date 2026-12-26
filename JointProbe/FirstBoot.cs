@@ -124,6 +124,9 @@ internal static partial class CodeProbe
         if (parent.DllModPairSelected) parent.RecordModStage("Checking DLL pair");
         var game = Identity(docs,sdk,log,interpreterBoot,ordinaryLimit,parent.DllModPairSelected).Assembly;
         if (parent.DllModPairSelected) parent.RecordModStage("DLL pair staged");
+#if AIRSPIRE_HARMONY_PROOF
+        dllModLaunch?.Observe(parent.BootFootprint, parent.BootAvailable);
+#endif
         GD.Print("Airspire startup: PrewarmJit " + (interpreterBoot ? "skipped (verified)" : "unchanged"));
         var steamActive = CheckOffline(game,log);
         var checkModels = ModelOrder.Prepare(game,log);
@@ -170,6 +173,9 @@ internal static partial class CodeProbe
         }
         finally { if (gameNode.GetParent() == null) gameNode.Free(); }
         if (!gameNode.IsInsideTree() || !gameNode.IsNodeReady()) throw new InvalidDataException("GAME NOT READY");
+#if AIRSPIRE_HARMONY_PROOF
+        dllModLaunch?.BeforeMenu(game, log);
+#endif
         parent.AttachTouchAssist(gameNode);
         var task = startup.GetValue(gameNode) as Task ?? throw new InvalidDataException("STARTUP TASK");
         log("BOOT ready / watching GameStartupComplete");

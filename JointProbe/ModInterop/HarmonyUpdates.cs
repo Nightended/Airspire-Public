@@ -24,6 +24,10 @@ internal sealed class HarmonyUpdates : IDisposable
     private int _batches;
     private readonly Action<string>? _log;
     private int _redirects;
+    private int _generated;
+    private long _generatedBytes;
+    private long _start;
+    private Func<long>? _footprint, _available;
     internal string? Refusal { get; private set; }
 
     internal HarmonyUpdates(Assembly harmony, MethodInfo? scenePostfix = null, Action<string>? log = null)
@@ -85,10 +89,45 @@ internal sealed class HarmonyUpdates : IDisposable
             using var image = new MemoryStream();
             stream.CopyTo(image);
             image.Position = 0;
-            return _scope.LoadFromStream(image);
+            return LoadGeneratedAssembly(image);
         }
         stream.Position = 0;
+        _generatedBytes += stream.Length;
+        if (++_generated % 64 == 0) Trace("generating");
         return _scope.LoadFromStream(stream);
+    }
+
+    internal void Observe(Func<long> footprint, Func<long> available)
+    {
+        _footprint = footprint;
+        _available = available;
+        _start = Environment.TickCount64;
+        Trace("registered");
+    }
+
+    internal void Trace(string phase)
+    {
+        if (_footprint == null || _log == null) return;
+        int generations = 0;
+        long bytes = 0;
+        foreach (var target in _targets.Values)
+        {
+            generations += target.Generation;
+            bytes += target.UpdateBytes;
+        }
+        _log($"DLL MOD phase={phase} ms={Environment.TickCount64 - _start} generated={_generated} generatedBytes={_generatedBytes} pending={_pending.Count} redirects={_redirects} updates={generations} deltaBytes={bytes} managedBytes={GC.GetTotalMemory(false)} footprintBytes={_footprint()} availableBytes={_available!()}");
+    }
+
+    internal void Reclaim()
+    {
+        CheckThread();
+        if (_batches != 0 || _pending.Count != 0)
+            throw new InvalidOperationException("Unfinished Harmony batch at menu preload.");
+        // One collection after the synchronous initializer has unwound. Never
+        // wait for finalizers on the Godot thread or clear live method bodies.
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
+        Trace("pre-menu");
+        _footprint = _available = null;
     }
 
     private MethodInfo? RouteCompiledPostfix(MethodBase method, object patches)
@@ -133,16 +172,31 @@ internal sealed class HarmonyUpdates : IDisposable
     private void Batch(bool start)
     {
         CheckThread();
-        if (start) { _batches++; return; }
+        if (start)
+        {
+            if (++_batches == 1) Trace("batch-start");
+            return;
+        }
         if (_batches == 0) throw new InvalidOperationException("Unbalanced Harmony update batch.");
         if (--_batches != 0 || _pending.Count == 0) return;
-        var pending = _pending.ToArray();
-        _pending.Clear();
-        foreach (var group in pending.GroupBy(pair => pair.Key.Module.Assembly))
+        Trace("batch-flush");
+        try
         {
-            _targets[group.Key].Redirect(group.Select(pair => (pair.Key, MethodDetour.FunctionPointer(pair.Value))).ToArray());
-            Progress(group.Count());
+            foreach (var group in _pending.GroupBy(pair => pair.Key.Module.Assembly))
+            {
+                var redirects = group.Select(pair => (pair.Key, MethodDetour.FunctionPointer(pair.Value))).ToArray();
+                _targets[group.Key].Redirect(redirects);
+                Progress(redirects.Length);
+            }
         }
+        catch (Exception e)
+        {
+            Refusal ??= e.Message;
+            _log?.Invoke("DLL MOD batch failed " + e.GetType().Name);
+            throw;
+        }
+        finally { _pending.Clear(); }
+        Trace("batch-end");
     }
 
     private (MethodBase Method, MethodBody? Body) Original(MethodBase method)
