@@ -299,6 +299,7 @@ public partial class ManagedProbe : Control
     private const string BaseOnly = "BaseLib";
     public bool DllModPairSelected => ModLab && _launchMod == DllModAudit.PairName;
     public bool BaseLibSelected => ModLab && (_launchMod == BaseOnly || DllModPairSelected);
+    public bool RecordSceneCosts => _displayOptions.RecordFrames && BaseLibSelected;
     public bool FastBaseLib => _displayOptions.FastBaseLib;
     public bool BuiltinRestart => _displayOptions.BuiltinRestart && !DllModPairSelected;
     public bool ChineseRestart => _language.IsChinese;
@@ -461,7 +462,7 @@ public partial class ManagedProbe : Control
         _noBackground.ButtonPressed, _warm.ButtonPressed, StagedPreload, PreloadRequestLimit, _performanceHudToggle.ButtonPressed,
         _displayOptions.Layout, _displayOptions.NativeGraphics, _displayOptions.TouchAssist, _displayOptions.ReaderScale,
         _displayOptions.Snapshots, _displayOptions.ConfirmCards, _displayOptions.ConfirmRelics, _displayOptions.CardGestures,
-        _displayOptions.PowerSaving, _displayOptions.HighFps, _displayOptions.BuiltinRestart, _displayOptions.RecordFrames, _displayOptions.FastBaseLib, _displayOptions.RoomMemory);
+        _displayOptions.PowerSaving, _displayOptions.HighFps, _displayOptions.BuiltinRestart, _displayOptions.RecordFrames, _displayOptions.FastBaseLib, _displayOptions.ExtraAstc, _displayOptions.SparkPool, _displayOptions.RoomMemory);
 
     private string LaunchConfigurationLabel() => L("Config") + " " + ProfileName(_launchProfiles.Active) +
         (ReadLaunchOptions() == _launchProfiles.Active.Options ? "" : L(" (edited)"));
@@ -1240,7 +1241,7 @@ public partial class ManagedProbe : Control
             }
             _bootLog.Write($"DISPLAY iPhone landscape window={size} confirmed={size.X > size.Y}");
         }
-        using (var work=MenuOverlay.Build(_documents,_bootLog.Write,_noParticles.ButtonPressed,_noBackground.ButtonPressed,_warm.ButtonPressed))
+        using (var work=MenuOverlay.Build(_documents,_bootLog.Write,_noParticles.ButtonPressed,_noBackground.ButtonPressed,_warm.ButtonPressed,_displayOptions.ExtraAstc))
             while (work.MoveNext()) yield return work.Current;
         if (ModLab && _textureMods.Count > 0)
         {
@@ -2060,6 +2061,7 @@ public partial class ManagedProbe : Control
 
     public override void _ExitTree()
     {
+        _combatResources?.Dispose();
         RestoreLauncherOrientation();
         if (GodotObject.IsInstanceValid(_performanceHud)) _performanceHud.QueueFree();
         _performanceHud=null;

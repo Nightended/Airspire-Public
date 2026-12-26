@@ -206,6 +206,10 @@ internal static class InputTests
             !frames[1].Contains("combat=False frames=1 elapsedUs=40000 fps=25.0"))
             throw new Exception("Incorrect frame window or background time counted");
         bootText += stamp + frames[0] + "\n" + stamp + frames[0] + " PRIVATE\n";
+        bootText += stamp + "ROOM phase=entered seq=1 floor=8 pressure=2 footprint=900 available=100 managed=30 delta=-40 managedDelta=5 priorAlive8=1 major=2 nodes=8 orphans=0 resources=10 textureBytes=9\n" +
+            stamp + "VFX spark stored=3 reused=1\n" +
+            stamp + "PATCH BaseLib.SceneConversion mainCalls=4 totalUs=400 maxUs=200\n" +
+            stamp + "ROOM phase=PRIVATE\n" + stamp + frames[0].Split(" mainAllocated=")[0] + "\n";
         File.WriteAllText(boot, bootText);
         if (!DiagnosticZip.Preview(folder, 5).Contains("fps=20.0") || DiagnosticZip.Preview(folder, 0).Contains("PRIVATE") ||
             !DiagnosticZip.Preview(folder, 1).Contains("queue") || DiagnosticZip.Preview(folder, 2) != "")
@@ -228,6 +232,8 @@ internal static class InputTests
             if (zip.Entries.Count != 2 || report.Contains("PRIVATE") || counters.Contains("1767225600") ||
                 !report.Contains("0\tverify\telapsedMs=321") || !report.Contains("viewport=1920x1440") ||
                 !report.Contains("startup\tphase=index-ready") || !report.Contains("harmony\tphase=verified elapsedMs=254") || !report.Contains("frames\tmode=base+textures combat=True") || !report.Contains("availableBytes=222") ||
+                !report.Contains("mainAllocated=") || !report.Contains("room\tphase=entered seq=1") ||
+                !report.Contains("sparks\tstored=3 reused=1") || !report.Contains("scenePatch\tmainCalls=4") ||
                 !report.Contains("queue\tphase=active id=1 waiting=2") ||
                 !counters.Contains("500\tprocess\tfootprintBytes=10240 availableBytes=8192") ||
                 !counters.Contains("500\tengine\tmetalBytes=4096"))
@@ -352,6 +358,11 @@ internal static class InputTests
             CheckPortable(docs);
             CheckSavedProperties();
         CheckRooms();
+        if (!MenuTexturePlan.Extra("res://images/vfx/spark.png",512,512,0) ||
+            MenuTexturePlan.Extra("res://images/vfx/spark.png",512,512,9) ||
+            MenuTexturePlan.Extra("res://images/vfx/spark.png",513,512,0) ||
+            MenuTexturePlan.Extra("res://images/atlases/card.png",512,512,0))
+            throw new Exception("Extended ASTC isolation");
             if (InputCheck.InputIssues(docs).Count != 4) throw new Exception("Missing input list incomplete");
             var header = new byte[52];
             void Put(int at, int value) => BitConverter.GetBytes(value).CopyTo(header,at);

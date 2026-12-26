@@ -11,6 +11,7 @@ internal sealed class FrameRecorder
     private readonly Action<string> log;
     private readonly Func<long> footprint, available;
     private bool inCombat, started;
+    private long allocated;
 
     internal FrameRecorder(string mode, Action<string> log, Func<long> footprint, Func<long> available)
     {
@@ -32,6 +33,7 @@ internal sealed class FrameRecorder
         start = last = now;
         count = slow = 0;
         inCombat = combat;
+        allocated = GC.GetAllocatedBytesForCurrentThread();
         g0 = GC.CollectionCount(0);
         g1 = GC.CollectionCount(1);
         g2 = GC.CollectionCount(2);
@@ -55,6 +57,6 @@ internal sealed class FrameRecorder
         Array.Sort(samples, 0, count);
         int p95 = samples[(count * 95 - 1) / 100], p99 = samples[(count * 99 - 1) / 100];
         int gen0 = GC.CollectionCount(0) - g0, gen1 = GC.CollectionCount(1) - g1, gen2 = GC.CollectionCount(2) - g2;
-        log(FormattableString.Invariant($"PERF mode={mode} combat={inCombat} frames={count} elapsedUs={last-start} fps={count*1000000.0/(last-start):F1} p95Us={p95} p99Us={p99} maxUs={samples[count-1]} slow50={slow} gc={gen0},{gen1},{gen2} managed={GC.GetTotalMemory(false)} footprint={footprint()} available={available()}"));
+        log(FormattableString.Invariant($"PERF mode={mode} combat={inCombat} frames={count} elapsedUs={last-start} fps={count*1000000.0/(last-start):F1} p95Us={p95} p99Us={p99} maxUs={samples[count-1]} slow50={slow} gc={gen0},{gen1},{gen2} managed={GC.GetTotalMemory(false)} footprint={footprint()} available={available()} mainAllocated={GC.GetAllocatedBytesForCurrentThread()-allocated}"));
     }
 }

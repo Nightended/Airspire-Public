@@ -31,6 +31,10 @@ internal sealed class PreloadTrace
     private readonly Func<long> _clock, _footprint, _available;
     private readonly Func<bool> _takeResume;
     private readonly Dictionary<object,Session> _observed = new(ReferenceEqualityComparer.Instance);
+    // Reuse scratch containers on the main thread. Clear references even when
+    // the observer is disabled after a failed reflection read.
+    private readonly HashSet<object> waiting = new(ReferenceEqualityComparer.Instance);
+    private readonly List<object> ordered = new();
     private object? _active;
     private long _nextSample;
     private int _nextId, _lastWaiting = -1;
@@ -157,12 +161,24 @@ internal sealed class PreloadTrace
         _nextSample=now+100;
         object? loader=_instance.GetValue(null);
         if (loader==null) return;
-        var waiting = new HashSet<object>(ReferenceEqualityComparer.Instance);
-        var ordered = new List<object>();
-        foreach (object value in (IEnumerable)_sessions.GetValue(loader)!)
-            if (waiting.Add(value)) ordered.Add(value);
         object? active=_current.GetValue(loader);
-        Prioritize(ordered,active,_takeResume());
+        var sessions=(IEnumerable)_sessions.GetValue(loader)!;
+        bool resume=_takeResume();
+        if (active==null && _active==null && _observed.Count==0 && sessions is ICollection { Count: 0 })
+        {
+            if (resume) _deferStartupCommon=false;
+            _lastWaiting=0;
+            return;
+        }
+        try { SampleQueue(now,sessions,active,resume); }
+        finally { waiting.Clear(); ordered.Clear(); }
+    }
+
+    private void SampleQueue(long now, IEnumerable sessions, object? active, bool resume)
+    {
+        foreach (object value in sessions)
+            if (waiting.Add(value)) ordered.Add(value);
+        Prioritize(ordered,active,resume);
         bool waitingChanged=waiting.Count!=_lastWaiting;
         foreach (object value in ordered)
         {

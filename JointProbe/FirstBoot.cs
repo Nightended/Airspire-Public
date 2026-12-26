@@ -306,6 +306,11 @@ internal static partial class CodeProbe
             {
                 parent.PlayState = () => ReadPlayState(game, parent);
                 parent.CardPoolSweep = () => SweepIdleCards(game);
+                parent.ObserveCombatResources(game);
+#if AIRSPIRE_HARMONY_PROOF
+                if (dllModLaunch != null && parent.RecordSceneCosts)
+                    parent.ScenePatchStats = dllModLaunch.MeasureScenes();
+#endif
             }
             log("PLATFORM Steam inactive at menu");
             if (interpreterBoot) parent.CheckMenuEffects(main);

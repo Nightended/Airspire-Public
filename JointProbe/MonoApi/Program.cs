@@ -31,7 +31,7 @@ Pin(callables, "763ebdbaf2f51a32326d13b3f01117c583928036dafe371a4feb5540d9070728
 if (modLab)
 {
     GodotSharpRewrites.AddScenePostfix(callables, output);
-    Pin(output, "ef38e3d116e8af822ceab56571a6f30bbe8a7b5c8c78ed065191e43b3977877f");
+    Pin(output, "01c69b3ff6eeeef33cebec3f2762d6292049334cf9e226fb352bc084a1e4cb87");
 }
 Console.WriteLine(GodotSharpRewrites.Verify(output));
 

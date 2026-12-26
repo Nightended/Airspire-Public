@@ -246,6 +246,7 @@ test "$(cat editor)" = fixture
         self.assertTrue((godot / "FrameRecorder.cs").is_file())
         self.assertTrue((godot / "RoomPolicy.cs").is_file())
         self.assertTrue((godot / "RoomMemory.cs").is_file())
+        self.assertTrue((godot / "CombatResources.cs").is_file())
         self.assertTrue((godot / "RoundNode.cs").is_file())
         self.assertTrue((godot / "RoundTrip.cs").is_file())
         self.assertTrue((godot / "InputCheck.cs").is_file())

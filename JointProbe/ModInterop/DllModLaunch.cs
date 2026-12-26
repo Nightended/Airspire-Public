@@ -397,6 +397,8 @@ internal sealed class DllModLaunch
         _updates!.ModelsReady();
     }
 
+    internal Func<string>? MeasureScenes() => _updates?.MeasureScenes();
+
     internal void VerifyLoaded(Assembly game, Action<string> log, Action<string> record)
     {
         var mods = (IEnumerable)Find(game, "ModManager").GetMethod("GetLoadedMods", Static)!.Invoke(null, null)!;

@@ -232,6 +232,26 @@ if (args.Length == 2 && args[0] == "--menu-plan")
         blocks += x*y;
     }
     if (count != MenuTexturePlan.Total || pixels != MenuTexturePlan.SourcePixels || blocks != MenuTexturePlan.AstcBytes) throw new InvalidDataException("Texture inventory");
+    int extra = 0;
+    long extraPixels = 0;
+    foreach (var entry in MenuTexturePlan.Read(packStream, true))
+    {
+        packStream.Position = entry.Offset;
+        var header = new byte[52];
+        packStream.ReadExactly(header);
+        var (w,h,format) = MenuTexturePlan.Check(header,entry.Size);
+        if (!MenuTexturePlan.Extra(entry.Resource,w,h,0)) continue;
+        if (format < 0)
+        {
+            var size = new byte[4];
+            packStream.ReadExactly(size);
+            if (BitConverter.ToInt32(size,0) != entry.Size-56) throw new InvalidDataException("Extended WebP length");
+        }
+        extra++;
+        extraPixels += w*h;
+    }
+    if (extra != MenuTexturePlan.ExtraCount || extraPixels != MenuTexturePlan.ExtraPixels)
+        throw new InvalidDataException("Extended ASTC inventory");
     Console.WriteLine($"Game headers {count} RGBA bytes {pixels*4} -> {pixels} ASTC bytes {blocks}");
     return;
 }

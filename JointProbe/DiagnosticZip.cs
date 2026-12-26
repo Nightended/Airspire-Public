@@ -24,8 +24,14 @@ internal static class DiagnosticZip
         ("startup", new(@"^STARTUP (locale|index-ready)$"), "phase"),
         ("harmony", new(@"^DLL MOD phase=(registered|scripts-staged|scripts-ready|metadata-ready|saved-scan|scene-instantiated|root-added|tree-ready|pre-menu|models-ready|verified|batch-start|batch-flush|batch-end|generating) ms=([0-9]+) generated=([0-9]+) generatedBytes=([0-9]+) pending=([0-9]+) redirects=([0-9]+) updates=([0-9]+) deltaBytes=([0-9]+) managedBytes=([0-9]+) footprintBytes=(-?[0-9]+) availableBytes=(-?[0-9]+)$"),
             "phase elapsedMs generated generatedBytes pending redirects updates deltaBytes managedBytes footprintBytes availableBytes"),
-        ("frames", new(@"^PERF mode=((?:pair|base|off)(?:\+dll)?(?:\+textures)?) combat=(True|False) frames=(\d+) elapsedUs=(\d+) fps=(\d+\.\d) p95Us=(\d+) p99Us=(\d+) maxUs=(\d+) slow50=(\d+) gc=(\d+),(\d+),(\d+) managed=(\d+) footprint=(-?\d+) available=(-?\d+)$"),
-            "mode combat frames elapsedUs fps p95Us p99Us maxUs slow50 gc0 gc1 gc2 managedBytes footprintBytes availableBytes"),
+        ("frames", new(@"^PERF mode=((?:pair|base|off)(?:\+dll)?(?:\+textures)?) combat=(True|False) frames=(\d+) elapsedUs=(\d+) fps=(\d+\.\d) p95Us=(\d+) p99Us=(\d+) maxUs=(\d+) slow50=(\d+) gc=(\d+),(\d+),(\d+) managed=(\d+) footprint=(-?\d+) available=(-?\d+)(?: mainAllocated=(\d+))?$"),
+            "mode combat frames elapsedUs fps p95Us p99Us maxUs slow50 gc0 gc1 gc2 managedBytes footprintBytes availableBytes mainAllocated"),
+        ("room", new(@"^ROOM phase=(entered|leaving|transition|pressure|settled|before-gc|before-cleanup|after-cleanup|completed) seq=(\d+) floor=(-?\d+) pressure=([0-4]) footprint=(-?\d+) available=(-?\d+) managed=(\d+) delta=(-?\d+) managedDelta=(-?\d+) priorAlive8=([0-8]) major=(\d+) nodes=(\d+) orphans=(-?\d+) resources=(-?\d+) textureBytes=(-?\d+)$"),
+            "phase seq floor pressure footprint available managed delta managedDelta priorAlive8 major nodes orphans resources textureBytes"),
+        ("collection", new(@"^ROOM gcRequestUs=(\d+)$"), "requestUs"),
+        ("cards", new(@"^ROOM idleCards=(-?\d+) deadHandlersRemoved=(\d+)$"), "idle removed"),
+        ("sparks", new(@"^VFX spark stored=(\d+) reused=(\d+)$"), "stored reused"),
+        ("scenePatch", new(@"^PATCH BaseLib\.SceneConversion mainCalls=(\d+) totalUs=(\d+) maxUs=(\d+)$"), "mainCalls totalUs maxUs"),
         ("restart", new(@"^RESTART (built-in enabled|button ready|completed|failed (?:save|fade|reload) [a-zA-Z]+)$"), "phase"),
         ("mods", new(@"^MOD STAGE (Starting|Checking DLL selection|DLL selection staged|DLL selection verified|Checking DLL pair|DLL pair staged|BaseLib loaded|BaseLib not loaded|QuickRestart loaded|QuickRestart not loaded|Patches incomplete|DLL pair verified|Menu reached|Launch failed)$"), "phase"),
         ("textures", new(@"^MOD textures mounted id=[a-z0-9_-]+ images=([0-9]+)$"), "images"),
@@ -59,7 +65,7 @@ internal static class DiagnosticZip
             var message = line[(space + 1)..];
             foreach (var (name, pattern, fields) in BootPatterns)
             {
-                if (filter == 5 && name != "frames") continue;
+                if (filter == 5 && name is not ("frames" or "room" or "collection" or "cards" or "sparks" or "scenePatch")) continue;
                 if (filter == 4 && name is not ("launch" or "timing" or "verify" or "mount" or "firstDraw" or "power")) continue;
                 if (filter == 1 && name is not ("overlay" or "mount" or "queue" or "queueIdle" or "warmBatch" or "warmCache")) continue;
                 if (filter == 2 && name is not ("mods" or "textures" or "restart")) continue;
@@ -69,7 +75,10 @@ internal static class DiagnosticZip
                 var text = new StringBuilder(stamp.ToLocalTime().ToString("MM-dd HH:mm:ss") + "  " + name);
                 int i = 1;
                 foreach (string field in fields.Split(' ', StringSplitOptions.RemoveEmptyEntries))
-                    text.Append(' ').Append(field).Append('=').Append(match.Groups[i++].Value);
+                {
+                    var group = match.Groups[i++];
+                    if (group.Success) text.Append(' ').Append(field).Append('=').Append(group.Value);
+                }
                 lines.Enqueue(text.ToString());
                 if (lines.Count > 60) lines.Dequeue();
                 break;
@@ -140,6 +149,7 @@ internal static class DiagnosticZip
             var values = new StringBuilder();
             for (int i = 0; i < keys.Length; i++)
             {
+                if (!match.Groups[i + firstGroup].Success) continue;
                 if (i > 0) values.Append(' ');
                 values.Append(keys[i]).Append('=').Append(match.Groups[i + firstGroup].Value);
             }

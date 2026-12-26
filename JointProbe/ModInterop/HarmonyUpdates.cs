@@ -192,6 +192,8 @@ internal sealed class HarmonyUpdates : IDisposable
         }
     }
 
+    internal Func<string>? MeasureScenes() => _scenePostfix?.Measure();
+
     internal void Reclaim()
     {
         CheckThread();

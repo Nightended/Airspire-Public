@@ -463,6 +463,22 @@ internal static class LabProfile
 internal static class MenuTexturePlan
 {
     internal const int Total = 291;
+    internal const int ExtraCount = 76;
+    internal const long ExtraPixels = 34731232;
+    internal static bool Extra(string path, int w, int h, int mip)
+    {
+        // Full-size, block-aligned images only. Leave atlases, masks and mip chains intact.
+        if (path is "res://animations/backgrounds/mainmenu/logo/main_menu_logo.png" or
+            "res://images/vfx/vignette_cloud2.png") return false;
+        if (mip != 0 || (w | h) % 4 != 0 || w > 3000 || h > 3000 ||
+            (long)w*h is < 262144 or >= 1048576) return false;
+        return path.StartsWith("res://images/vfx/", StringComparison.Ordinal) ||
+            path.StartsWith("res://animations/vfx/", StringComparison.Ordinal) ||
+            path.StartsWith("res://images/rooms/", StringComparison.Ordinal) ||
+            path.StartsWith("res://animations/monsters/", StringComparison.Ordinal) ||
+            path.StartsWith("res://images/monsters/", StringComparison.Ordinal) ||
+            path.StartsWith("res://animations/backgrounds/", StringComparison.Ordinal);
+    }
     internal const long SourcePixels = 1070608014;
     internal const long AstcBytes = 269878864;
 
@@ -474,7 +490,7 @@ internal static class MenuTexturePlan
         "res://images/atlases/compressed_atlas.png" or
         "res://images/atlases/controller_atlas.png" or "res://images/atlases/era_atlas.png" or
         "res://images/atlases/stats_screen_atlas.png";
-    internal static IEnumerable<(string Name,long Offset,int Size,string Resource)> Read(Stream pack)
+    internal static IEnumerable<(string Name,long Offset,int Size,string Resource)> Read(Stream pack, bool extended = false)
     {
         var entries = Index(pack);
         var wanted = new Dictionary<string,string>(StringComparer.Ordinal);
@@ -525,7 +541,9 @@ internal static class MenuTexturePlan
             string name=Path.GetFileNameWithoutExtension(resource);
             bool original=wanted.TryGetValue(name,out var expected) && expected==resource;
             if (original) wanted.Remove(name);
-            if (!original && ((long)w*h<1048576 || (kind!=2 && format!=19 && format!=22))) continue;
+            if (!original && kind!=2 && format!=19 && format!=22) continue;
+            if (!original && (long)w*h<1048576 &&
+                !(extended && Extra(resource,w,h,BitConverter.ToInt32(header,44)))) continue;
             Check(header,size);
             yield return ("res://"+pair.Key,offset,size,resource);
         }

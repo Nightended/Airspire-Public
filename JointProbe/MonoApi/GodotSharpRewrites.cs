@@ -246,7 +246,51 @@ public static class GodotSharpRewrites
         il.Emit(OpCodes.Ldloc, result);
         il.Emit(OpCodes.Callvirt, invoke);
         il.Emit(OpCodes.Ret);
+
+        // Instance slots, inert on all other scenes and nodes. A reused root has
+        // already passed the conversion postfix on its original instantiation.
+        AddPoolSlot(instantiate, "AirspireRentSpark", node);
+        AddPoolSlot(module.GetType("Godot.Node").Methods.Single(m =>
+            m.Name == "QueueFree" && !m.HasParameters && m.HasThis), "AirspireReturnSpark", module.TypeSystem.Boolean);
         module.Write(output);
+    }
+
+    private static void AddPoolSlot(MethodDefinition method, string name, TypeReference result)
+    {
+        var module = method.Module;
+        var func = new TypeReference("System", "Func`1", module, module.TypeSystem.CoreLibrary);
+        func.GenericParameters.Add(new GenericParameter(func));
+        var callback = new GenericInstanceType(func) { GenericArguments = { result } };
+        var slot = new FieldDefinition(name, FieldAttributes.Public, callback);
+        method.DeclaringType.Fields.Add(slot);
+        var invoke = new MethodReference("Invoke", func.GenericParameters[0], callback) { HasThis = true };
+        var il = method.Body.GetILProcessor();
+        var start = method.Body.Instructions[0];
+        void Before(Instruction instruction) => il.InsertBefore(start, instruction);
+        Before(il.Create(OpCodes.Ldarg_0));
+        Before(il.Create(OpCodes.Ldfld, slot));
+        Before(il.Create(OpCodes.Brfalse, start));
+        if (method.HasParameters)
+        {
+            Before(il.Create(OpCodes.Ldarg_1));
+            Before(il.Create(OpCodes.Brtrue, start));
+        }
+        Before(il.Create(OpCodes.Ldarg_0));
+        Before(il.Create(OpCodes.Ldfld, slot));
+        Before(il.Create(OpCodes.Callvirt, invoke));
+        if (method.HasParameters)
+        {
+            var fallback = il.Create(OpCodes.Pop);
+            Before(il.Create(OpCodes.Dup));
+            Before(il.Create(OpCodes.Brfalse, fallback));
+            Before(il.Create(OpCodes.Ret));
+            Before(fallback);
+        }
+        else
+        {
+            Before(il.Create(OpCodes.Brfalse, start));
+            Before(il.Create(OpCodes.Ret));
+        }
     }
 
     private static bool CallsRegister(MethodDefinition method) =>

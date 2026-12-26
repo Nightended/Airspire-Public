@@ -88,6 +88,8 @@ internal sealed class LauncherLanguage
         ["Built-in quick restart"] = "内置快速重启",
         ["Single-player pause menu. External QuickRestart takes priority."] = "单人暂停菜单中可重新载入存档。外部 QuickRestart 启用时优先使用外部按钮。",
         ["Room memory management"] = "房间内存管理",
+        ["Reuse combat hit sparks"] = "复用战斗命中火花",
+        ["Extended ASTC textures"] = "扩展 ASTC 纹理",
         ["Fast BaseLib startup"] = "BaseLib 启动加速",
         ["Record frame performance"] = "记录帧率与性能",
         ["Record FPS, frame times, memory and GC every 5 seconds in the boot log."] = "每 5 秒将帧率、帧耗时、内存和垃圾回收次数写入启动日志。",

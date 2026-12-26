@@ -16,11 +16,36 @@ internal sealed class PackedScenePostfix : IDisposable
     private readonly MethodInfo _approved;
     private readonly Func<PackedScene, Node, Node> _callback;
 
+    private int _measureThread;
+    private long _calls, _ticks, _longest;
+
+    internal Func<string> Measure()
+    {
+        _measureThread = System.Environment.CurrentManagedThreadId;
+        return () =>
+        {
+            long Micros(long ticks) => (long)(ticks * (1000000d / System.Diagnostics.Stopwatch.Frequency));
+            string report = $"PATCH BaseLib.SceneConversion mainCalls={_calls} totalUs={Micros(_ticks)} maxUs={Micros(_longest)}";
+            _calls = _ticks = _longest = 0;
+            return report;
+        };
+    }
+
     internal PackedScenePostfix(MethodInfo approved)
     {
         _approved = approved;
         var postfix = approved.CreateDelegate<Postfix>();
-        _callback = (scene, result) => { postfix(scene, ref result); return result; };
+        _callback = (scene, result) =>
+        {
+            if (_measureThread == 0 || _measureThread != System.Environment.CurrentManagedThreadId) { postfix(scene, ref result); return result; }
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            postfix(scene, ref result);
+            long elapsed = System.Diagnostics.Stopwatch.GetTimestamp() - start;
+            _calls++;
+            _ticks += elapsed;
+            _longest = Math.Max(_longest, elapsed);
+            return result;
+        };
         if (_slot.GetValue(null) != null) throw new InvalidOperationException("PackedScene postfix hook is already in use.");
     }
 

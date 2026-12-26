@@ -149,19 +149,20 @@ internal static class MenuOverlay
         }
     }
 
-    private static TextureEntry[] PlanTextures(string source, bool encoder)
+    private static TextureEntry[] PlanTextures(string source, bool encoder, bool extended)
     {
         using var game=File.OpenRead(source);
         var plan=new List<TextureEntry>();
         long original=0;
-        foreach (var entry in MenuTexturePlan.Read(game))
+        foreach (var entry in MenuTexturePlan.Read(game,extended))
         {
             game.Position=entry.Offset;
             var header=new byte[52];
             game.ReadExactly(header);
             var (w,h,format)=MenuTexturePlan.Check(header,entry.Size);
             original+=(long)w*h;
-            bool full=MenuTexturePlan.FullSize(entry.Resource);
+            bool full=MenuTexturePlan.FullSize(entry.Resource) ||
+                (extended && MenuTexturePlan.Extra(entry.Resource,w,h,0));
             int x=full?w:MenuTexturePlan.BlockSide(w), y=full?h:MenuTexturePlan.BlockSide(h);
             // The existing encoder accepts sides up to 3000. The full-resolution
             // ancient portrait mask has a longer side and uses exact-size RGBA.
@@ -170,7 +171,8 @@ internal static class MenuOverlay
             plan.Add(new TextureEntry(entry.Name,entry.Offset,entry.Size,entry.Resource,
                 header,w,h,format,x,y,astc));
         }
-        if (plan.Count!=MenuTexturePlan.Total || original!=MenuTexturePlan.SourcePixels)
+        if (plan.Count!=MenuTexturePlan.Total+(extended?MenuTexturePlan.ExtraCount:0) ||
+            original!=MenuTexturePlan.SourcePixels+(extended?MenuTexturePlan.ExtraPixels:0))
             throw new InvalidDataException("TEXTURE PLAN");
         return plan.ToArray();
     }
@@ -237,7 +239,7 @@ internal static class MenuOverlay
         if (!ProjectSettings.LoadResourcePack(path,true)) throw new IOException("OVERLAY MOUNT");
     }
 
-    internal static IEnumerator<string> Build(string docs, Action<string> log, bool particlesOff, bool backgroundOff, bool warm)
+    internal static IEnumerator<string> Build(string docs, Action<string> log, bool particlesOff, bool backgroundOff, bool warm, bool extended = false)
     {
         string source=Path.Combine(docs,"Game",InputCheck.Names[2]);
         string userRoot=ProjectSettings.GlobalizePath("user://");
@@ -245,7 +247,7 @@ internal static class MenuOverlay
         Directory.CreateDirectory(root);
         if ((File.GetAttributes(root)&FileAttributes.ReparsePoint)!=0) throw new IOException("OVERLAY CACHE LINK");
         var encoder=FindEncoder(log);
-        using (var textures=BuildTextures(source,root,encoder,log))
+        using (var textures=BuildTextures(source,root,encoder,log,extended && encoder!=IntPtr.Zero))
             while (textures.MoveNext()) yield return textures.Current;
 
         MenuWarmup.Shaders=Array.Empty<string>();
@@ -255,14 +257,14 @@ internal static class MenuOverlay
         GC.Collect();
     }
 
-    private static IEnumerator<string> BuildTextures(string source, string root, IntPtr encoder, Action<string> log)
+    private static IEnumerator<string> BuildTextures(string source, string root, IntPtr encoder, Action<string> log, bool extended)
     {
         string path=Path.Combine(root,"textures.pck");
         string partial=path+".partial";
-        string key=$"textures-v2 {InputCheck.PackDigest} astc={(encoder!=IntPtr.Zero)}";
+        string key=(extended?"extended-76 ":"")+$"textures-v2 {InputCheck.PackDigest} astc={(encoder!=IntPtr.Zero)}";
         ulong start=Time.GetTicksMsec();
         var scan=Task.Run(() => {
-            var plan=PlanTextures(source,encoder!=IntPtr.Zero);
+            var plan=PlanTextures(source,encoder!=IntPtr.Zero,extended);
             (int Astc,long Bytes) stats=default;
             bool hit=OverlayCache.TryRead(path,key,p=>stats=ValidateTextures(p,plan,true),out string reason);
             return (plan,stats,hit,reason);

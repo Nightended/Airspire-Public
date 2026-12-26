@@ -374,6 +374,8 @@ public partial class ManagedProbe
         if (ModLab)
             SettingSwitch(system, "Fast BaseLib startup", o => o.FastBaseLib, (o,b) => o with { FastBaseLib = b });
         SettingSwitch(system, "Room memory management", o => o.RoomMemory, (o,b) => o with { RoomMemory = b });
+        if (ModLab) SettingSwitch(system, "Reuse combat hit sparks", o => o.SparkPool, (o,b) => o with { SparkPool = b });
+        SettingSwitch(system, "Extended ASTC textures", o => o.ExtraAstc, (o,b) => o with { ExtraAstc = b });
         SettingSwitch(system, "Record frame performance", o => o.RecordFrames, (o,b) => o with { RecordFrames = b });
         SettingsHint(system, "Record FPS, frame times, memory and GC every 5 seconds in the boot log.");
         AddPresetLink(system);

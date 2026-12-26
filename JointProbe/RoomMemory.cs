@@ -7,13 +7,28 @@ public partial class ManagedProbe
     private readonly WeakReference[] _previousRooms = new WeakReference[8];
     private WeakReference _room;
     private int _roomCount, _roomFloor = -1;
-    private bool _roomFailed, _changing;
+    private bool _roomFailed, _changing, _safeWindow;
     public Func<(int Idle, int Removed)> CardPoolSweep;
     private ulong _recheck;
     private long _lastRoomBytes, _lastRoomHeap;
 
+    private CombatResources _combatResources;
+    public Func<string> ScenePatchStats;
+
+    public void ObserveCombatResources(System.Reflection.Assembly game)
+    {
+        bool sparks = _displayOptions.SparkPool && ModLab && PortableSelection.Length == 0 && _textureMods.Count == 0;
+        if (!sparks && !_displayOptions.RoomMemory && !_displayOptions.RecordFrames) return;
+        try
+        {
+            _bootLog.Play($"ROOM management={_displayOptions.RoomMemory} extraAstc={_displayOptions.ExtraAstc} sparks={sparks}");
+            _combatResources = new CombatResources(GetTree(), game, sparks, _displayOptions.RoomMemory, _bootLog.Play);
+        }
+        catch (Exception e) { _bootLog.Play("VFX fallback " + e.GetType().Name); }
+    }
+
     public bool TrackRooms => !_roomFailed && !_suspended &&
-        (_displayOptions.RoomMemory || _displayOptions.RecordFrames);
+        (_displayOptions.RoomMemory || _displayOptions.RecordFrames || _displayOptions.SparkPool);
 
     public void DisableRoomTracking(Exception error)
     {
@@ -51,7 +66,14 @@ public partial class ManagedProbe
         int previous = _roomPolicy.Level;
         bool collect = _roomPolicy.Observe(now, BootAvailable(), GC.GetTotalMemory(false),
             GC.CollectionCount(GC.MaxGeneration), entered, changing, safe);
+        if (entered || previous != _roomPolicy.Level || (changing && !_changing))
+        {
+            _combatResources?.Pressure(_roomPolicy.Level);
+            if (entered && ScenePatchStats != null) _bootLog.Play(ScenePatchStats());
+        }
         if (changing && !_changing) RoomSnapshot("leaving");
+        if (safe && !_safeWindow) RoomSnapshot("transition");
+        _safeWindow = safe;
         _changing = changing;
         if (entered) RoomSnapshot("entered");
         if (previous != _roomPolicy.Level) RoomSnapshot("pressure");
