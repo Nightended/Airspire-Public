@@ -1,0 +1,39 @@
+using System;
+
+// Pure policy shared with desktop smoke tests. A negative budget means unavailable.
+internal sealed class RoomPolicy
+{
+    internal const long MiB = 1L << 20;
+    private static readonly int[] Limits = { 350, 200, 100, 50 };
+    internal int Level { get; private set; }
+    private int rooms, major = -1;
+    private long baseline;
+    private ulong retryAt;
+    private bool inTransition;
+
+    internal bool Observe(ulong now, long available, long heap, int collections,
+        bool entered, bool changing, bool safe)
+    {
+        if (available >= 0)
+        {
+            while (Level < Limits.Length && available < Limits[Level] * MiB) Level++;
+            while (Level > 0 && available >= (Limits[Level - 1] + 32) * MiB) Level--;
+        }
+        if (major != collections)
+        {
+            major = collections;
+            baseline = heap;
+            rooms = 0;
+        }
+        if (entered) rooms++;
+        if (!changing) inTransition = false;
+        if (!changing || !safe || inTransition || now < retryAt) return false;
+        bool growth = heap - baseline >= 28 * MiB;
+        if (Level < 3 && !growth && rooms < (Level >= 2 ? 2 : 4)) return false;
+        inTransition = true;
+        retryAt = now + (Level == 4 ? 10000UL : 30000UL);
+        rooms = 0;
+        baseline = heap;
+        return true;
+    }
+}

@@ -373,6 +373,7 @@ public partial class ManagedProbe
         system.AddChild(_launchOptions);
         if (ModLab)
             SettingSwitch(system, "Fast BaseLib startup", o => o.FastBaseLib, (o,b) => o with { FastBaseLib = b });
+        SettingSwitch(system, "Room memory management", o => o.RoomMemory, (o,b) => o with { RoomMemory = b });
         SettingSwitch(system, "Record frame performance", o => o.RecordFrames, (o,b) => o with { RecordFrames = b });
         SettingsHint(system, "Record FPS, frame times, memory and GC every 5 seconds in the boot log.");
         AddPresetLink(system);

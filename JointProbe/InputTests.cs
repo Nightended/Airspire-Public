@@ -27,6 +27,28 @@ internal static class InputTests
         [IndexMarker] private int Hidden => 5;
     }
 
+    private static void CheckRooms()
+    {
+        var policy = new RoomPolicy();
+        const long mb = RoomPolicy.MiB;
+        if (policy.Observe(0, -1, mb, 0, false, false, false) || policy.Level != 0)
+            throw new Exception("Unknown headroom");
+        foreach (var (left, level) in new[] { (349,1), (199,2), (99,3), (49,4), (80,4), (82,3), (400,0) })
+            if (policy.Observe(100, left*mb, mb, 0, false, true, false) || policy.Level != level)
+                throw new Exception("Unsafe GC or pressure hysteresis");
+        for (int i = 0; i < 4; i++) policy.Observe(200, 400*mb, mb, 0, true, false, false);
+        if (!policy.Observe(300, 400*mb, mb, 0, false, true, true) ||
+            policy.Observe(400, 20*mb, mb, 0, false, true, true))
+            throw new Exception("Room interval or repeated collection");
+        policy.Observe(500, 40*mb, mb, 0, true, false, false);
+        if (policy.Observe(600, 40*mb, mb, 0, false, true, true) ||
+            !policy.Observe(41000, 400*mb, 29*mb, 0, false, true, true))
+            throw new Exception("GC cooldown or growth");
+        policy.Observe(42000, 400*mb, 29*mb, 0, true, false, false);
+        if (policy.Observe(80000, 400*mb, 60*mb, 1, false, true, true))
+            throw new Exception("Redundant major collection");
+    }
+
     private static void CheckSavedProperties()
     {
         using var stream = File.OpenRead(typeof(InputTests).Assembly.Location);
@@ -329,6 +351,7 @@ internal static class InputTests
             CheckLocalMods(docs);
             CheckPortable(docs);
             CheckSavedProperties();
+        CheckRooms();
             if (InputCheck.InputIssues(docs).Count != 4) throw new Exception("Missing input list incomplete");
             var header = new byte[52];
             void Put(int at, int value) => BitConverter.GetBytes(value).CopyTo(header,at);

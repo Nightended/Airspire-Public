@@ -302,7 +302,11 @@ internal static partial class CodeProbe
             else parent.LogPreload($"PRELOAD policy enabled={preload.GetValue(null)} warning={parent.BootMemoryWarning}");
             if (parent.BuiltinRestart)
                 BuiltinRestart.Attach(parent.GetTree(), game, parent.ChineseRestart, parent.RestartTrace);
-            if (interpreterBoot) parent.PlayState = () => ReadPlayState(game);
+            if (interpreterBoot)
+            {
+                parent.PlayState = () => ReadPlayState(game, parent);
+                parent.CardPoolSweep = () => SweepIdleCards(game);
+            }
             log("PLATFORM Steam inactive at menu");
             if (interpreterBoot) parent.CheckMenuEffects(main);
             log("MENU READY " + main.GetType().FullName + " id=" + main.GetInstanceId());
@@ -311,8 +315,38 @@ internal static partial class CodeProbe
         return "NGame ready / waiting for menu";
     }
 
+    // The game already disconnects Godot signals in NodePool.Free. Only prune
+    // dead managed receivers from the concrete idle card list, never a shared pool.
+    internal static (int Idle, int Removed) SweepIdleCards(Assembly game)
+    {
+        const BindingFlags fields = BindingFlags.NonPublic | BindingFlags.Instance;
+        var card = game.GetType("MegaCrit.Sts2.Core.Nodes.Cards.NCard", true)!;
+        var pools = game.GetType("MegaCrit.Sts2.Core.Nodes.Pooling.NodePool", true)!
+            .GetField("_pools", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null)
+            as System.Collections.IDictionary;
+        var pool = pools?[card];
+        if (pool == null) return (0, 0);
+        var idle = pool.GetType().GetField("_freeObjects", fields)?.GetValue(pool) as System.Collections.IList;
+        var changed = card.GetField("ModelChanged", fields);
+        var remove = card.GetEvent("ModelChanged")?.RemoveMethod;
+        if (idle == null || changed == null || remove == null) return (-1, 0);
+        int removed = 0;
+        foreach (var item in idle)
+        {
+            if (item is not Node node || node.GetType() != card || !GodotObject.IsInstanceValid(node) ||
+                node.IsInsideTree() || node.IsQueuedForDeletion() || changed.GetValue(node) is not Delegate callbacks) continue;
+            foreach (var callback in callbacks.GetInvocationList())
+            {
+                if (callback.Target is not GodotObject target || GodotObject.IsInstanceValid(target)) continue;
+                remove.Invoke(node, new object[] { callback });
+                removed++;
+            }
+        }
+        return (idle.Count, removed);
+    }
+
     // Read state and type names only. Never advance a turn or retry a draw.
-    static string ReadPlayState(Assembly game)
+    static string ReadPlayState(Assembly game, ManagedProbe parent)
     {
         object? Instance(string type) => game.GetType("MegaCrit.Sts2.Core."+type)?
             .GetProperty("Instance",BindingFlags.Static|BindingFlags.Public)?.GetValue(null);
@@ -323,6 +357,18 @@ internal static partial class CodeProbe
         var room=Get(runState,"CurrentRoom");
         var combat=Instance("Combat.CombatManager");
         var queue=Get(run,"ActionExecutor");
+        if (parent.TrackRooms)
+        {
+            try
+            {
+                bool changing = Get(run,"IsChangingRooms") is true;
+                bool transition = changing && Get(combat,"IsInProgress") is false &&
+                    Get(combat,"IsStarting") is false && Get(queue,"IsRunning") is false &&
+                    Get(Get(Instance("Nodes.NGame"),"Transition"),"InTransition") is true;
+                parent.SampleRoom(room, Get(runState,"TotalFloor") as int? ?? -1, changing, transition);
+            }
+            catch (Exception e) { parent.DisableRoomTracking(e); }
+        }
         var model=Get(room,"Encounter") ?? Get(room,"CanonicalEvent");
         string state=$"room={room?.GetType().Name} model={model?.GetType().Name} changing={Get(run,"IsChangingRooms")} combat={Get(combat,"IsInProgress")}"+
             $" floor={Get(runState,"TotalFloor")} actIndex={Get(runState,"CurrentActIndex")} actFloor={Get(runState,"ActFloor")}";

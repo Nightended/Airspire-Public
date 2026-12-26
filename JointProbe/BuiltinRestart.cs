@@ -158,9 +158,11 @@ internal sealed class BuiltinRestart
                 Get(save, "CurrentRunSaveTask") is Task { IsCompleted: false })
                 throw new InvalidOperationException("Stale pause menu");
             phase = "reload";
+            log("RESTART before-cleanup");
             Call(Get(run, "ActionQueueSet"), "Reset");
             if (Instance("Nodes.Audio.NRunMusicController") is object music) Call(music, "StopMusic");
             Call(run, "CleanUp");
+            log("RESTART after-cleanup");
             await (Task)Call(run, "SetUpSavedSingleplayer", restored, data);
             Call(Get(ng, "ReactionContainer"), "InitializeNetworking", Get(run, "NetService"));
             await (Task)Call(ng, "LoadRun", restored, Get(data, "PreFinishedRoom"));

@@ -302,7 +302,15 @@ public partial class ManagedProbe : Control
     public bool FastBaseLib => _displayOptions.FastBaseLib;
     public bool BuiltinRestart => _displayOptions.BuiltinRestart && !DllModPairSelected;
     public bool ChineseRestart => _language.IsChinese;
-    public void RestartTrace(string message) => _bootLog.Milestone(message);
+    public void RestartTrace(string message)
+    {
+        _bootLog.Milestone(message);
+        if (TrackRooms && message is "RESTART before-cleanup" or "RESTART after-cleanup" or "RESTART completed")
+        {
+            try { RoomSnapshot(message.Substring(8)); }
+            catch (Exception e) { DisableRoomTracking(e); }
+        }
+    }
     private int _modLabState;
     private bool ModLab => _modLabState == 1;
 
@@ -453,7 +461,7 @@ public partial class ManagedProbe : Control
         _noBackground.ButtonPressed, _warm.ButtonPressed, StagedPreload, PreloadRequestLimit, _performanceHudToggle.ButtonPressed,
         _displayOptions.Layout, _displayOptions.NativeGraphics, _displayOptions.TouchAssist, _displayOptions.ReaderScale,
         _displayOptions.Snapshots, _displayOptions.ConfirmCards, _displayOptions.ConfirmRelics, _displayOptions.CardGestures,
-        _displayOptions.PowerSaving, _displayOptions.HighFps, _displayOptions.BuiltinRestart, _displayOptions.RecordFrames, _displayOptions.FastBaseLib);
+        _displayOptions.PowerSaving, _displayOptions.HighFps, _displayOptions.BuiltinRestart, _displayOptions.RecordFrames, _displayOptions.FastBaseLib, _displayOptions.RoomMemory);
 
     private string LaunchConfigurationLabel() => L("Config") + " " + ProfileName(_launchProfiles.Active) +
         (ReadLaunchOptions() == _launchProfiles.Active.Options ? "" : L(" (edited)"));
