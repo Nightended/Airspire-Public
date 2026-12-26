@@ -24,6 +24,9 @@ internal partial class TouchConfirmation : CanvasLayer
     private Action<string> _log;
     private Func<string, string> _translate;
     private Button _confirm;
+    private Control _nativeConfirm;
+    private MethodInfo _enableConfirm, _disableConfirm;
+    private bool _nativeActive, _nativeFailed;
     private Panel _selection;
     private Choice _selected, _pressed;
     private Vector2 _pressPoint;
@@ -38,6 +41,9 @@ internal partial class TouchConfirmation : CanvasLayer
         var context = Find("Screens.ScreenContext.ActiveScreenContext");
         var slot = Find("Screens.Shops.NMerchantSlot");
         _shop = Find("Screens.Shops.NMerchantInventory");
+        var confirm = game.GetType("MegaCrit.Sts2.Core.Nodes.CommonUi.NConfirmButton");
+        _enableConfirm = confirm?.GetMethod("Enable", Type.EmptyTypes);
+        _disableConfirm = confirm?.GetMethod("Disable", Type.EmptyTypes);
 
         CardScreen BindCards(string name, string method, bool choose)
         {
@@ -194,6 +200,7 @@ internal partial class TouchConfirmation : CanvasLayer
             return;
         }
         _pressed = null;
+        if (_nativeActive && Usable(_nativeConfirm) && Contains(_nativeConfirm, click.Position)) return;
         if (_confirm.Visible && Contains(_confirm, click.Position)) return;
         ClearSelection();
         var surface = CurrentSurface();
@@ -229,6 +236,57 @@ internal partial class TouchConfirmation : CanvasLayer
         }
     }
 
+    // Keep the game's positioning, release handling, sound and slide animation.
+    // Each screen owns its button. Never reparent or wire a different Mod's control.
+    private bool ShowNativeConfirm(Control screen)
+    {
+        if (_nativeFailed) return false;
+        if (_nativeActive) return Usable(_nativeConfirm) && _nativeConfirm.GetParent() == screen;
+        try
+        {
+            if (!IsInstanceValid(_nativeConfirm) || _nativeConfirm.IsQueuedForDeletion() ||
+                _nativeConfirm.GetParent() != screen)
+            {
+                _nativeConfirm = screen.GetNodeOrNull<Control>("AirspireTouchConfirm");
+                if (_nativeConfirm == null)
+                {
+                    using var scene = ResourceLoader.Load<PackedScene>("res://scenes/ui/confirm_button.tscn");
+                    var button = scene?.Instantiate<Control>();
+                    if (button == null) throw new InvalidOperationException("missing confirm scene");
+                    try
+                    {
+                        if (_enableConfirm == null || _disableConfirm == null ||
+                            !_enableConfirm.DeclaringType.IsInstanceOfType(button) ||
+                            button.Connect("Released", Callable.From<Node>(OnNativeReleased)) != Error.Ok)
+                            throw new InvalidOperationException("invalid confirm control");
+                        button.Name = "AirspireTouchConfirm";
+                        screen.AddChild(button);
+                        _disableConfirm.Invoke(button, null);
+                        _nativeConfirm = button;
+                    }
+                    catch { button.QueueFree(); throw; }
+                    _log("TOUCH CONFIRM native ready " + screen.GetType().Name);
+                }
+            }
+            _enableConfirm.Invoke(_nativeConfirm, null);
+            _nativeActive = true;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _nativeFailed = true;
+            _log("TOUCH CONFIRM native fallback " + ex.GetBaseException().GetType().Name);
+            return false;
+        }
+    }
+
+    private void OnNativeReleased(Node source)
+    {
+        if (_nativeActive && source == _nativeConfirm && _selected != null &&
+            (_selected.Surface.Cards == null ? RelicsEnabled : CardsEnabled))
+            Confirm();
+    }
+
     private void RefreshSelection()
     {
         if (!StillAvailable(_selected, CurrentSurface())) { ClearSelection(); return; }
@@ -237,6 +295,7 @@ internal partial class TouchConfirmation : CanvasLayer
         _selection.Position = rect.Position - new Vector2(5, 5);
         _selection.Size = rect.Size + new Vector2(10, 10);
         _selection.Show();
+        if (ShowNativeConfirm(_selected.Surface.Screen)) return;
         var area = TouchAssist.SafeGameplayArea(GetTree().Root);
         string label = "✓ " + _translate(_selected.Surface.Cards == null ? "Buy relic" : "Confirm card");
         if (_confirm.Text != label) _confirm.Text = label;
@@ -261,6 +320,10 @@ internal partial class TouchConfirmation : CanvasLayer
         _selected = null;
         _confirm.Hide();
         _selection.Hide();
+        if (!_nativeActive) return;
+        _nativeActive = false;
+        if (IsInstanceValid(_nativeConfirm) && !_nativeConfirm.IsQueuedForDeletion() && _nativeConfirm.IsInsideTree())
+            _disableConfirm.Invoke(_nativeConfirm, null);
     }
 
     private void Guard(Action action)

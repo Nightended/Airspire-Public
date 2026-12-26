@@ -192,7 +192,9 @@ Mod Lab 在构建时为 `PackedScene.Instantiate` 加入后缀入口。Harmony �
 
 开启**触控辅助**后，在战斗中点**查看手牌**，选择一张牌可阅读支持纵向滚动的说明。读牌字号可在启动预设中选 100%、120% 或 140%。拖牌时可以点**取消出牌**，手指在出牌区外释放或在拖选目标时没有选中目标也可取消。有效目标由游戏原有逻辑处理。
 
-触控辅助也会在奖励选牌、部分事件选牌和商店遗物上提供二次确认。先点卡牌或遗物高亮，再点右侧的 **✓** 领取或购买。可以先改选，也可以点空白处取消高亮。确认时继续使用游戏原有的奖励和购买规则。
+触控辅助在奖励选牌、单卡选择和商店购买遗物时提供二次确认。先点卡牌或遗物高亮，再点右侧游戏自带的 **✓** 领取或购买。可以直接改选，点空白处取消。确认前会再次检查当前界面、选中对象和库存，购买继续使用游戏原有的价格和扣款规则。
+
+新增二次确认时优先使用游戏自带的控件。参考 Android [选牌](https://github.com/ModinMobileSTS/sts2-android-compat/blob/0e0fe31d9c6921148444fd933a1447fbc2172e85/STS2AndroidPortCompat/Patches/MobileSelectionConfirmationPatches.cs)和[商店](https://github.com/ModinMobileSTS/sts2-android-compat/blob/0e0fe31d9c6921148444fd933a1447fbc2172e85/STS2AndroidPortCompat/Patches/MerchantSelectionConfirmationPatches.cs)，从本机游戏包加载 `NConfirmButton`，复用其定位、动画和释放信号。日志出现 `TOUCH CONFIRM native ready` 表示原生按钮已创建。若加载失败，保留文字按钮作为后备，并记录 `TOUCH CONFIRM native fallback`。
 
 **启动与诊断 → 导出日志**可以在系统「文件」中选择保存位置。ZIP 提取启动、预加载、内存和长帧的技术记录，时间改为相对毫秒。原始日志、路径、存档、会话名称和错误堆栈保存在本机。
 
