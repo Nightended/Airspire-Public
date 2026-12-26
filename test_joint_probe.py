@@ -43,6 +43,14 @@ class JointTest(unittest.TestCase):
         self.lab = self.work / joint.NAME
         self.pin = joint.sha(self.lab.read_bytes())
 
+    def test_smoke_stages_diagnostic_test_dependencies(self):
+        script = (joint.HERE / "prepare.sh").read_text(encoding="utf-8")
+        sources = next(line for line in script.splitlines() if line.startswith("cp JointProbe/{Smoke.csproj,"))
+        staged = set(sources.split("{", 1)[1].split("}", 1)[0].split(","))
+        for name in ("InputTests.cs", "DiagnosticZip.cs", "FrameRecorder.cs"):
+            self.assertIn(name, staged)
+            self.assertTrue((joint.HERE / name).is_file())
+
     @patch.dict(os.environ, AIRSPIRE_DEVICE_FAMILY="modlab")
     def test_engine_reuse_only_for_compatible_inputs(self):
         src, app, cache = (self.work / n for n in ("src", "engine.app", "cache"))

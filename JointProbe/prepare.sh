@@ -11,7 +11,7 @@ if [[ "${AIRSPIRE_DEVICE_FAMILY:-ipad}" == modlab ]]; then
     (cd "$work" && dotnet build HarmonyFixture/HarmonyFixture.csproj -c Debug --configfile NuGet.Config -o "$work/harmony-fixture")
 fi
 mkdir "$work/Smoke"
-cp JointProbe/{Smoke.csproj,Smoke.cs,ModelOrder.cs,PreloadTrace.cs,OverlayCache.cs,PreloadCacheTests.cs,CodeProbe.cs,GameCheck.cs,BindCheck.cs,BindingCheck.cs,InputCheck.cs,InputTests.cs,SaveZip.cs,DiagnosticZip.cs,LocalMods.cs} "$work/Smoke/"
+cp JointProbe/{Smoke.csproj,Smoke.cs,ModelOrder.cs,PreloadTrace.cs,OverlayCache.cs,PreloadCacheTests.cs,CodeProbe.cs,GameCheck.cs,BindCheck.cs,BindingCheck.cs,InputCheck.cs,InputTests.cs,FrameRecorder.cs,SaveZip.cs,DiagnosticZip.cs,LocalMods.cs} "$work/Smoke/"
 cp "$work/Lab.cs" "$work/Generated/PinnedLoader.cs" "$work/Smoke/"
 (
     cd "$work"
