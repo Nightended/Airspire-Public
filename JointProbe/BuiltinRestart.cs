@@ -70,31 +70,71 @@ internal sealed class BuiltinRestart
             if (box.HasNode("AirspireRestart") || box.HasNode("QuickRestartButton")) return;
             var save = Instance("Saves.SaveManager");
             if (Get(save, "HasRunSave") is false && Get(save, "CurrentRunSaveTask") is not Task { IsCompleted: false }) return;
-            var button = new Button {
-                Name = "AirspireRestart", Text = chinese ? "快速重启" : "Quick restart",
-                CustomMinimumSize = new Vector2(0, 64), FocusMode = Control.FocusModeEnum.All
-            };
-            button.AddThemeFontSizeOverride("font_size", 30);
-            var template = box.GetNodeOrNull<Control>("SaveAndQuit")?.GetNodeOrNull<Control>("Label");
-            if (template?.GetThemeFont("font") is Font font && (!chinese || font.HasChar('快')))
-                button.AddThemeFontOverride("font", font);
-            button.Pressed += () => _ = Restart(menu, button);
-            box.AddChild(button);
-            if (box.GetNodeOrNull<Node>("GiveUp") is Node giveUp) box.MoveChild(button, giveUp.GetIndex());
-            log("RESTART button ready");
+            var template = box.GetNode<Control>("SaveAndQuit");
+            var giveUp = box.GetNode<Control>("GiveUp");
+            // Copy the scene and script but not the template's action. GodotSharp
+            // provides its own Released signal bridge on each new script instance.
+            var button = (Control)template.Duplicate((int)(Node.DuplicateFlags.Scripts | Node.DuplicateFlags.UseInstantiation));
+            try
+            {
+                button.Name = "AirspireRestart";
+                var image = button.GetNode<TextureRect>("ButtonImage");
+                if (image.Material is not ShaderMaterial material || button.GetType() != template.GetType())
+                    throw new InvalidOperationException("Unexpected pause button");
+                // NPauseMenuButton._Ready caches this material when entering the tree.
+                image.Material = (ShaderMaterial)material.Duplicate();
+                box.AddChild(button);
+                Call(button.GetNode<Control>("Label"), "SetTextAutoSize", chinese ? "快速重启" : "Quick restart");
+                if (button.Connect("Released", Callable.From<Node>(source =>
+                    {
+                        if (source == button) _ = Restart(menu, button);
+                    })) != Error.Ok)
+                    throw new InvalidOperationException("Pause action binding failed");
+                box.MoveChild(button, giveUp.GetIndex());
+                button.Show();
+                Call(button, "Enable");
+                Callable.From(() => LinkFocus(button, giveUp)).CallDeferred();
+                log("RESTART button ready");
+            }
+            catch
+            {
+                button.QueueFree();
+                throw;
+            }
         }
         catch (Exception e) { log("RESTART unavailable " + e.GetBaseException().GetType().Name); }
     }
 
-    private async Task Restart(Node menu, Button button)
+    private static void LinkFocus(Control button, Control next)
     {
-        if (failed || busy || button.Disabled) return;
+        if (!GodotObject.IsInstanceValid(button) || !button.IsInsideTree() ||
+            !GodotObject.IsInstanceValid(next) || !next.IsVisibleInTree()) return;
+        var box = button.GetParent();
+        for (int i = button.GetIndex() - 1; i >= 0; i--)
+        {
+            if (box.GetChild(i) is not Control previous || previous.GetType() != button.GetType() || !previous.Visible) continue;
+            previous.FocusNeighborBottom = previous.GetPathTo(button);
+            button.FocusNeighborTop = button.GetPathTo(previous);
+            button.FocusNeighborBottom = button.GetPathTo(next);
+            next.FocusNeighborTop = next.GetPathTo(button);
+            button.FocusNeighborLeft = button.FocusNeighborRight = new NodePath(".");
+            break;
+        }
+    }
+
+    private async Task Restart(Node menu, Control button)
+    {
+        if (failed || busy) return;
         var tree = menu.GetTree();
-        busy = button.Disabled = true;
+        busy = true;
+        bool disabled = false;
         object? transition = null;
         string phase = "save";
         try
         {
+            if (Get(button, "IsEnabled") is not true) return;
+            Call(button, "Disable");
+            disabled = true;
             var run = Instance("Runs.RunManager");
             var save = Instance("Saves.SaveManager");
             var state = Get(run, "State");
@@ -152,7 +192,8 @@ internal sealed class BuiltinRestart
         finally
         {
             busy = false;
-            if (GodotObject.IsInstanceValid(button)) button.Disabled = failed;
+            if (disabled && !failed && GodotObject.IsInstanceValid(button) && button.IsInsideTree())
+                Call(button, "Enable");
         }
     }
 }
