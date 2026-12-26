@@ -25,7 +25,7 @@ internal sealed class DllModLaunch
     private readonly string _directory;
     private HarmonyUpdates? _updates;
     private SavedPropertyFilter? _savedFilter;
-    private bool _delayValidation;
+    private bool _delayValidation, _expectSettings, _expectClone, _settingsPatched, _clonePatched;
     internal void ValidateTargets()
     {
         if (_delayValidation) _updates!.ValidateTargets();
@@ -64,7 +64,7 @@ internal sealed class DllModLaunch
         var modules = pair.Concat(DllModAudit.ResolvePortable(root, extra, baseLib, includeQuickRestart,
             OS.HasFeature("ios"), images)).ToArray();
         if (modules.Length == 0) throw new InvalidDataException("Empty DLL selection.");
-        PatchGame(images["sts2"], includeQuickRestart, baseLib);
+        PatchGame(images["sts2"], includeQuickRestart, baseLib, extra.Length != 0);
         log("DLL MOD prepared " + string.Join(",", modules.Select(m => m.Id)));
         return Stage(modules);
     }
@@ -107,8 +107,9 @@ internal sealed class DllModLaunch
     }
 
     // The caller holds the verified v0.115.0 image after Airspire's normal iOS edits.
-    internal static void PatchGame(byte[] image, bool includeQuickRestart = true, bool baseLib = true)
+    internal static void PatchGame(byte[] image, bool includeQuickRestart = true, bool baseLib = true, bool portable = false)
     {
+        if (includeQuickRestart && !baseLib) throw new InvalidDataException("QuickRestart requires BaseLib.");
         MarkDebug(image, 0xa19e5b);
         // Opt-in only: keep --nomods in the process arguments; this one loader may proceed.
         Replace(image, 0x43023a, "28e4540006", "2616000000");
@@ -118,7 +119,7 @@ internal sealed class DllModLaunch
         Replace(image, 0x10ad64, "7eed160004252d0326162a28e15000062a", "172a00000000000000000000000000002a");
         // Mod loading is local; replace the optional Workshop query with Task.CompletedTask.
         Replace(image, 0x430355, "28b5500006", "28fd0d000a");
-        if (baseLib) AllowGeneratedCalls(image, includeQuickRestart);
+        AllowGeneratedCalls(image, baseLib, includeQuickRestart, portable || !baseLib);
     }
 
     private static int Row(PEReader pe, MetadataReader md, TableIndex table, int id)
@@ -129,7 +130,7 @@ internal sealed class DllModLaunch
 
     // Mono 9 checks Family even for Cecil wrappers with IgnoresAccessChecksTo.
     // Include the pinned pair's direct fields, generated wrappers and overrides.
-    private static void AllowGeneratedCalls(byte[] image, bool includeQuickRestart)
+    private static void AllowGeneratedCalls(byte[] image, bool baseLib, bool includeQuickRestart, bool portable)
     {
         using var pe = new PEReader(new MemoryStream(image, false));
         var md = pe.GetMetadataReader();
@@ -153,11 +154,23 @@ internal sealed class DllModLaunch
                 }
             }
         }
-        Grant(TableIndex.Field, 0x0932, 0x32b0, 0x3683, 0x3689, 0x368a, 0x36b0);
-        // Direct references in BaseLib, including NSubmenu._stack and
-        // NClickableControl._isEnabled, are absent from generated wrappers.
-        Grant(TableIndex.Field, 0x16a6, 0x16a8, 0x180b, 0x2beb, 0x2e24, 0x2e26,
-            0x2e27, 0x31ce, 0x31db, 0x31dd, 0x33d4);
+        // Common Harmony wrappers on v0.115.0. Keep the same virtual slots
+        // for portable-only and mixed launches, independently of startup speed.
+        Grant(TableIndex.Field, 0x0932); // ActModel._rooms
+        Grant(TableIndex.MethodDef, 0x184d, 0x184e, 0x1a5c, 0x1a7f, 0x1a95, 0x8200);
+        if (portable)
+        {
+            // Reward, NCardsViewScreen, EventModel and NMapScreen.
+            Grant(TableIndex.Field, 0x05e9, 0x26d5, 0x26d6, 0x26d9, 0x26db);
+            Grant(TableIndex.MethodDef, 0x10c6, 0x73e7, 0x1bc2, 0x7f94);
+        }
+        if (baseLib)
+        {
+            Grant(TableIndex.Field, 0x32b0, 0x3683, 0x3689, 0x368a, 0x36b0);
+            // Direct references in BaseLib, including NSubmenu._stack and NClickableControl._isEnabled.
+            Grant(TableIndex.Field, 0x16a6, 0x16a8, 0x180b, 0x2beb, 0x2e24, 0x2e26,
+                0x2e27, 0x31ce, 0x31db, 0x31dd, 0x33d4);
+        }
         // The portable QuickRestart DLL directly uses these two private fields
         // from another assembly when it creates and enables the pause button.
         if (includeQuickRestart)
@@ -171,10 +184,10 @@ internal sealed class DllModLaunch
                 Replace(image, Row(pe, md, TableIndex.Field, id), "0100", "0600");
             }
         }
-        Grant(TableIndex.MethodDef,
-            0x10be, 0x10ca, 0x184d, 0x184e, 0x1916, 0x1928, 0x1982, 0x19d7, 0x19eb, 0x1a51,
-            0x1a5c, 0x1a73, 0x1a7f, 0x1a95, 0x1ada, 0x1b07, 0x1b08, 0x1b37, 0x1b5f, 0x1c48,
-            0x1c9d, 0x1d36, 0x1d53, 0x1d89, 0x5344, 0x5bbb, 0x5bbc, 0x8200, 0x8206, 0x8f90, 0x8fa7, 0x8fb3,
+        if (baseLib) Grant(TableIndex.MethodDef,
+            0x10be, 0x10ca, 0x1916, 0x1928, 0x1982, 0x19d7, 0x19eb, 0x1a51,
+            0x1a73, 0x1ada, 0x1b07, 0x1b08, 0x1b37, 0x1b5f, 0x1c48,
+            0x1c9d, 0x1d36, 0x1d53, 0x1d89, 0x5344, 0x5bbb, 0x5bbc, 0x8206, 0x8f90, 0x8fa7, 0x8fb3,
             0x91ec, 0x96bf, 0x96c0, 0x96cb, 0x96cc, 0x96cd, 0x96ce, 0x96cf, 0x96d3, 0x9b6c,
             0x9b6e, 0x9b70, 0x9ba1, 0x9ba4, 0x9c1e, 0x9c22);
 
@@ -198,7 +211,8 @@ internal sealed class DllModLaunch
                 parent = md.GetTypeDefinition(type).BaseType;
             }
         }
-        if (overrides.Count != 1602) throw new InvalidDataException($"Unexpected Mod Lab override count {overrides.Count}.");
+        int expected = !baseLib ? 692 : portable ? 1604 : 1602;
+        if (overrides.Count != expected) throw new InvalidDataException($"Unexpected Mod Lab override count {overrides.Count}.");
         Grant(TableIndex.MethodDef, overrides.ToArray());
     }
 
@@ -315,7 +329,7 @@ internal sealed class DllModLaunch
         log("DLL MOD save conditions verified 4/4");
     }
 
-    internal void Install(AssemblyLoadContext scope, Assembly game, byte[] gameImage, Action<string> log, bool fastBaseLib = true)
+    internal void Install(AssemblyLoadContext scope, Assembly game, byte[] gameImage, Action<string> log, bool fastStartup = true)
     {
         using var reflection = scope.EnterContextualReflection();
         VerifySaveConditions(game, log);
@@ -327,11 +341,18 @@ internal sealed class DllModLaunch
         var conversion = HasBase ? assemblies[0].GetType("BaseLib.Patches.UI.SceneConversionPatch", true)!.GetMethod("Postfix", Static)! : null;
         _updates = new HarmonyUpdates(_harmony, conversion, log);
         var metadata = _updates.StageTarget(game, gameImage);
-        // The fast path is limited to the two tested packages. Other DLLs may
-        // implement their own save extensions and keep the original predicate.
-        _delayValidation = fastBaseLib && HasBase && _modules.Length == (ExpectedQuick != 0 ? 2 : 1);
-        log("DLL MOD fast startup=" + _delayValidation);
-        if (_delayValidation)
+        // Registration must still complete before the first game scene. Unknown
+        // extensions retain their own property predicates and synchronous patches.
+        _delayValidation = fastStartup;
+        var extras = _modules.Where(m => m.Id is not ("BaseLib" or "QuickRestart")).ToArray();
+        bool known = extras.All(m => PortableStartup.Audited(m.Id, m.Image));
+        _expectSettings = known && extras.Any(m => m.Id == "BonModConfig");
+        _expectClone = known && extras.Any(m => m.Id == "FreeLoadout");
+        bool compact = fastStartup && known && extras.Length == 2 &&
+            extras[0].Id == "BonModConfig" && extras[1].Id == "FreeLoadout";
+        log($"DLL MOD startup fast={fastStartup} base={HasBase} extras={extras.Length} audited={known} compact={compact}");
+        if (compact) _updates.EnablePortableBatches(game);
+        if (fastStartup && known)
         {
             try { _savedFilter = SavedPropertyFilter.Install(game, metadata, Trace); }
             catch (Exception ex) { log("DLL MOD saved filter fallback " + ex.GetType().Name); }
@@ -422,6 +443,11 @@ internal sealed class DllModLaunch
             throw new InvalidDataException("DLL Mod initialization incomplete. Restart Mod Lab.");
         }
         var (baseLib, reward, quick) = LogPatchCounts(game, log);
+        if ((_expectSettings && !_settingsPatched) || (_expectClone && !_clonePatched))
+        {
+            record("Patches incomplete");
+            throw new InvalidDataException("Missing required settings or card clone patch. Check Airspire-Code.txt.");
+        }
         if (!_updates!.ModelsApplied || baseLib != ExpectedBase || reward != HasBase || quick != ExpectedQuick)
         {
             record("Patches incomplete");
@@ -439,12 +465,26 @@ internal sealed class DllModLaunch
         var info = harmony.GetMethod("GetPatchInfo", Static)!;
         int baseLib = 0, quick = 0;
         bool reward = false;
+        int config = 0, loadout = 0;
+        _settingsPatched = _clonePatched = false;
         foreach (MethodBase target in patches)
         {
             var patch = info.Invoke(null, new[] { target });
             if (patch == null) continue;
             foreach (string owner in (IEnumerable)patch.GetType().GetProperty("Owners")!.GetValue(patch)!)
             {
+                if (owner == "bon.modconfig")
+                {
+                    config++;
+                    if (target.Module.Assembly == game && target.MetadataToken == 0x06007af5)
+                        _settingsPatched = true;
+                }
+                if (owner == "bon.freeloadout")
+                {
+                    loadout++;
+                    if (target.Module.Assembly == game && target.MetadataToken == 0x0600184c)
+                        _clonePatched = true;
+                }
                 if (owner == "QuickRestart") quick++;
                 if (owner != "BaseLib") continue;
                 // ModelDb.Init adds NRewardButton._Ready after the initial 315.
@@ -453,6 +493,8 @@ internal sealed class DllModLaunch
                 else baseLib++;
             }
         }
+        if (_expectSettings || _expectClone || config + loadout > 0)
+            log($"DLL MOD portable targets config={config} settings={_settingsPatched} loadout={loadout} clone={_clonePatched}");
         log($"DLL MOD targets BaseLib={baseLib}/{ExpectedBase} reward={reward} QuickRestart={quick}/{ExpectedQuick}");
         return (baseLib, reward, quick);
     }

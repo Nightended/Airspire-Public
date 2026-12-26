@@ -125,7 +125,7 @@ internal static partial class CodeProbe
         bool interpreterBoot = OS.HasFeature("ios");
         int ordinaryLimit = parent.PreloadRequestLimit;
         if (parent.HasDllMods) parent.RecordModStage("Checking DLL selection");
-        var game = Identity(docs,sdk,log,interpreterBoot,ordinaryLimit,parent.HasDllMods,parent.DllModPairSelected,parent.BaseLibSelected,parent.PortableSelection,parent.FastBaseLib).Assembly;
+        var game = Identity(docs,sdk,log,interpreterBoot,ordinaryLimit,parent.HasDllMods,parent.DllModPairSelected,parent.BaseLibSelected,parent.PortableSelection,parent.FastModStartup).Assembly;
         if (parent.HasDllMods) parent.RecordModStage("DLL selection staged");
 #if AIRSPIRE_HARMONY_PROOF
         dllModLaunch?.Observe(parent.BootFootprint, parent.BootAvailable, parent.BootTrace);
@@ -264,6 +264,11 @@ internal static partial class CodeProbe
             if (main == null || !main.IsInsideTree() || !main.IsNodeReady()) return false;
             if (main is CanvasItem canvas && !canvas.IsVisibleInTree()) return false;
 #if AIRSPIRE_HARMONY_PROOF
+            if (dllModLaunch != null && parent.PatchAccessFailed)
+            {
+                parent.RecordModStage("Patches incomplete");
+                throw new InvalidDataException("Harmony patch access failed. Check Airspire-Boot.txt.");
+            }
             dllModLaunch?.VerifyLoaded(game, log, parent.RecordModStage);
             if (dllModLaunch != null) parent.RecordModStage("DLL selection verified");
 #endif

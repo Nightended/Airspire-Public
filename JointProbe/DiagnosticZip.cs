@@ -31,6 +31,7 @@ internal static class DiagnosticZip
         ("collection", new(@"^ROOM gcRequestUs=(\d+)$"), "requestUs"),
         ("cards", new(@"^ROOM idleCards=(-?\d+) deadHandlersRemoved=(\d+)$"), "idle removed"),
         ("sparks", new(@"^VFX spark stored=(\d+) reused=(\d+)$"), "stored reused"),
+        ("patchAccess", new(@"^PATCH access kind=(method|field) target=(clone|settings|other)$"), "kind target"),
         ("scenePatch", new(@"^PATCH BaseLib\.SceneConversion mainCalls=(\d+) totalUs=(\d+) maxUs=(\d+)$"), "mainCalls totalUs maxUs"),
         ("restart", new(@"^RESTART (built-in enabled|button ready|completed|failed (?:save|fade|reload) [a-zA-Z]+)$"), "phase"),
         ("mods", new(@"^MOD STAGE (Starting|Checking DLL selection|DLL selection staged|DLL selection verified|Checking DLL pair|DLL pair staged|BaseLib loaded|BaseLib not loaded|QuickRestart loaded|QuickRestart not loaded|Patches incomplete|DLL pair verified|Menu reached|Launch failed)$"), "phase"),
@@ -68,8 +69,8 @@ internal static class DiagnosticZip
                 if (filter == 5 && name is not ("frames" or "room" or "collection" or "cards" or "sparks" or "scenePatch")) continue;
                 if (filter == 4 && name is not ("launch" or "timing" or "verify" or "mount" or "firstDraw" or "power")) continue;
                 if (filter == 1 && name is not ("overlay" or "mount" or "queue" or "queueIdle" or "warmBatch" or "warmCache")) continue;
-                if (filter == 2 && name is not ("mods" or "textures" or "restart")) continue;
-                if (filter == 3 && name is not ("failure" or "memoryWarning")) continue;
+                if (filter == 2 && name is not ("mods" or "textures" or "restart" or "patchAccess")) continue;
+                if (filter == 3 && name is not ("failure" or "memoryWarning" or "patchAccess")) continue;
                 var match = pattern.Match(message);
                 if (!match.Success) continue;
                 var text = new StringBuilder(stamp.ToLocalTime().ToString("MM-dd HH:mm:ss") + "  " + name);

@@ -300,7 +300,8 @@ public partial class ManagedProbe : Control
     public bool DllModPairSelected => ModLab && _launchMod == DllModAudit.PairName;
     public bool BaseLibSelected => ModLab && (_launchMod == BaseOnly || DllModPairSelected);
     public bool RecordSceneCosts => _displayOptions.RecordFrames && BaseLibSelected;
-    public bool FastBaseLib => _displayOptions.FastBaseLib;
+    public bool PatchAccessFailed => _bootLog?.PatchAccessFailed == true;
+    public bool FastModStartup => _displayOptions.FastModStartup;
     public bool BuiltinRestart => _displayOptions.BuiltinRestart && !DllModPairSelected;
     public bool ChineseRestart => _language.IsChinese;
     public void RestartTrace(string message)
@@ -462,7 +463,7 @@ public partial class ManagedProbe : Control
         _noBackground.ButtonPressed, _warm.ButtonPressed, StagedPreload, PreloadRequestLimit, _performanceHudToggle.ButtonPressed,
         _displayOptions.Layout, _displayOptions.NativeGraphics, _displayOptions.TouchAssist, _displayOptions.ReaderScale,
         _displayOptions.Snapshots, _displayOptions.ConfirmCards, _displayOptions.ConfirmRelics, _displayOptions.CardGestures,
-        _displayOptions.PowerSaving, _displayOptions.HighFps, _displayOptions.BuiltinRestart, _displayOptions.RecordFrames, _displayOptions.FastBaseLib, _displayOptions.ExtraAstc, _displayOptions.SparkPool, _displayOptions.RoomMemory);
+        _displayOptions.PowerSaving, _displayOptions.HighFps, _displayOptions.BuiltinRestart, _displayOptions.RecordFrames, _displayOptions.FastModStartup, _displayOptions.ExtraAstc, _displayOptions.SparkPool, _displayOptions.RoomMemory);
 
     private string LaunchConfigurationLabel() => L("Config") + " " + ProfileName(_launchProfiles.Active) +
         (ReadLaunchOptions() == _launchProfiles.Active.Options ? "" : L(" (edited)"));

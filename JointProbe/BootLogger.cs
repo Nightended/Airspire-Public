@@ -9,6 +9,23 @@ public partial class BootLogger : Logger
     private int _startupFailed, _essentials, _saveError, _testQuit, _resumePreload;
     public bool EssentialsLoaded => Volatile.Read(ref _essentials) != 0;
     public bool SaveError => Volatile.Read(ref _saveError) != 0;
+    private int _patchFailures;
+    public bool PatchAccessFailed => Volatile.Read(ref _patchFailures) != 0;
+
+    private void CheckPatchAccess(string detail)
+    {
+        if (!detail.Contains("Exception:", System.StringComparison.Ordinal) ||
+            !(detail.Contains("DMD<>", System.StringComparison.Ordinal) ||
+              detail.Contains("_Patch", System.StringComparison.Ordinal))) return;
+        bool method = detail.Contains("MethodAccessException:", System.StringComparison.Ordinal);
+        if (!method && !detail.Contains("FieldAccessException:", System.StringComparison.Ordinal)) return;
+        int count = Interlocked.Increment(ref _patchFailures);
+        if (count > 8) return;
+        string target = detail.Contains("DeepCloneFields", System.StringComparison.Ordinal) ? "clone" :
+            detail.Contains("NSubmenu.ConnectSignals", System.StringComparison.Ordinal) ? "settings" : "other";
+        Milestone($"PATCH access kind={(method ? "method" : "field")} target={target}");
+    }
+
     public bool StartupFailed => Volatile.Read(ref _startupFailed) != 0;
     public bool TakeTestQuitRequest() => Interlocked.Exchange(ref _testQuit,0) != 0;
     public bool TakeResumePreloadRequest() => Interlocked.Exchange(ref _resumePreload,0) != 0;
@@ -116,6 +133,7 @@ public partial class BootLogger : Logger
         }
         if (error || message.Contains("[ERROR]"))
         {
+            CheckPatchAccess(message);
             Play(message);
             return;
         }
@@ -127,6 +145,7 @@ public partial class BootLogger : Logger
         bool editorNotify, int errorType, Godot.Collections.Array<ScriptBacktrace> scriptBacktraces)
     {
         string detail = code + " " + rationale;
+        CheckPatchAccess(detail);
         // Flush the original fatal first, even after long runs exhaust ordinary quotas.
         if (detail.Contains("FATAL:", System.StringComparison.Ordinal))
         {

@@ -47,6 +47,7 @@ internal sealed class HarmonyUpdates : IDisposable
     {
         CheckThread();
         if (_ready) return;
+        FinishPortable();
         FinishLoop();
         _loops.Clear();
         if (_flushing || _batches != 0 || Refusal != null)
@@ -197,6 +198,9 @@ internal sealed class HarmonyUpdates : IDisposable
     internal void Reclaim()
     {
         CheckThread();
+        // Desktop can reach this checkpoint before the first initializer.
+        // Flush a partial run but leave unstarted sequences armed until ModelsReady.
+        if (_portable.Pending) FinishPortable();
         FinishLoop();
         if (_batches != 0 || _pending.Count != 0)
             throw new InvalidOperationException("Unfinished Harmony batch at menu preload.");
@@ -219,9 +223,19 @@ internal sealed class HarmonyUpdates : IDisposable
         catch (Exception e) { Refusal ??= e.Message; throw; }
     }
 
+    private Assembly? _portableGame;
+    private readonly PortableStartup _portable = new();
+
+    internal void EnablePortableBatches(Assembly game) => _portableGame = game;
+
+    private void FinishPortable()
+    {
+        if (_portable.Stop()) FlushPending();
+        _portableGame = null;
+    }
+
     // BaseLib 3.4.10 performs two synchronous patch loops outside Harmony's
     // PatchAll batch. Only compact their first, exact sequence in the pinned game.
-    // Stop at any change of target/order. Re-patches remain synchronous.
     private Assembly? _baseGame;
     private readonly Queue<string[]> _loops = new();
     private int _position;
@@ -267,6 +281,21 @@ internal sealed class HarmonyUpdates : IDisposable
             throw new NotSupportedException("Harmony did not provide a callable replacement method.");
         updates.Check(method);
         var original = Original(method).Method;
+        if (_portableGame != null && _batches == 0 && _position == 0)
+        {
+            var action = _portable.Accept(original.Module.Assembly == _portableGame ? original.MetadataToken : 0);
+            if (action == PortableStartup.Step.Mismatch)
+            {
+                _log?.Invoke("DLL MOD portable order changed; restoring synchronous updates");
+                FinishPortable();
+            }
+            else if (action is PortableStartup.Step.Queue or PortableStartup.Step.Commit)
+            {
+                _pending.Add(original, target);
+                if (action == PortableStartup.Step.Commit) FlushPending();
+                return;
+            }
+        }
         if (Compact(original, target)) return;
         if (_afterModels.Contains(original)) _deferred[original] = target;
         else if (_batches != 0) _pending[original] = target;
@@ -291,6 +320,7 @@ internal sealed class HarmonyUpdates : IDisposable
         CheckThread();
         if (start)
         {
+            if (_portable.Pending) FinishPortable();
             FinishLoop();
             if (++_batches == 1) Trace("batch-start");
             return;

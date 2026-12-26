@@ -27,6 +27,31 @@ internal static class InputTests
         [IndexMarker] private int Hidden => 5;
     }
 
+    private static void CheckPortableStartup()
+    {
+        if (PortableStartup.Audited("BonModConfig", Array.Empty<byte>()) ||
+            PortableStartup.Audited("FreeLoadout", new byte[32]) ||
+            PortableStartup.Audited("ThirdParty", new byte[32]))
+            throw new Exception("Unknown payload eligible for compact startup");
+        var order = new PortableStartup();
+        if (order.Accept(0x06007af5) != PortableStartup.Step.Immediate ||
+            order.Accept(0x06005f36) != PortableStartup.Step.Queue ||
+            order.Accept(0x06005f36) != PortableStartup.Step.Mismatch ||
+            !order.Stop() || order.Stop() || order.Accept(0x06005f36) != PortableStartup.Step.Immediate)
+            throw new Exception("Unexpected patch must flush once and stay synchronous");
+        order = new PortableStartup();
+        foreach (int row in new[] { 0x5f36, 0x5fde, 0x1a6b, 0x1a6c, 0x7433, 0x73e8, 0x7418,
+            0x7434, 0x743a, 0x824c, 0x8254, 0x8251, 0x8f58, 0x8f59 })
+        {
+            var step = order.Accept(0x06000000 | row);
+            if (step != (row == 0x8f59 ? PortableStartup.Step.Commit : PortableStartup.Step.Queue))
+                throw new Exception("Incorrect patch loop boundary");
+        }
+        if (order.Pending || order.Accept(0x06005f36) != PortableStartup.Step.Immediate ||
+            order.Accept(0x060056fc) != PortableStartup.Step.Queue || !order.Stop())
+            throw new Exception("Repeated patch or interrupted startup");
+    }
+
     private static void CheckRooms()
     {
         var policy = new RoomPolicy();
@@ -214,6 +239,12 @@ internal static class InputTests
         if (!DiagnosticZip.Preview(folder, 5).Contains("fps=20.0") || DiagnosticZip.Preview(folder, 0).Contains("PRIVATE") ||
             !DiagnosticZip.Preview(folder, 1).Contains("queue") || DiagnosticZip.Preview(folder, 2) != "")
             throw new Exception("Unexpected diagnostic preview");
+        bootText += stamp + "PATCH access kind=method target=clone\n" +
+            stamp + "PATCH access kind=field target=PRIVATE\n";
+        File.WriteAllText(boot, bootText);
+        if (!DiagnosticZip.Preview(folder, 2).Contains("patchAccess") ||
+            !DiagnosticZip.Preview(folder, 3).Contains("target=clone"))
+            throw new Exception("Missing runtime patch diagnostic");
         File.WriteAllText(memory, "BOOT unix_seconds footprint_bytes available_bytes\n" +
             "1767225600.500 10240 8192\nENGINE 1767225600.500 4096 -1 -1\n");
         File.WriteAllText(Path.Combine(folder, "save.zip"), "PRIVATE-SAVE");
@@ -358,6 +389,7 @@ internal static class InputTests
             CheckPortable(docs);
             CheckSavedProperties();
         CheckRooms();
+        CheckPortableStartup();
         if (!MenuTexturePlan.Extra("res://images/vfx/spark.png",512,512,0) ||
             MenuTexturePlan.Extra("res://images/vfx/spark.png",512,512,9) ||
             MenuTexturePlan.Extra("res://images/vfx/spark.png",513,512,0) ||
