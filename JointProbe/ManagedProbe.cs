@@ -243,7 +243,7 @@ public partial class ManagedProbe : Control
             ShowHomeStatus(L("Restart Mod Lab before starting the game."));
             return;
         }
-        if (BaseLibSelected && !HasCurrentProof())
+        if (HasDllMods && !HasCurrentProof())
         {
             ShowHomeStatus(L("Run this build's Harmony probe successfully, then restart Mod Lab."));
             return;
@@ -293,7 +293,9 @@ public partial class ManagedProbe : Control
     private string _modMessage = "";
     private readonly System.Collections.Generic.List<string> _textureMods = new();
     private string _launchMod;
-    private bool HasMods => BaseLibSelected || _textureMods.Count != 0;
+    public string[] PortableSelection { get; private set; } = Array.Empty<string>();
+    public bool HasDllMods => BaseLibSelected || PortableSelection.Length > 0;
+    private bool HasMods => HasDllMods || _textureMods.Count != 0;
     private const string BaseOnly = "BaseLib";
     public bool DllModPairSelected => ModLab && _launchMod == DllModAudit.PairName;
     public bool BaseLibSelected => ModLab && (_launchMod == BaseOnly || DllModPairSelected);
@@ -379,6 +381,7 @@ public partial class ManagedProbe : Control
         if (!HasMods) return L("Off");
         var labels = _textureMods.ConvertAll(name => name[..^21]);
         if (BaseLibSelected) labels.Insert(0, DllModPairSelected ? DllModAudit.PairTitle : "BaseLib 3.4.10");
+        foreach (string name in PortableSelection) labels.Add(DllModAudit.PortableId(name));
         return string.Join(" + ", labels);
     }
 
@@ -396,6 +399,7 @@ public partial class ManagedProbe : Control
                 _lastModStage = DateTime.UtcNow.ToString("u") + "  " + LaunchModLabel();
                 var selected = new System.Collections.Generic.List<string>(_textureMods);
                 if (BaseLibSelected) selected.Add(_launchMod);
+                selected.AddRange(PortableSelection);
                 File.WriteAllLines(path + ".selection.tmp", selected);
                 File.Move(path + ".selection.tmp", path + ".selection", true);
             }
@@ -727,9 +731,11 @@ public partial class ManagedProbe : Control
         }
         content.AddChild(DashboardLabel(L("Mods use the separate Mod Lab saves."), 15));
         var status = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        CheckBox trust = null;
         AddActionButton(content, "Disable all Mods", () => {
             foreach (var item in choices) item.Box.ButtonPressed = false;
             _launchMod = null;
+            PortableSelection = Array.Empty<string>();
             _textureMods.Clear();
             ShowHomeStatus();
             status.Text = L("Off");
@@ -743,6 +749,21 @@ public partial class ManagedProbe : Control
                 library.Toggled += on => { if (!on) restart.ButtonPressed = false; };
                 restart.Toggled += on => { if (on) library.ButtonPressed = true; };
                 content.AddChild(DashboardLabel(L("QuickRestart requires BaseLib and a successful Harmony probe."), 14, MutedColor));
+            }
+            if (OS.HasFeature("ios"))
+            {
+                bool any = false;
+                foreach (string file in DllModAudit.PortableInstalled(root))
+                {
+                    any = true;
+                    Choice(file, DllModAudit.PortableId(file) + " · " + file[^68..^60], Array.IndexOf(PortableSelection, file) >= 0);
+                }
+                if (any)
+                {
+                    content.AddChild(DashboardLabel(L("DLLs run with app permissions and can modify saves. Only enable trusted code."), 14, new Color("#efbf84")));
+                    trust = new CheckBox { Text = L("I trust the selected third-party DLLs"), CustomMinimumSize = new Vector2(0, 46) };
+                    content.AddChild(trust);
+                }
             }
             foreach (string name in LocalMods.Installed(root))
             {
@@ -784,17 +805,36 @@ public partial class ManagedProbe : Control
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { status.Text = L("Record unavailable"); }
         AddActionButton(content, "Use for next launch", () => {
             var selected = choices.FindAll(x => x.Box.ButtonPressed);
-            var textures = selected.FindAll(x => x.Id != DllModAudit.PairName && x.Id != BaseOnly).ConvertAll(x => x.Id);
+            var extra = selected.FindAll(x => DllModAudit.IsPortable(x.Id)).ConvertAll(x => x.Id).ToArray();
+            if (extra.Length > 0 && trust?.ButtonPressed != true)
+            { status.Text = L("Confirm that you trust these DLLs before enabling them."); return; }
+            var textures = selected.FindAll(x => x.Id != DllModAudit.PairName && x.Id != BaseOnly && !DllModAudit.IsPortable(x.Id)).ConvertAll(x => x.Id);
             try { LocalMods.CheckSelection(root, textures); }
             catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
             { status.Text = L("Check texture conflicts or package limits.") + "\n" + ex.Message; return; }
-            _launchMod = selected.Exists(x => x.Id == DllModAudit.PairName) ? DllModAudit.PairName :
-                selected.Exists(x => x.Id == BaseOnly) ? BaseOnly : null;
-            _textureMods.Clear();
-            _textureMods.AddRange(textures);
-            status.Text = L("Next launch Mod") + "   " + LaunchModLabel();
-            if (BaseLibSelected) status.Text += "\n" + L("Experimental DLL launch requires a successful Harmony probe for this build.");
-            ShowHomeStatus();
+            bool quick = selected.Exists(x => x.Id == DllModAudit.PairName);
+            bool library = quick || selected.Exists(x => x.Id == BaseOnly);
+            string Apply()
+            {
+                _launchMod = quick ? DllModAudit.PairName : library ? BaseOnly : null;
+                PortableSelection = extra;
+                _textureMods.Clear();
+                _textureMods.AddRange(textures);
+                ShowHomeStatus();
+                return L("Next launch Mod") + "   " + LaunchModLabel() +
+                    (HasDllMods ? "\n" + L("Experimental DLL launch requires a successful Harmony probe for this build.") : "");
+            }
+            if (extra.Length == 0) { status.Text = Apply(); return; }
+            page.Hide();
+            page.QueueFree();
+            StartLocalOperation(() => {
+                DllModAudit.ResolvePortable(root, extra, library, quick, false);
+                return "";
+            }, _ => {
+                _returnToMods = false;
+                _modMessage = Apply();
+                ShowMods();
+            }, modOperation: true);
         });
         void PickMod(string name)
         {
@@ -828,6 +868,7 @@ public partial class ManagedProbe : Control
         AddActionButton(content, "Check DLL Mod ZIP", () => PickMod(DllModAudit.PickerName));
         if (OS.HasFeature("ios"))
         {
+            AddActionButton(content, "Import third-party DLL ZIP", () => PickMod(DllModAudit.PortablePicker));
             AddActionButton(content, "Import BaseLib + QuickRestart ZIP", () => PickMod(DllModAudit.PairName));
             if (!_proofNeedsRestart && HasCurrentProof())
                 content.AddChild(DashboardLabel(L("Harmony verified for this build and OS."), 15, AccentColor));
@@ -863,6 +904,8 @@ public partial class ManagedProbe : Control
         StartLocalOperation(() => {
             try
             {
+                if (name == DllModAudit.PortablePicker)
+                    return "DLL imported (off)\n" + DllModAudit.InstallPortable(root, path);
                 if (name == DllModAudit.PairName)
                 {
                     DllModAudit.InstallPair(root, path);
@@ -1296,7 +1339,7 @@ public partial class ManagedProbe : Control
         EndTrace();
         RestoreLauncherOrientation();
         WatchStartup = null;
-        if ((BaseLibSelected || _unlockExecuting) && _bootStatus != null) GetTree().Paused = true;
+        if ((HasDllMods || _unlockExecuting) && _bootStatus != null) GetTree().Paused = true;
         _bootLog?.Milestone("BOOT FAILURE");
         _bootLog?.Write(error.ToString());
         string message = L("BOOT STOP") + "   " + _language.Detail(error.Message) + "\nAirspire-Boot.txt / Airspire-Code.txt";
@@ -1922,6 +1965,7 @@ public partial class ManagedProbe : Control
                     if (_displayOptions.RecordFrames)
                     {
                         string mode = DllModPairSelected ? "pair" : BaseLibSelected ? "base" : "off";
+                        if (PortableSelection.Length != 0) mode += "+dll";
                         if (_textureMods.Count > 0) mode += "+textures";
                         _frames = new FrameRecorder(mode, _bootLog.Play, BootFootprint, BootAvailable);
                     }

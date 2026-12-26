@@ -11,7 +11,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 
 // Inspect the two candidate mods without loading their assemblies or resource packs.
-internal static class DllModAudit
+internal static partial class DllModAudit
 {
     internal const string ReportName = "Airspire-DLL-Mod.txt";
     internal const string PickerName = "Airspire-DLL-Mod.zip";
@@ -43,7 +43,7 @@ internal static class DllModAudit
         finally { File.Delete(pending); }
     }
 
-    internal static RuntimeModule[] ReadPair(string path)
+    internal static RuntimeModule[] ReadPair(string path, bool includeQuickRestart = true)
     {
         using var file = LocalMods.Open(path);
         using var zip = LocalMods.OpenArchive(file);
@@ -54,6 +54,7 @@ internal static class DllModAudit
         var resources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (string id in Candidates)
         {
+            if (!includeQuickRestart && id == "QuickRestart") continue;
             string fileName = id + ".json";
             var manifest = entries.Values.SingleOrDefault(entry => Path.GetFileName(entry.FullName) == fileName)
                 ?? throw new InvalidDataException("Missing DLL Mod manifest: " + fileName);
@@ -134,12 +135,17 @@ internal static class DllModAudit
         }
         if (stream.Position != stream.Length || records.Count == 0) throw new InvalidDataException("Invalid DLL Mod PCK index.");
         if (records.Count == count) return (pack, paths.ToArray());
-        using var cleaned = new MemoryStream(pack.Length);
-        using var writer = new BinaryWriter(cleaned);
-        writer.Write(pack.AsSpan(0, (int)index));
-        writer.Write(records.Count);
-        foreach (var record in records) writer.Write(pack.AsSpan(record.Start, record.Length));
-        return (cleaned.ToArray(), paths.ToArray());
+        // Only the trailing directory changes. Forward compaction is overlap-safe.
+        int cursor = (int)index;
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(pack.AsSpan(cursor), records.Count);
+        cursor += 4;
+        foreach (var record in records)
+        {
+            Array.Copy(pack, record.Start, pack, cursor, record.Length);
+            cursor += record.Length;
+        }
+        Array.Resize(ref pack, cursor);
+        return (pack, paths.ToArray());
     }
 
     internal static void Publish(string documents, string report)

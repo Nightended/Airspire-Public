@@ -4,9 +4,69 @@ using System.IO;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Threading;
+using System.Linq;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Reflection.PortableExecutable;
 
 internal static class InputTests
 {
+    private static void CheckPortable(string documents)
+    {
+        string root = Directory.CreateDirectory(Path.Combine(documents, "dll-test")).FullName;
+        string Install(string id, string requires = "", Machine machine = Machine.I386)
+        {
+            // Metadata only. Never execute a test package.
+            var md = new MetadataBuilder();
+            var name = md.GetOrAddString(id);
+            var version = new Version(1, 0, 0, 0);
+            md.AddModule(0, name, md.GetOrAddGuid(Guid.NewGuid()), default, default);
+            md.AddAssembly(name, version, default, default, 0, 0);
+            md.AddAssemblyReference(md.GetOrAddString("sts2"), version, default, default, 0, default);
+            var pe = new ManagedPEBuilder(new PEHeaderBuilder(machine: machine,
+                imageCharacteristics: Characteristics.Dll | Characteristics.ExecutableImage),
+                new MetadataRootBuilder(md), new BlobBuilder(), strongNameSignatureSize: 0);
+            var blob = new BlobBuilder();
+            pe.Serialize(blob);
+            string source = Path.Combine(root, id + ".zip");
+            using (var zip = ZipFile.Open(source, ZipArchiveMode.Create))
+            {
+                using (var dll = zip.CreateEntry(id + "/" + id + ".dll").Open()) blob.WriteContentTo(dll);
+                using var json = zip.CreateEntry(id + "/" + id + ".json").Open();
+                System.Text.Json.JsonSerializer.Serialize(json, new { id, version = "1.0.0", has_dll = true,
+                    has_pck = false, dependencies = requires.Split(',', StringSplitOptions.RemoveEmptyEntries) });
+            }
+            DllModAudit.InstallPortable(root, source);
+            return DllModAudit.PortableInstalled(root).Single(n => DllModAudit.PortableId(n) == id);
+        }
+        void Reject(Action check)
+        {
+            try { check(); }
+            catch (InvalidDataException) { return; }
+            throw new Exception("Invalid DLL package or dependency accepted");
+        }
+        var a = Install("Tools", "Library");
+        var b = Install("Library", "BaseLib", Machine.Amd64);
+        var pair = new[] { a, b };
+        Reject(() => DllModAudit.ResolvePortable(root, pair, false, false, true));
+        Reject(() => DllModAudit.ResolvePortable(root, new[] { a }, true, false, true));
+        var sorted = DllModAudit.ResolvePortable(root, pair, true, false, true);
+        using var image = new PEReader(new MemoryStream(sorted[0].Image));
+        if (sorted[0].Id != "Library" || sorted[1].Id != "Tools" || sorted[0].Pack.Length != 0 ||
+            image.PEHeaders.CoffHeader.Machine != Machine.Arm64 || LocalMods.Installed(root).Any())
+            throw new Exception("DLL ordering, ARM64 launch copy or texture isolation");
+        Reject(() => Install("0Harmony"));
+        Reject(() => DllModAudit.ResolvePortable(root, Array.Empty<string>(), false, true, true));
+        Reject(() => DllModAudit.ResolvePortable(root, pair, true, false, true,
+            new Dictionary<string, byte[]> { ["library"] = Array.Empty<byte>() }));
+        Reject(() => DllModAudit.ResolvePortable(root, new string[9], false, false, true));
+        Reject(() => DllModAudit.ResolvePortable(root, new[] { a, a }, true, false, true));
+        var cycle = new[] { Install("Left", "Right"), Install("Right", "Left") };
+        Reject(() => DllModAudit.ResolvePortable(root, cycle, false, false, true));
+        File.AppendAllText(Path.Combine(LocalMods.Store(root), b), "changed");
+        Reject(() => DllModAudit.ResolvePortable(root, pair, true, false, true));
+    }
+
     private static void CheckLocalMods(string documents)
     {
         string root = Directory.CreateDirectory(Path.Combine(documents, "mod-test")).FullName;
@@ -80,6 +140,7 @@ internal static class InputTests
             stamp + "PLAY gapMs=1000 bytes=1048576 seed=PRIVATE-SEED path=/PRIVATE-PATH\n" +
             stamp + "PRELOAD QUEUE active id=1 name=\"PRIVATE-SESSION\" waiting=2 pending=3 inFlight=1 finalizing=0 " +
             "vfxPending=0 vfxActive=False loaded=12 activeObservedMs=0 waitObservedMs=5 completed=False footprintBytes=200 availableBytes=300\n" +
+            stamp + "DLL MOD phase=verified ms=254 generated=364 generatedBytes=22 pending=0 redirects=326 updates=10 deltaBytes=39 managedBytes=41 footprintBytes=45 availableBytes=48\n" +
             stamp + "ENGINE /PRIVATE-PATH\n";
         var frames = new List<string>();
         var recorder = new FrameRecorder("base+textures", frames.Add, () => 111, () => 222);
@@ -113,7 +174,7 @@ internal static class InputTests
             string counters = Read("memory.tsv");
             if (zip.Entries.Count != 2 || report.Contains("PRIVATE") || counters.Contains("1767225600") ||
                 !report.Contains("0\tverify\telapsedMs=321") || !report.Contains("viewport=1920x1440") ||
-                !report.Contains("frames\tmode=base+textures combat=True") || !report.Contains("availableBytes=222") ||
+                !report.Contains("harmony\tphase=verified elapsedMs=254") || !report.Contains("frames\tmode=base+textures combat=True") || !report.Contains("availableBytes=222") ||
                 !report.Contains("queue\tphase=active id=1 waiting=2") ||
                 !counters.Contains("500\tprocess\tfootprintBytes=10240 availableBytes=8192") ||
                 !counters.Contains("500\tengine\tmetalBytes=4096"))
@@ -235,6 +296,7 @@ internal static class InputTests
             CheckSaveZip(docs);
             CheckDiagnosticZip(docs);
             CheckLocalMods(docs);
+            CheckPortable(docs);
             if (InputCheck.InputIssues(docs).Count != 4) throw new Exception("Missing input list incomplete");
             var header = new byte[52];
             void Put(int at, int value) => BitConverter.GetBytes(value).CopyTo(header,at);

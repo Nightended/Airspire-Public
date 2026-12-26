@@ -151,11 +151,24 @@ Build 16.1 的 Release 宿主关闭了元数据更新。重复复制 Harmony 文
 
 - 设置 → 操作 → 内置快速重启默认开启。只在单人可续档的暂停菜单中提供，读取本局最近自动存档，放弃保存点之后的操作。开启外部 QuickRestart 时只使用外部按钮。
 - 使用原组合 ZIP，两个 DLL 仍在导入时一起校验。新构建启用 DLL 前先验证 Harmony 并重开。选择 QuickRestart 会勾选 BaseLib，取消 BaseLib 会取消 QuickRestart。点「用于下次启动」生效。重开默认关闭，允许手动勾选上次组合。
-- 模型就绪后按顺序执行 BaseLib 滚动选择初始化和已登记的暂停菜单方法替换。重复方法保留最后一次替换。队列异常或缺少预期目标会阻止进入游戏。日志应出现一次 `DLL MOD deferred complete`，BaseLib 单开预期为 316 和 0，组合预期为 316 和 4。未开放任意 DLL。
+- 模型就绪后按顺序执行 BaseLib 滚动选择初始化和已登记的暂停菜单方法替换。重复方法保留最后一次替换。队列异常或缺少预期目标会阻止进入游戏。日志应出现一次 `DLL MOD deferred complete`，BaseLib 单开预期为 316 和 0，组合预期为 316 和 4。第三方 DLL 的支持范围见下节。
 - 设置 → 系统 → 记录帧率与性能默认关闭，可与右上角 HUD 独立使用。两个新开关均可存入启动预设。保持画质和帧率上限一致，分三次冷启动，关闭纹理模组，分别选择关闭、仅 BaseLib、完整组合。比较相同战斗的多个稳定窗口，并验证重载前后的房间坐标与血量。
 - 在日志查看器「帧率与性能」或导出的 `boot.tsv` 查看 `frames`。每约 5 秒记录主循环帧间隔，切换战斗状态或挂起时提前结算，排除后台时间。比较 `combat=True` 的完整窗口。P95/P99、最大间隔单位为微秒，`slow50` 为至少 50 毫秒的帧数，GC 各代计数是窗口增量，内存单位为字节。该采样不测 GPU 呈现时间，不能直接推断单个补丁耗时。
 
 
+
+### M2.19.9 通用 DLL 试验与 BaseLib 批量初始化
+
+参考 Android 的 [Harmony 初始化](https://github.com/ModinMobileSTS/sts2-android-compat/blob/0e0fe31d9c6921148444fd933a1447fbc2172e85/STS2AndroidPortCompat/HarmonyAndroidCompat.cs)、[原版加载器接入](https://github.com/ModinMobileSTS/sts2-android-compat/blob/0e0fe31d9c6921148444fd933a1447fbc2172e85/STS2AndroidPortCompat/Patches/ModLoaderPatches.cs) 和 [纯 IL 映像检查](https://github.com/ModinMobileSTS/sts2-android-compat/blob/0e0fe31d9c6921148444fd933a1447fbc2172e85/STS2AndroidPortCompat/Patches/CoreClrModImages.cs)。iOS 保留 Mono 解释器和原有 Harmony 探针。仅在本次启动副本中调整满足限制的无签名纯 IL x64 DLL 的架构标记。原生 x64 代码无法通过此方式运行。
+
+1. 在 Mod Lab 完成当前构建的 Harmony 验证并重开。原组合包和 Harmony 输入格式不变。
+2. 打开「本地 Mod」→「导入第三方 DLL 模组 ZIP」。每包包含同名的 `Example.json`、`Example.dll`，按清单可附 `Example.pck`，放在根目录或同一层子目录。清单 id 和程序集名都须为 `Example`。导入只读取文件和元数据。第三方 DLL 在启用后拥有应用权限，可能修改或删除存档。请先导出存档，只使用可信代码。
+3. 勾选需要的模组及依赖，确认信任后点「用于下次启动」。依赖 BaseLib 时一并勾选原组合包中的 BaseLib。最多同时选择 8 个额外 DLL，单 DLL 上限 12 MiB，额外 DLL 与 PCK 合计上限 64 MiB。启动时再次校验 ZIP 摘要、依赖顺序及资源冲突。重开默认关闭。
+4. 优先测试针对当前游戏版本的工具类 Mod。暂不保证自定义角色、额外 Godot 脚本、泛型方法、跨第三方程序集补丁可用。单包多 DLL、原生插件和自带 Harmony 不支持。原版加载器报告错误或组合包缺少预期补丁时中止启动。
+
+仅合并已核对的 BaseLib 3.4.10 序列化与章节补丁，顺序变化时立即提交已收集的方法。记录 `DLL MOD phase` 中的累计时间、更新次数、重定向数和内存。选择「性能诊断」预设同时记录帧率，导出日志后查看 `boot.tsv` 的 `harmony` 和 `frames`。在同一设备、相同预热缓存和画质下对照关闭 Mod、单开 BaseLib、组合包三次启动，分别检查首个房间、快速重启、同一战斗持续帧率和内存警告。桌面测试的更新次数不代表 iOS 实测性能。
+
+### Harmony 探针
 
 Mod Lab 可以独立测试 Harmony 的方法替换。提取 [Lib.Harmony 2.4.2](https://www.nuget.org/packages/Lib.Harmony/2.4.2) 的 `lib/net9.0/0Harmony.dll`，用本地工具生成探针输入：
 

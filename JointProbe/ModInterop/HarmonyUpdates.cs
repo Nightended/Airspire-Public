@@ -47,6 +47,8 @@ internal sealed class HarmonyUpdates : IDisposable
     {
         CheckThread();
         if (_ready) return;
+        FinishLoop();
+        _loops.Clear();
         if (_flushing || _batches != 0 || Refusal != null)
             throw new InvalidOperationException("Unsafe deferred patch flush: " + Refusal);
         _flushing = true;
@@ -81,6 +83,8 @@ internal sealed class HarmonyUpdates : IDisposable
     private long _generatedBytes;
     private long _start;
     private Func<long>? _footprint, _available;
+    private Action<string>? _boot;
+    private bool _singlePointers;
     internal string? Refusal { get; private set; }
 
     internal HarmonyUpdates(Assembly harmony, MethodInfo? scenePostfix = null, Action<string>? log = null)
@@ -150,8 +154,9 @@ internal sealed class HarmonyUpdates : IDisposable
         return _scope.LoadFromStream(stream);
     }
 
-    internal void Observe(Func<long> footprint, Func<long> available)
+    internal void Observe(Func<long> footprint, Func<long> available, Action<string>? boot = null)
     {
+        _boot = boot;
         _footprint = footprint;
         _available = available;
         _start = Environment.TickCount64;
@@ -168,19 +173,26 @@ internal sealed class HarmonyUpdates : IDisposable
             generations += target.Generation;
             bytes += target.UpdateBytes;
         }
-        _log($"DLL MOD phase={phase} ms={Environment.TickCount64 - _start} generated={_generated} generatedBytes={_generatedBytes} pending={_pending.Count} redirects={_redirects} updates={generations} deltaBytes={bytes} managedBytes={GC.GetTotalMemory(false)} footprintBytes={_footprint()} availableBytes={_available!()}");
+        string line = $"DLL MOD phase={phase} ms={Environment.TickCount64 - _start} generated={_generated} generatedBytes={_generatedBytes} pending={_pending.Count} redirects={_redirects} updates={generations} deltaBytes={bytes} managedBytes={GC.GetTotalMemory(false)} footprintBytes={_footprint()} availableBytes={_available!()}";
+        _log(line);
+        _boot?.Invoke(line);
+        if (phase == "verified")
+        {
+            _boot = null;
+            _footprint = _available = null;
+        }
     }
 
     internal void Reclaim()
     {
         CheckThread();
+        FinishLoop();
         if (_batches != 0 || _pending.Count != 0)
             throw new InvalidOperationException("Unfinished Harmony batch at menu preload.");
         // One collection after the synchronous initializer has unwound. Never
         // wait for finalizers on the Godot thread or clear live method bodies.
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
         Trace("pre-menu");
-        _footprint = _available = null;
     }
 
     private MethodInfo? RouteCompiledPostfix(MethodBase method, object patches)
@@ -196,6 +208,45 @@ internal sealed class HarmonyUpdates : IDisposable
         catch (Exception e) { Refusal ??= e.Message; throw; }
     }
 
+    // BaseLib 3.4.10 performs two synchronous patch loops outside Harmony's
+    // PatchAll batch. Only compact their first, exact sequence in the pinned game.
+    // Stop at any change of target/order. Re-patches remain synchronous.
+    private Assembly? _baseGame;
+    private readonly Queue<string[]> _loops = new();
+    private int _position;
+
+    internal void EnableBaseLibBatches(Assembly game)
+    {
+        _baseGame = game;
+        _loops.Enqueue(new[] { "Card", "Relic", "Potion", "Reward", "Player", "Run" }
+            .Select(n => "MegaCrit.Sts2.Core.Saves.MegaCritSerializerContext.Serializable" + n + "PropInit").ToArray());
+        _loops.Enqueue((from act in new[] { "DeprecatedAct", "Glory", "Hive", "Overgrowth", "Underdocks" }
+                        from name in new[] { "GenerateAllEncounters", "get_AllEvents" }
+                        select "MegaCrit.Sts2.Core.Models.Acts." + act + "." + name).ToArray());
+    }
+
+    private void FinishLoop()
+    {
+        if (_position == 0) return;
+        _loops.Dequeue();
+        _position = 0;
+        FlushPending();
+    }
+
+    private bool Compact(MethodBase method, MethodInfo target)
+    {
+        if (_batches != 0 || _loops.Count == 0) return false;
+        string key = method.DeclaringType?.FullName + "." + method.Name;
+        if (method.Module.Assembly != _baseGame || key != _loops.Peek()[_position])
+        {
+            FinishLoop();
+            return false;
+        }
+        _pending.Add(method, target);
+        if (++_position == _loops.Peek().Length) FinishLoop();
+        return true;
+    }
+
     private void ApplyReplacement(MethodBase method, MethodBase replacement)
     {
         CheckThread();
@@ -205,6 +256,7 @@ internal sealed class HarmonyUpdates : IDisposable
             throw new NotSupportedException("Harmony did not provide a callable replacement method.");
         updates.Check(method);
         var original = Original(method).Method;
+        if (Compact(original, target)) return;
         if (_afterModels.Contains(original)) _deferred[original] = target;
         else if (_batches != 0) _pending[original] = target;
         else
@@ -228,17 +280,73 @@ internal sealed class HarmonyUpdates : IDisposable
         CheckThread();
         if (start)
         {
+            FinishLoop();
             if (++_batches == 1) Trace("batch-start");
             return;
         }
         if (_batches == 0) throw new InvalidOperationException("Unbalanced Harmony update batch.");
         if (--_batches != 0 || _pending.Count == 0) return;
+        FlushPending();
+    }
+
+    // A large PatchAll used to allocate a DynamicMethod and delegate per
+    // redirect. Keep Mono's interpreter ldftn contract and check each chunk
+    // against the known single-target path before publishing any update.
+    private (MethodBase, IntPtr)[] ResolvePointers(KeyValuePair<MethodBase, MethodInfo>[] entries)
+    {
+        var result = new (MethodBase, IntPtr)[entries.Length];
+        const int size = 32;
+        var values = new IntPtr[size];
+        for (int start = 0; start < entries.Length; start += size)
+        {
+            int count = Math.Min(size, entries.Length - start);
+            var first = MethodDetour.FunctionPointer(entries[start].Value);
+            bool grouped = false;
+            if (!_singlePointers && count > 1)
+            {
+                try
+                {
+                    var load = new DynamicMethod("BatchPointers", typeof(void), new[] { typeof(IntPtr[]) },
+                        typeof(MethodDetour).Module, skipVisibility: true);
+                    var il = load.GetILGenerator();
+                    for (int i = 0; i < count; i++)
+                    {
+                        il.Emit(OpCodes.Ldarg_0);
+                        il.Emit(OpCodes.Ldc_I4, i);
+                        il.Emit(OpCodes.Ldftn, entries[start + i].Value);
+                        il.Emit(OpCodes.Stelem_I);
+                    }
+                    il.Emit(OpCodes.Ret);
+                    load.CreateDelegate<Action<IntPtr[]>>()(values);
+                    grouped = values[0] == first && Array.IndexOf(values, IntPtr.Zero, 0, count) < 0;
+                }
+                catch (Exception ex) when (ex is NotSupportedException or InvalidProgramException or
+                    ArgumentException or MemberAccessException or TypeLoadException)
+                { grouped = false; }
+                if (!grouped)
+                {
+                    _singlePointers = true;
+                    _log?.Invoke("DLL MOD falling back to single ldftn");
+                }
+            }
+            for (int i = 0; i < count; i++)
+            {
+                var entry = entries[start + i];
+                result[start + i] = (entry.Key, i == 0 ? first :
+                    grouped ? values[i] : MethodDetour.FunctionPointer(entry.Value));
+            }
+        }
+        return result;
+    }
+
+    private void FlushPending()
+    {
         Trace("batch-flush");
         try
         {
             foreach (var group in _pending.GroupBy(pair => pair.Key.Module.Assembly))
             {
-                var redirects = group.Select(pair => (pair.Key, MethodDetour.FunctionPointer(pair.Value))).ToArray();
+                var redirects = ResolvePointers(group.ToArray());
                 _targets[group.Key].Redirect(redirects);
                 Progress(redirects.Length);
             }

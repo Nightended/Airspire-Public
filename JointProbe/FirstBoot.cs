@@ -124,11 +124,11 @@ internal static partial class CodeProbe
         log("BOOT verifying dependencies");
         bool interpreterBoot = OS.HasFeature("ios");
         int ordinaryLimit = parent.PreloadRequestLimit;
-        if (parent.BaseLibSelected) parent.RecordModStage("Checking DLL selection");
-        var game = Identity(docs,sdk,log,interpreterBoot,ordinaryLimit,parent.BaseLibSelected,parent.DllModPairSelected).Assembly;
-        if (parent.BaseLibSelected) parent.RecordModStage("DLL selection staged");
+        if (parent.HasDllMods) parent.RecordModStage("Checking DLL selection");
+        var game = Identity(docs,sdk,log,interpreterBoot,ordinaryLimit,parent.HasDllMods,parent.DllModPairSelected,parent.BaseLibSelected,parent.PortableSelection).Assembly;
+        if (parent.HasDllMods) parent.RecordModStage("DLL selection staged");
 #if AIRSPIRE_HARMONY_PROOF
-        dllModLaunch?.Observe(parent.BootFootprint, parent.BootAvailable);
+        dllModLaunch?.Observe(parent.BootFootprint, parent.BootAvailable, parent.BootTrace);
 #endif
         GD.Print("Airspire startup: PrewarmJit " + (interpreterBoot ? "skipped (verified)" : "unchanged"));
         var steamActive = CheckOffline(game,log);
@@ -153,6 +153,9 @@ internal static partial class CodeProbe
         RestoreSettings(docs,log);
         StageScripts(game,log);
         Godot.Bridge.ScriptManagerBridge.LookupScriptsInAssembly(game);
+#if AIRSPIRE_HARMONY_PROOF
+        dllModLaunch?.Trace("scripts-ready");
+#endif
         log("BOOT scripts registered");
         var type = game.GetType(GameType,true)!;
         var startup = type.GetProperty("GameStartupComplete") ?? throw new MissingMemberException(GameType,"GameStartupComplete");
@@ -166,6 +169,9 @@ internal static partial class CodeProbe
         using var scene = ResourceLoader.Load<PackedScene>(ScenePath) ?? throw new InvalidDataException("GAME SCENE");
         log("BOOT instantiating");
         var gameNode = scene.Instantiate<Node>();
+#if AIRSPIRE_HARMONY_PROOF
+        dllModLaunch?.Trace("scene-instantiated");
+#endif
         try
         {
             if (gameNode.GetType() != type) throw new InvalidDataException("GAME TYPE " + gameNode.GetType());
@@ -173,6 +179,9 @@ internal static partial class CodeProbe
             log("BOOT NGame id=" + gameNode.GetInstanceId() + " children=" + gameNode.GetChildCount());
             log("BOOT entering tree");
             root.AddChild(gameNode);
+#if AIRSPIRE_HARMONY_PROOF
+            dllModLaunch?.Trace("root-added");
+#endif
         }
         finally { if (gameNode.GetParent() == null) gameNode.Free(); }
         if (!gameNode.IsInsideTree() || !gameNode.IsNodeReady()) throw new InvalidDataException("GAME NOT READY");
@@ -236,6 +245,7 @@ internal static partial class CodeProbe
                 checkModels(true);
 #if AIRSPIRE_HARMONY_PROOF
                 dllModLaunch?.ModelsReady(log);
+                dllModLaunch?.Trace("models-ready");
 #endif
             }
             catch

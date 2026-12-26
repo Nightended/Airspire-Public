@@ -22,7 +22,7 @@ internal sealed class LaunchProfiles
     private readonly string _path;
     private List<LaunchProfile> _entries = new() {
         new("default", "Default", LaunchOptions.Default, true),
-        new("diagnostics", "Diagnostics", LaunchOptions.Default with { WarmEffects = false, PerfHud = true }, true)
+        new("diagnostics", "Diagnostics", LaunchOptions.Default with { WarmEffects = false, PerfHud = true, RecordFrames = true }, true)
     };
 
     internal LaunchProfiles(string path)
