@@ -43,6 +43,11 @@ jobs:
         run: |
           python3 -B -m unittest discover -v
           python3 -B -m unittest discover -v -s InterpreterProbe
+      - uses: actions/setup-dotnet@c2fa09f4bde5ebb9d1777cf28262a3eb3db3ced7
+        with:
+          dotnet-version: '9.0.313'
+      - name: Run offline Mod regression fixtures
+        run: dotnet run --project JointProbe/Regression/Regression.csproj -c Release
       - name: Check build script syntax
         run: |
           bash -n JointProbe/build.sh
