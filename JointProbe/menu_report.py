@@ -28,10 +28,14 @@ def native_samples(lines, start):
         elif current and re.fullmatch(r"ENGINE \d{1,12}\.\d{3}(?: (?:-1|\d{1,20})){3}", line.strip()):
             _, t, metal, audio, high = line.split()
             if float(t) == current[-1][0]:
-                current[-1] = (*current[-1][:3], int(metal), int(audio), int(high))
+                current[-1] = (*current[-1][:3], int(metal), int(audio), int(high), *current[-1][6:])
+        elif current and re.fullmatch(r"VM \d{1,12}\.\d{3}(?: \d{1,20}){4}", line.strip()):
+            _, t, *values = line.split()
+            if float(t) == current[-1][0]:
+                current[-1] = (*current[-1][:6], *map(int, values))
         elif current is not None and re.fullmatch(r"\d{1,12}\.\d{3} \d{1,20} \d{1,20}", line.strip()):
             t, used, available = line.split()
-            current.append((float(t), int(used), int(available)))
+            current.append((float(t), int(used), int(available), -1, -1, -1))
     matches = [g for g in groups if g and abs(g[0][0] - start) <= 5]
     return matches[0] if len(matches) == 1 else []
 
@@ -129,6 +133,25 @@ def report(boot, memory=()):
                 managed.append((int(post[1]), int(post[3])))
         if msg == "POST MENU observation complete":
             result["observation_complete"] = True
+    if native:
+        stages = []
+        def snapshot(stage, row):
+            t, used, free, metal, audio, _, *vm = row
+            data = dict(stage=stage, ms=round((t-events[0][0])*1000), footprint_mib=mib(used),
+                        available_bytes=free, metal_mib=mib(metal) if metal >= 0 else None,
+                        audio_mib=mib(audio) if audio >= 0 else None)
+            data.update(zip(("resident_mib", "internal_mib", "external_mib", "compressed_mib"), map(mib, vm)))
+            stages.append(data)
+        for t, msg in events:
+            marker = (re.match(r"ROOM entry=(lobby|resume|peer|run|floor0|map|event|ancient|combat) ", msg) or
+                      re.match(r"DLL MOD phase=(registered|pre-menu|verified) ", msg))
+            label = marker[1] if marker else "map-open" if msg.startswith("MAP open=True ") else None
+            if label and len(stages) < 32:
+                row = min(native, key=lambda s: abs(s[0]-t))
+                if abs(row[0]-t) <= 1:
+                    snapshot(label, row)
+        snapshot("lowest-headroom", min(native, key=lambda s: s[2]))
+        result["boundaries"] = stages
     if menu is None:
         return result
     result["background_samples"] = trace
@@ -138,7 +161,7 @@ def report(boot, memory=()):
     result["device"] = [dict(ms=round((row[0]-menu)*1000), footprint_mib=mib(row[1] or None),
                              metal_mib=measured(row[3]), audio_mib=measured(row[4]),
                              audio_high_mib=measured(row[5]))
-                        for row in native if len(row)==6 and -0.25 <= row[0]-menu <= 8.5]
+                        for row in native if row[3:6] != (-1, -1, -1) and -0.25 <= row[0]-menu <= 8.5]
     for seconds in (2, 60):
         window = [(t, used, free) for t, used, free, *_ in native if 0 <= t-menu <= seconds]
         peak = max((used for _, used, _ in window if used), default=None)

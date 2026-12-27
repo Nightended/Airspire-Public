@@ -3,6 +3,65 @@ using Godot;
 
 public partial class ManagedProbe
 {
+    private readonly System.Collections.Generic.List<FontFile> _fontPins = new();
+    private bool _constrained, _budgetRender, _repairTarget;
+    private void QueueTargetRepair() => _repairTarget = true;
+
+    private void PrepareBudget(Window root)
+    {
+        if (!_displayOptions.RoomMemory || !RoomPolicy.Constrained(DllCount, BootFootprint(), BootAvailable())) return;
+        // Keep savings in reserve through the first room, even if the new
+        // menu headroom would normally turn bulk atlas preloading back on.
+        _constrained = true;
+        if (_language.IsChinese && _textureMods.Count == 0)
+        {
+            long before = BootFootprint();
+            foreach (var face in new[] { "NotoSansMonoCJKsc-Regular", "SourceHanSerifSC-Bold" })
+            {
+                try
+                {
+                    var font = DemandFont.Prepare("res://fonts/zhs/" + face + ".otf");
+                    if (font != null) _fontPins.Add(font);
+                }
+                catch (Exception e) { _bootLog.Play("FONT fallback " + e.GetType().Name); }
+            }
+            _bootLog.Milestone($"FONT dynamic={_fontPins.Count} before={before} after={BootFootprint()}");
+        }
+        if (_displayOptions.NativeGraphics) return;
+        _budgetRender = true;
+        root.SizeChanged += QueueTargetRepair;
+        ApplyBudgetTarget(root);
+    }
+
+    // Keep logical coordinates and input intact. Always derive the render
+    // transform from the Window, never from a previous downscaled attachment.
+    private void ApplyBudgetTarget(Window root)
+    {
+        _repairTarget = false;
+        if (!_budgetRender || root.ContentScaleMode != Window.ContentScaleModeEnum.Viewport) return;
+        var stretch = root.GetStretchTransform();
+        var visible = root.GetVisibleRect().Size * stretch.Scale.Abs();
+        int x = Mathf.RoundToInt(visible.X), y = Mathf.RoundToInt(visible.Y);
+        if (x < y || y < 540 || x > 4096) return;
+        var (w, h) = RoomPolicy.RenderTarget(x, y);
+        if (w == x) return;
+        var rid = root.GetViewportRid();
+        var canvas = stretch * root.GlobalCanvasTransform;
+        try
+        {
+            RenderingServer.ViewportSetSize(rid, w, h);
+            RenderingServer.ViewportSetGlobalCanvasTransform(rid, canvas.Scaled(new Vector2((float)w/x, (float)h/y)));
+            _bootLog.Milestone($"TARGET base={x}x{y} render={w}x{h}");
+        }
+        catch (Exception e)
+        {
+            _budgetRender = false;
+            RenderingServer.ViewportSetSize(rid, x, y);
+            RenderingServer.ViewportSetGlobalCanvasTransform(rid, canvas);
+            _bootLog.Play("TARGET fallback " + e.GetType().Name);
+        }
+    }
+
     private readonly RoomPolicy _roomPolicy = new();
     private readonly WeakReference[] _previousRooms = new WeakReference[8];
     private WeakReference _room;
@@ -92,13 +151,13 @@ public partial class ManagedProbe
 
     private int DllCount => PortableSelection.Length + (BaseLibSelected ? 1 : 0) + (DllModPairSelected ? 1 : 0);
     public bool TightModStartup => _displayOptions.RoomMemory && DllCount >= 2 &&
-        RoomPolicy.TightStartup(DllCount, BootAvailable());
+        (_constrained || RoomPolicy.TightStartup(DllCount, BootAvailable()));
 
     public bool ReduceMenuPreload()
     {
         if (!_displayOptions.RoomMemory || DllCount < 2) return false;
         long available = BootAvailable();
-        if (!RoomPolicy.TightStartup(DllCount, available)) return false;
+        if (!_constrained && !RoomPolicy.TightStartup(DllCount, available)) return false;
         _bootLog.Milestone($"ROOM menu-demand available={available}");
         if (_roomPolicy.AtMenu(Time.GetTicksMsec(), DllCount, available)) RequestRoomCollection("menu");
         return true;
@@ -129,7 +188,7 @@ public partial class ManagedProbe
     }
 
     // Called by the existing 500 ms observer. Never retain a run, room or resource.
-    public void SampleRoom(object room, int floor, bool changing, bool safe, bool idleBeforeRoom)
+    public void SampleRoom(object room, int floor, bool changing, bool safe, bool idleBeforeRoom, bool idleEvent)
     {
         ulong now = Time.GetTicksMsec();
         if (_combatResources?.Boundary != null && !_floorZeroSeen && floor == 0 && room == null)
@@ -191,6 +250,9 @@ public partial class ManagedProbe
             _boundary = null;
             RequestRoomCollection("transition");
         }
+        else if (DllCount >= 2 && idleEvent &&
+            _roomPolicy.EventPressure(now, BootAvailable(), GC.GetTotalMemory(false), idleEvent))
+            RequestRoomCollection("event");
         else if (_boundary != null)
         {
             var action = _roomPolicy.TakeBoundary(now, BootAvailable(), idleBeforeRoom || safe);
@@ -218,5 +280,38 @@ public partial class ManagedProbe
         _bootLog.Play($"ROOM gcRequestUs={Time.GetTicksUsec()-start}");
         if (DllCount >= 2) TrimIdlePages(phase, 256);
         _recheck = Time.GetTicksMsec() + 2000;
+    }
+}
+
+// Reuse the original outline data through a Godot Variant. Never clear a
+// cache with live glyph RIDs or copy the whole font into the managed heap.
+internal static class DemandFont
+{
+    internal static FontFile Prepare(string path)
+    {
+        if (ResourceLoader.HasCached(path)) return null;
+        using var source = ResourceLoader.Load<FontFile>(path, "", ResourceLoader.CacheMode.Ignore);
+        if (source == null || !source.MultichannelSignedDistanceField || source.Fallbacks.Count != 0 ||
+            source.GetCacheCount() == 0 || !source.HasChar(0x4E2D)) return null;
+        var font = new FontFile();
+        bool installed = false;
+        try
+        {
+            using var data = source.Call(FontFile.MethodName.GetData);
+            font.Call(FontFile.MethodName.SetData, data).Dispose();
+            font.MsdfSize = source.MsdfSize;
+            font.MsdfPixelRange = source.MsdfPixelRange;
+            font.MultichannelSignedDistanceField = true;
+            font.Antialiasing = source.Antialiasing;
+            font.Hinting = source.Hinting;
+            font.SubpixelPositioning = source.SubpixelPositioning;
+            font.GenerateMipmaps = source.GenerateMipmaps;
+            font.AllowSystemFallback = source.AllowSystemFallback;
+            if (!font.HasChar(0x4E2D) || !font.HasChar(0x724C) || ResourceLoader.HasCached(path)) return null;
+            font.TakeOverPath(path);
+            installed = font.ResourcePath == path;
+            return installed ? font : null;
+        }
+        finally { if (!installed) font.Dispose(); }
     }
 }

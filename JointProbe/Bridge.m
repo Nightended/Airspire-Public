@@ -37,13 +37,17 @@ API const char *airspire_audio_missing(void) {
     return NULL;
 }
 
-// Physical footprint is sampled at stage boundaries, not a peak measurement.
+// Read all VM fields from the same snapshot. They overlap with Metal and
+// managed allocations and must not be summed to estimate footprint.
+static int read_vm(task_vm_info_data_t *info) {
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    return task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)info, &count) == KERN_SUCCESS &&
+           count >= TASK_VM_INFO_REV1_COUNT;
+}
+
 API int64_t airspire_footprint(void) {
     task_vm_info_data_t info = {0};
-    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
-    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS ||
-        count < TASK_VM_INFO_REV1_COUNT) return 0;
-    return (int64_t)info.phys_footprint;
+    return read_vm(&info) ? (int64_t)info.phys_footprint : 0;
 }
 
 API int airspire_thermal_state(void) {
@@ -89,8 +93,14 @@ API void airspire_sample_boot_memory(void) {
         dispatch_source_set_event_handler(timer, ^{
             @autoreleasepool {
                 double stamp = [NSDate date].timeIntervalSince1970;
+                task_vm_info_data_t vm = {0};
+                int valid = read_vm(&vm);
                 int n = dprintf(fd, "%.3f %lld %llu\n", stamp,
-                                (long long)airspire_footprint(), (unsigned long long)os_proc_available_memory());
+                                valid ? (long long)vm.phys_footprint : 0LL, (unsigned long long)os_proc_available_memory());
+                if (valid && n >= 0 && (samples >= 1200 || samples % 5 == 0))
+                    n = dprintf(fd, "VM %.3f %llu %llu %llu %llu\n", stamp,
+                                (unsigned long long)vm.resident_size, (unsigned long long)vm.internal,
+                                (unsigned long long)vm.external, (unsigned long long)vm.compressed);
                 // Missing counters stay unknown. The driver and audio figures can
                 // overlap physical footprint and must not be added to it.
                 long long metal = device ? (long long)device.currentAllocatedSize : -1;

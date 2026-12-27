@@ -90,6 +90,20 @@ internal static class InputTests
         foreach (var id in new[] { "JmcModLib", "QuickSL", "sts2_lan_connect", "unknown" })
             if (PortableStartup.SavedScanAllowed(id, new byte[32]))
                 throw new Exception("Unverified saved scan");
+        if (!PortableStartup.GroupedProfile(new[] { "JmcModLib", "QuickSL", "sts2_lan_connect" }) ||
+            PortableStartup.GroupedProfile(new[] { "JmcModLib", "Other" }) ||
+            PortableStartup.GroupedProfile(new[] { "QuickSL", "JmcModLib" }))
+            throw new Exception("Wrong patch batch profile");
+        if (!RoomPolicy.Constrained(3, 350*mb, 1500*mb) || RoomPolicy.Constrained(1, 350*mb, 1500*mb) ||
+            RoomPolicy.Constrained(3, 350*mb, -1) || RoomPolicy.Constrained(3, 350*mb, 3000*mb) ||
+            RoomPolicy.RenderTarget(1920,1440) != (1440,1080) ||
+            RoomPolicy.RenderTarget(1920,1080) != (1440,810) ||
+            RoomPolicy.RenderTarget(1280,720) != (1280,720)) throw new Exception("Render budget");
+        var events = new RoomPolicy();
+        events.Observe(1, 25*mb, 120*mb, 3, true, false, false);
+        if (events.EventPressure(2, 25*mb, 132*mb, false) || events.EventPressure(3, 100*mb, 132*mb, true) ||
+            events.EventPressure(4, 25*mb, 122*mb, true) || !events.EventPressure(5, 25*mb, 132*mb, true) ||
+            events.EventPressure(6, 25*mb, 148*mb, true)) throw new Exception("Event guard");
         var entry = new RoomPolicy();
         entry.QueueBoundary(10);
         if (entry.TakeBoundary(11, 30*mb, false) != RoomPolicy.EntryAction.None ||
@@ -534,7 +548,9 @@ internal static class InputTests
         if (!DiagnosticZip.Preview(folder, 5).Contains("fps=20.0") || DiagnosticZip.Preview(folder, 0).Contains("PRIVATE") ||
             !DiagnosticZip.Preview(folder, 1).Contains("queue") || !DiagnosticZip.Preview(folder, 2).Contains("harmony phase=verified"))
             throw new Exception("Unexpected diagnostic preview");
-        bootText += stamp + "ROOM entry=peer footprint=555 available=33 managed=11\n" +
+        bootText += stamp + "FONT dynamic=2 before=1024 after=2048\n" +
+            stamp + "TARGET base=1920x1440 render=1440x1080\n" +
+            stamp + "ROOM entry=peer footprint=555 available=33 managed=11\n" +
             stamp + "ROOM entry=PRIVATE footprint=555 available=33 managed=11\n" +
             stamp + "ROOM trim=run before=555 after=540 available=33 remaining=48 reported=-1 us=17\n" +
             stamp + "MAP open=True enabled=False traveling=False col=-1 row=-1 act=1 floor=17\n" +
@@ -567,7 +583,7 @@ internal static class InputTests
             !DiagnosticZip.Preview(folder, 3).Contains("target=clone"))
             throw new Exception("Missing runtime patch diagnostic");
         File.WriteAllText(memory, "BOOT unix_seconds footprint_bytes available_bytes\n" +
-            "1767225600.500 10240 8192\nENGINE 1767225600.500 4096 -1 -1\n");
+            "1767225600.500 10240 8192\nENGINE 1767225600.500 4096 -1 -1\nVM 1767225600.500 8192 4096 2048 128\n");
         File.WriteAllText(Path.Combine(folder, "save.zip"), "PRIVATE-SAVE");
 
         string path = DiagnosticZip.Export(folder, folder, forPicker: true);
@@ -591,6 +607,8 @@ internal static class InputTests
                 !report.Contains("sparks\tstored=3 reused=1") || !report.Contains("scenePatch\tmainCalls=4") ||
                 !report.Contains("queue\tphase=active id=1 waiting=2") ||
                 !counters.Contains("500\tprocess\tfootprintBytes=10240 availableBytes=8192") ||
+                !report.Contains("font\tdynamic=2") || !report.Contains("targetSize\tbaseX=1920") ||
+                !counters.Contains("500\tvm\tresidentBytes=8192 internalBytes=4096 externalBytes=2048 compressedBytes=128") ||
                 !counters.Contains("500\tengine\tmetalBytes=4096"))
                 throw new Exception("Diagnostic ZIP leaked unapproved data or lost measurements");
         }

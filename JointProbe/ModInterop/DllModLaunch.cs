@@ -624,12 +624,16 @@ internal sealed class DllModLaunch
         _delayValidation = fastStartup;
         var extras = _modules.Where(m => m.Id is not ("BaseLib" or "QuickRestart")).ToArray();
         bool known = extras.All(m => PortableStartup.Audited(m.Id, m.Image));
+        bool filtered = fastStartup && (known || extras.All(m => PortableStartup.SavedScanAllowed(m.Id, m.Image)));
+        // Only the observed JmcModLib / QuickSL PatchAll loops. LAN Connect
+        // installs its packet and generic handlers outside these scopes.
+        bool grouped = filtered && !HasBase && PortableStartup.GroupedProfile(extras.Select(m => m.Id).ToArray());
         for (int i = 0; i < assemblies.Length; i++)
             if (_modules[i].Rule is "scene" or "models") _updates.FactoryPhase(assemblies[i], _modules[i].Rule);
         _updates.WatchProcessors(game, assemblies.Where((_, i) =>
             _modules[i].Id is not ("BaseLib" or "QuickRestart") &&
             (_modules[i].Rule is "models" or "scene" || !PortableStartup.Audited(_modules[i].Id, _modules[i].Image))),
-            fastStartup, () => FinishSavedScan(log));
+            fastStartup, () => FinishSavedScan(log), grouped);
         if (fastStartup && _sceneRuns != null) _updates.SceneRuns = _sceneRuns;
         _expectSettings = known && extras.Any(m => m.Id == "BonModConfig");
         _expectClone = known && extras.Any(m => m.Id == "FreeLoadout");
@@ -637,7 +641,8 @@ internal sealed class DllModLaunch
             extras[0].Id == "BonModConfig" && extras[1].Id == "FreeLoadout";
         log($"DLL MOD startup fast={fastStartup} base={HasBase} extras={extras.Length} audited={known} compact={compact}");
         if (compact) _updates.EnablePortableBatches(game);
-        if (fastStartup && (known || extras.All(m => PortableStartup.SavedScanAllowed(m.Id, m.Image))))
+        _sceneRuns = null; // Ownership transferred to updates until ModelsReady.
+        if (filtered)
         {
             try { _savedFilter = SavedPropertyFilter.Install(game, metadata, Trace); }
             catch (Exception ex) { log("DLL MOD saved filter fallback " + ex.GetType().Name); }

@@ -10,6 +10,28 @@ internal sealed class RoomPolicy
     private long baseline;
     private ulong retryAt;
     private bool inTransition;
+    // os_proc_available_memory is process headroom, not system free RAM.
+    internal static bool Constrained(int mods, long footprint, long available) =>
+        mods >= 2 && footprint > 0 && footprint <= 2304 * MiB &&
+        available > 0 && available <= 2304 * MiB - footprint;
+
+    internal static (int X, int Y) RenderTarget(int width, int height)
+    {
+        if (width < 1 || height < 1 || width <= 1440) return (width, height);
+        return (1440, (int)Math.Round(1440.0 * height / width));
+    }
+
+    private ulong eventRetry;
+    internal bool EventPressure(ulong now, long available, long heap, bool idleEvent)
+    {
+        if (!idleEvent || available < 0 || available >= 96 * MiB || now < retryAt ||
+            now < eventRetry || major < 0 || heap - baseline < 8 * MiB) return false;
+        eventRetry = now + 20000;
+        retryAt = now + 10000;
+        baseline = heap;
+        return true;
+    }
+
     internal static bool TightStartup(int dllCount, long available) =>
         dllCount >= 2 && available >= 0 && available < 256 * MiB;
 

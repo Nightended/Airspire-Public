@@ -426,7 +426,8 @@ internal static partial class CodeProbe
                     (Get(queue,"IsRunning") is false || (queue == null && runState == null));
                 bool transition = changing && idle && combat != null && queue != null &&
                     Get(Get(Instance("Nodes.NGame"),"Transition"),"InTransition") is true;
-                parent.SampleRoom(room, Get(runState,"TotalFloor") as int? ?? -1, changing, transition, idle && room == null && !changing);
+                parent.SampleRoom(room, Get(runState,"TotalFloor") as int? ?? -1, changing, transition, idle && room == null && !changing,
+                    idle && !changing && room?.GetType().FullName == "MegaCrit.Sts2.Core.Rooms.EventRoom");
             }
             catch (Exception e) { parent.DisableRoomTracking(e); }
         }

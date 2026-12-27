@@ -513,7 +513,11 @@ public partial class ManagedProbe : Control
     private static bool SupportsTabletLayout => !OS.HasFeature("ios") ||
         OS.GetModelName().StartsWith("iPad", StringComparison.Ordinal);
 
-    public void ConfigureGameplayDisplay(Window root) => ApplyGameplayDisplay(root, initial: true);
+    public void ConfigureGameplayDisplay(Window root)
+    {
+        ApplyGameplayDisplay(root, initial: true);
+        PrepareBudget(root);
+    }
 
     private void ApplyGameplayDisplay(Window root, bool initial)
     {
@@ -1760,6 +1764,7 @@ public partial class ManagedProbe : Control
         if (what == NotificationApplicationPaused || what == NotificationApplicationResumed)
         {
             _suspended = what == NotificationApplicationPaused;
+            if (!_suspended && _budgetRender) QueueTargetRepair();
             _frames?.Suspend();
         }
         if (what == NotificationApplicationResumed && _status != null && _bootLog == null &&
@@ -2012,6 +2017,7 @@ public partial class ManagedProbe : Control
         }
         UpdatePower();
         UpdatePerformanceHud();
+        if (_repairTarget && !_suspended) ApplyBudgetTarget(GetTree().Root);
         if (!_suspended) _frames?.Tick(Time.GetTicksUsec(), _inCombat);
         if (BootVerified && _bootLog != null && _bootLog.TakeTestQuitRequest() && OS.HasFeature("ios"))
         {
@@ -2110,6 +2116,13 @@ public partial class ManagedProbe : Control
                     WatchStartup = null;
                     if (_displayOptions.Layout != GameLayout.Adaptive || _displayOptions.NativeGraphics)
                         ApplyGameplayDisplay(GetTree().Root, initial: false);
+                    if (_fontPins.Count > 0)
+                    {
+                        int shared = _fontPins.FindAll(f => f.GetReferenceCount() > 1).Count;
+                        _bootLog.Milestone($"FONT shared={shared} prepared={_fontPins.Count}");
+                        _fontPins.Clear(); // loaded themes now own their fonts
+                    }
+                    if (_budgetRender) QueueTargetRepair();
                     _bootStatus.Text = Lab.Label + "   " + L("MENU READY");
                     RecordModStage("Menu reached");
                     _bootLog.Write("MENU READY footprint bytes=" + ReadFootprint());
@@ -2213,6 +2226,7 @@ public partial class ManagedProbe : Control
 
     public override void _ExitTree()
     {
+        GetTree().Root.SizeChanged -= QueueTargetRepair;
         _combatResources?.Dispose();
         RestoreLauncherOrientation();
         if (GodotObject.IsInstanceValid(_performanceHud)) _performanceHud.QueueFree();

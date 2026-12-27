@@ -19,6 +19,10 @@ internal sealed class PortableStartup
         return expected.Length == 0 ? Audited(id, image) : Convert.ToHexString(SHA256.HashData(image)) == expected;
     }
 
+    internal static bool GroupedProfile(string[] ids) => ids is
+        ["JmcModLib", "QuickSL"] or ["JmcModLib", "QuickSL", "sts2_lan_connect"] or
+        ["JmcModLib", "sts2_lan_connect", "QuickSL"];
+
     internal static bool Audited(string id, byte[] image)
     {
         string expected = id switch

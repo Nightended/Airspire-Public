@@ -31,12 +31,12 @@ internal sealed class HarmonyUpdates : IDisposable
     private readonly Dictionary<Assembly, string> _factoryPhases = new();
     internal void FactoryPhase(Assembly assembly, string phase) => _factoryPhases.Add(assembly, phase);
     private Assembly? _game;
-    private bool _combine = true;
+    private bool _combine = true, _startupGroups;
     internal bool GenericEnabled { get; set; } = true;
     private Action? _releaseSerializationFilter;
     private object? _replaying;
 
-    internal void WatchProcessors(Assembly game, IEnumerable<Assembly> selected, bool combine, Action releaseSerializationFilter)
+    internal void WatchProcessors(Assembly game, IEnumerable<Assembly> selected, bool combine, Action releaseSerializationFilter, bool startupGroups)
     {
         _game = game;
         _releaseSerializationFilter = releaseSerializationFilter;
@@ -44,6 +44,8 @@ internal sealed class HarmonyUpdates : IDisposable
         // A new processor can call an earlier target from its factory, Prepare,
         // transpiler or Cleanup. Without an audited order, publish synchronously.
         _combine = combine && _portableAssemblies.Count == 0;
+        _startupGroups = combine && startupGroups;
+        _log?.Invoke($"DLL MOD bounded startup groups={_startupGroups}");
         _log?.Invoke($"DLL MOD processor scan assemblies={_portableAssemblies.Count} batch={_combine}");
     }
 
@@ -156,7 +158,20 @@ internal sealed class HarmonyUpdates : IDisposable
         if (_sceneReady) return;
         if (!_ready || _flushing || _batches != 0 || Refusal != null) throw new InvalidOperationException("Unsafe scene replay");
         _flushing = true;
-        try { Replay(_sceneJobs); _sceneReady = true; }
+        try
+        {
+            Replay(_sceneJobs);
+            _sceneReady = true;
+            _releaseSerializationFilter = null;
+            _factoryPhases.Clear();
+            _portableAssemblies.Clear();
+            _modelJobs.TrimExcess();
+            _sceneJobs.TrimExcess();
+            _initializers.TrimExcess();
+            _deferred.TrimExcess();
+            _afterModels.TrimExcess();
+            _pending.TrimExcess();
+        }
         catch (Exception e) { Refusal ??= e.GetBaseException().GetType().Name; throw; }
         finally { _flushing = false; }
     }
@@ -211,6 +226,7 @@ internal sealed class HarmonyUpdates : IDisposable
             foreach (var entry in _deferred) _pending[entry.Key] = entry.Value;
             Batch(false);
             _deferred.Clear();
+            _startupGroups = false;
             _ready = true;
             _log?.Invoke("DLL MOD deferred complete");
         }
@@ -660,6 +676,18 @@ internal sealed class HarmonyUpdates : IDisposable
             {
                 _pending.Add(original, target);
                 if (action == PortableStartup.Step.Commit) FlushPending();
+                return;
+            }
+        }
+        // Publish prior writes before an ungroupable call. Do not coalesce
+        // repeated owners, generic instantiations or live gameplay patches.
+        if (_startupGroups && !_ready && _batches > 0 && !_flushing)
+        {
+            if (_pending.Count != 0 && (_pending.Count >= 12 || original.IsGenericMethod || original.Module.Assembly != _game ||
+                _pending.ContainsKey(original))) FlushPending();
+            if (!original.IsGenericMethod && original.Module.Assembly == _game && !_afterModels.Contains(original))
+            {
+                _pending.Add(original, target);
                 return;
             }
         }

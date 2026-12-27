@@ -294,6 +294,26 @@ v0.115.0 的 iOS 解释器启动时校验内存副本，刷新卡牌时重新向
 - 同时使用两个以上 DLL 且启用房间内存管理时，可用空间低于 256 MiB 暂停额外图集准备。菜单仍低于阈值时改用按需加载并请求一次回收。房间过渡在压力等级 2 起提前回收，仍要求战斗未开始、动作队列空闲和转场有效。记录 `ROOM menu-demand`、房间压力和帧时间，比较相同存档与配置。
 - 双端先使用相同游戏版本、LAN Connect 版本和大厅，仅启用 LAN Connect。重新建房，检查另一端加入、角色选择和首房同步，再加入其他模组。查看诊断的模组页与错误页，`LAN event` 只对已有日志分类，区分网络策略、TLS、超时、聊天协议、版本和模组冲突。没有拒绝原因时仍需对端日志。不要通过修改版本或跳过协议检查来强制加入。
 
+### M2.19.49～53 联机首房与地图内存
+
+参考 [Sts2MobileLauncher 的 port-mod](https://github.com/ModinMobileSTS/Sts2MobileLauncher) 中的 StartupMemory、DisplaySettingsPatches 和 RunEntryCollection。iOS 采用原字库按需生成字形、缩小渲染目标及空闲期回收，不调用 Android 的页回收接口。
+
+| 阶段 | 行为与回退 |
+| --- | --- |
+| M2.19.49 | 每秒记录进程驻留、内部、外部及压缩内存。与 Metal、音频和托管堆存在重叠，不能直接相加。menu_report.py 按启动时间匹配会话，将地图、房间等阶段对齐到一秒内的设备采样。 |
+| M2.19.50 | 在已验证摘要和加载顺序的 JmcModLib、QuickSL 组合中，允许同时加载 LAN Connect。PatchAll 作用域内最多合并 12 个游戏方法。泛型、独立协议补丁及游戏过程中的替换沿用原路径。关闭「DLL 模组启动加速」可回退。 |
+| M2.19.51 | 场景补丁回放完成后释放初始化回调、查找表和队列多余容量，保留后续补丁需要的原方法和元数据。 |
+| M2.19.52 | 在预算受限时保留按需加载，避免把节省的空间重新用于批量预热。事件房间余量低于 96 MiB、托管堆增长至少 8 MiB 且战斗与动作队列空闲时可请求回收，两次事件请求至少间隔 20 秒。 |
+| M2.19.53 | 中文启动器且无纹理模组时，尝试用游戏自带的两份简体中文字体轮廓生成字形。跳过已缓存字体。横屏 Viewport 的渲染目标宽度上限为 1440，保持原画面比例和逻辑输入坐标。「原生清晰」跳过降采样。 |
+
+预算限制由启动时进程占用与可用额度之和判定，上限为 2304 MiB。仅在开启「房间内存管理」且至少选择两个 DLL 模组时启用。关掉该选项可回退字体、渲染和房间回收策略。首次显示新字形可能有额外开销。
+
+实机验收沿用相同存档和模组组合，依次检查中文、远端加入、先古奖励、打开地图、点击地图节点、首战和 QuickSL。记录 FONT dynamic、FONT shared、TARGET 以及地图打开时的剩余内存。用下列命令分析同一台设备的最新一轮日志。
+
+```sh
+python -m JointProbe.menu_report Airspire-Boot.txt Airspire-Memory.txt
+```
+
 ### M2.19.44～48 多模组与联机首房
 
 与 M2.19.40～43 共用一次通用 Mod Lab 构建。参考 [Sts2MobileLauncher](https://github.com/ModinMobileSTS/Sts2MobileLauncher) 的 port-mod 中 PlatformPatches、StartupMemory 和 RunEntryCollection，保留游戏对场景和资源的所有权。

@@ -91,6 +91,15 @@ class MenuReportTests(unittest.TestCase):
         self.assertEqual(result["device"][1]["metal_mib"], 2)
         self.assertEqual(result["first_2s"]["native_count"], 1)
 
+    def test_vm_and_map_samples(self):
+        result = report([START, READY, PREFIX.replace("48.000", "49.500")+"MAP open=True PRIVATE"],
+                        [*MEM[:3], "VM 1797332269.500 3145728 2097152 1048576 0",
+                         "ENGINE 1797332269.500 1048576 -1 -1", MEM[3]])
+        entry, low = result["boundaries"]
+        self.assertEqual((entry["stage"], entry["metal_mib"], entry["internal_mib"]), ("map-open", 1, 2))
+        self.assertEqual(low["available_bytes"], 0)
+        self.assertNotIn("PRIVATE", str(result))
+
     def test_interrupted_draw_hold(self):
         result = report([START, READY, PREFIX+"DRAW mode=hold bytes=1048576"],
                         [*MEM, "ENGINE 1797332270.002 10 11 12"])
