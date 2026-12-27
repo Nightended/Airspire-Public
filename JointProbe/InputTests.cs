@@ -122,7 +122,7 @@ internal static class InputTests
     private static void CheckPortable(string documents)
     {
         string root = Directory.CreateDirectory(Path.Combine(documents, "dll-test")).FullName;
-        string Install(string id, string requires = "", Machine machine = Machine.I386)
+        BlobBuilder FakeDll(string id, Machine machine, params string[] references)
         {
             // Metadata only. Never execute a test package.
             var md = new MetadataBuilder();
@@ -130,12 +130,18 @@ internal static class InputTests
             var version = new Version(1, 0, 0, 0);
             md.AddModule(0, name, md.GetOrAddGuid(Guid.NewGuid()), default, default);
             md.AddAssembly(name, version, default, default, 0, 0);
-            md.AddAssemblyReference(md.GetOrAddString("sts2"), version, default, default, 0, default);
+            foreach (string dependency in references)
+                md.AddAssemblyReference(md.GetOrAddString(dependency), version, default, default, 0, default);
             var pe = new ManagedPEBuilder(new PEHeaderBuilder(machine: machine,
                 imageCharacteristics: Characteristics.Dll | Characteristics.ExecutableImage),
                 new MetadataRootBuilder(md), new BlobBuilder(), strongNameSignatureSize: 0);
             var blob = new BlobBuilder();
             pe.Serialize(blob);
+            return blob;
+        }
+        string Install(string id, string requires = "", Machine machine = Machine.I386)
+        {
+            var blob = FakeDll(id, machine, "sts2");
             string source = Path.Combine(root, id + ".zip");
             using (var zip = ZipFile.Open(source, ZipArchiveMode.Create))
             {
@@ -153,6 +159,40 @@ internal static class InputTests
             catch (InvalidDataException) { return; }
             throw new Exception("Invalid DLL package or dependency accepted");
         }
+        // Synthetic assembly metadata only. Never load user code to test import.
+        string helperRoot = Directory.CreateDirectory(Path.Combine(root, "helpers")).FullName;
+        string Helper(string id, string api = "PrivateApi", string actual = "PrivateApi")
+        {
+            string path = Path.Combine(helperRoot, id + ".zip");
+            using (var archive = ZipFile.Open(path, ZipArchiveMode.Create))
+            {
+                void Dll(string entry, BlobBuilder image)
+                {
+                    using var output = archive.CreateEntry(entry).Open();
+                    image.WriteContentTo(output);
+                }
+                Dll(id + ".dll", FakeDll(id, Machine.I386, "sts2", api));
+                Dll("libs/" + api + ".dll", FakeDll(actual, Machine.I386, "Support"));
+                Dll("lib/Support.dll", FakeDll("Support", Machine.I386));
+                using var json = archive.CreateEntry(id + ".json").Open();
+                System.Text.Json.JsonSerializer.Serialize(json, new { id, version = "1.0", has_dll = true });
+            }
+            DllModAudit.InstallPortable(helperRoot, path);
+            return DllModAudit.PortableInstalled(helperRoot).Single(n => DllModAudit.PortableId(n) == id);
+        }
+        var helpers = Helper("WithHelpers");
+        var isolated = DllModAudit.ResolvePortable(helperRoot, new[] { helpers }, false, false, true);
+        if (isolated.Single().Libraries?.Count != 2) throw new Exception("Private library chain lost");
+        var gameOnly = new Dictionary<string, Version> { ["sts2"] = new Version(1,0,0,0) };
+        DllModAudit.CheckRuntime(isolated, gameOnly, helperRoot);
+        if (gameOnly.Count != 1) throw new Exception("Private libraries escaped into the game inventory");
+        Reject(() => Helper("Shadow", "System.Linq", "System.Linq"));
+        Reject(() => Helper("Mismatch", "Alias"));
+        var collision = Helper("Conflict");
+        Reject(() => DllModAudit.ResolvePortable(helperRoot, new[] { helpers, collision }, false, false, true));
+        Reject(() => DllModAudit.ResolvePortable(helperRoot, new[] { helpers }, false, false, true,
+            new Dictionary<string, byte[]> { ["Support"] = Array.Empty<byte>() }));
+        Reject(() => DllModAudit.ResolvePortable(helperRoot, new[] { "dll-QuickSL-" + new string('A',64) + ".zip" }, true, true, true));
         var sample = Install("Sample");
         string source = Path.Combine(root, "Sample.zip");
         string variant = Path.Combine(root, "variant.zip");

@@ -5,6 +5,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -18,7 +19,7 @@ internal static partial class DllModAudit
     private static readonly Regex PortableFile = new(@"\Adll-(?:(?<blocked>!desktop!|!newer!))?([A-Za-z0-9_][A-Za-z0-9_.-]{0,62})-([A-F0-9]{64})\.zip\z");
     private static readonly Version GameApi = Version.Parse(InputCheck.GameVersion[1..]);
     private sealed record Package(Manifest Info, byte[] Json, byte[] Image, byte[] Pack, string[] Paths,
-        Version BinaryVersion, Dictionary<string, Version> References, Dictionary<string, byte[]> Sidecars, string Hold = "");
+        Version BinaryVersion, Dictionary<string, Version> References, Dictionary<string, byte[]> Sidecars, Dictionary<string, byte[]> Libraries, string Hold = "");
 
     internal static string HoldReason(string name) => PortableFile.Match(name).Groups["blocked"].Value switch
     {
@@ -327,6 +328,37 @@ internal static partial class DllModAudit
         return found[0];
     }
 
+    // Only these exact, locally tested IL images have a compatibility profile.
+    // Version strings and filenames alone never authorize a runtime substitution.
+    private const string JmcLoader = "A1FABF1F42E7C6E3689DC9C8A923670FF3DAE4522C0C6006AA25AA37611ED267";
+    private const string JmcRuntime = "2483A7E1D3CD32D00E1670C5C3F82EBD3D9D17F9DEB0436A18498FF67D78945F";
+    private const string QuickSlImage = "39910BC1F703E133137DA17F67BAD79ECE8214DBCD6161A33436419A3D217844";
+    private static bool Pinned(byte[] bytes, string expected) => Convert.ToHexString(SHA256.HashData(bytes)) == expected;
+    internal static bool IsJmcRuntime(byte[] bytes) => Pinned(bytes, JmcRuntime);
+
+    // These seven AssemblyRefs use APIs available on .NET 9 in QuickSL 1.9.0.
+    // Adapt a fresh in-memory launch copy, never the installed archive.
+    private static void BindQuickSl(byte[] image)
+    {
+        using var pe = new PEReader(new MemoryStream(image, false));
+        var md = pe.GetMetadataReader();
+        var expected = new HashSet<string>(StringComparer.Ordinal) { "System.Runtime", "System.Collections",
+            "System.Reflection.Emit", "System.Reflection.Emit.ILGeneration", "System.Threading", "System.Linq",
+            "System.Reflection.Primitives" };
+        int offset = pe.PEHeaders.MetadataStartOffset + md.GetTableMetadataOffset(TableIndex.AssemblyRef);
+        foreach (var handle in md.AssemblyReferences)
+        {
+            var reference = md.GetAssemblyReference(handle);
+            if (reference.Version.Major != 10) continue;
+            if (!expected.Remove(md.GetString(reference.Name)) || reference.Version != new Version(10, 0, 0, 0))
+                throw new InvalidDataException("Unexpected QuickSL runtime reference.");
+            int row = offset + (MetadataTokens.GetRowNumber(handle) - 1) * md.GetTableRowSize(TableIndex.AssemblyRef);
+            if (image[row] != 10) throw new InvalidDataException("Unexpected QuickSL metadata.");
+            image[row] = 9;
+        }
+        if (expected.Count != 0) throw new InvalidDataException("Incomplete QuickSL runtime profile.");
+    }
+
     private static Package ReadPortable(Stream input, bool arm64, bool importing = false)
     {
         using var zip = LocalMods.OpenArchive(input);
@@ -376,15 +408,16 @@ internal static partial class DllModAudit
         entries.TryGetValue(folder + packName + ".pck", out var packEntry);
         if (info.NeedsPack != (packEntry != null))
             throw new InvalidDataException(id + ": PCK declaration mismatch.");
-        // Dispatch packages use a separate desktop loader and private DLLs.
-        // Validate them for inventory only. Never stage their files or run
-        // their bootstrap, including on selection from a saved profile.
+        // A desktop dispatcher is never loaded. Only an independently pinned
+        // runtime can replace it. Other dispatchers remain inventory-only.
         bool archiveOnly = entries.TryGetValue(folder + id + ".runtime.config", out var descriptor);
         var libraries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string runtime = "";
+        bool mainInitializer = false;
+        var privateDlls = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        byte[]? implementation = null;
         if (archiveOnly)
         {
-            if (!importing) throw new InvalidDataException("Stored only (desktop runtime): " + id);
             using var settings = JsonDocument.Parse(ReadManifest(descriptor!));
             void Require(string name)
             {
@@ -395,6 +428,10 @@ internal static partial class DllModAudit
             }
             runtime = Value(settings.RootElement, "runtimeAssembly");
             Require(runtime);
+            mainInitializer = settings.RootElement.TryGetProperty("initializerType", out var type) &&
+                type.ValueKind == JsonValueKind.String && type.GetString() == id + ".MainFile" &&
+                settings.RootElement.TryGetProperty("initializerMethod", out var initializer) &&
+                initializer.ValueKind == JsonValueKind.String && initializer.GetString() == "Initialize";
             if (settings.RootElement.TryGetProperty("dependencies", out var dependenciesList))
             {
                 if (dependenciesList.ValueKind != JsonValueKind.Array) throw new InvalidDataException("Invalid runtime dependencies.");
@@ -413,18 +450,31 @@ internal static partial class DllModAudit
             string top = path.Split('/')[0];
             if (new[] { ".json", ".dll", ".pck" }.Any(ext => top.Equals(id + ext, StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidDataException("Conflicting Mod file: " + path);
+            if (!archiveOnly && path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+            {
+                string directory = path[..^file.Name.Length];
+                if (directory is not ("" or "lib/" or "libs/") || privateDlls.Count >= 8 ||
+                    !privateDlls.TryAdd(Path.GetFileNameWithoutExtension(path), Read(file, 12 << 20)))
+                    throw new InvalidDataException("Invalid runtime dependency: " + path);
+                continue;
+            }
             if (archiveOnly)
             {
                 if (file == descriptor) continue;
                 if (libraries.Contains(path))
                 {
-                    using var data = new MemoryStream(Read(file, 12 << 20), false);
+                    var bytes = Read(file, 12 << 20);
+                    using var data = new MemoryStream(bytes, false);
                     using var library = new PEReader(data);
                     if (!library.PEHeaders.IsDll || !library.HasMetadata ||
-                        library.PEHeaders.CorHeader is not { Flags: var flags } || (flags & CorFlags.ILOnly) == 0 ||
-                        library.GetMetadataReader().GetString(library.GetMetadataReader().GetAssemblyDefinition().Name) !=
-                            (path == runtime ? id : Path.GetFileNameWithoutExtension(path)))
+                        library.PEHeaders.CorHeader is not { Flags: var flags } || (flags & CorFlags.ILOnly) == 0)
                         throw new InvalidDataException("Invalid runtime dependency: " + path);
+                    var module = library.GetMetadataReader();
+                    if (!module.IsAssembly || module.GetString(module.GetAssemblyDefinition().Name) !=
+                        (path == runtime ? id : Path.GetFileNameWithoutExtension(path)))
+                        throw new InvalidDataException("Invalid runtime dependency: " + path);
+                    if (path == runtime) implementation = bytes;
+                    else privateDlls.Add(Path.GetFileNameWithoutExtension(path), bytes);
                     continue;
                 }
                 // Project and build files stay inside the inert ZIP.
@@ -439,6 +489,17 @@ internal static partial class DllModAudit
             sidecars.Add(path, file.Length == 0 ? Array.Empty<byte>() : Read(file, 16 << 20));
         }
         var image = Read(binary, 12 << 20);
+        bool jmc = archiveOnly && mainInitializer && id == "JmcModLib" && info.Version == new Version(1, 10, 0) &&
+            Pinned(image, JmcLoader) && runtime == "JmcModLib.Runtime.dll" && implementation != null &&
+            IsJmcRuntime(implementation) && privateDlls.Count == 1 && privateDlls.TryGetValue("Newtonsoft.Json", out var jsonDll) &&
+            Pinned(jsonDll, "A28C251DFE36D881E9E2462E171441B8B0EC156FE3F452602C9149B1B9EFE05B");
+        if (jmc) { image = implementation!; archiveOnly = false; }
+        if (archiveOnly && !importing) throw new InvalidDataException("Stored only (desktop runtime): " + id);
+        if (id == "QuickSL" && info.Version == new Version(1, 9, 0) && Pinned(image, QuickSlImage))
+        {
+            if (!info.Dependencies.Any(d => d.Id == "JmcModLib")) throw new InvalidDataException("QuickSL requires JmcModLib");
+            BindQuickSl(image);
+        }
         using var pe = new PEReader(new MemoryStream(image, false));
         var headers = pe.PEHeaders;
         if (!headers.IsDll || !pe.HasMetadata || headers.CorHeader is not {} clr ||
@@ -447,7 +508,7 @@ internal static partial class DllModAudit
             throw new InvalidDataException(id + ": managed IL-only DLL required.");
         var md = pe.GetMetadataReader();
         if (!md.IsAssembly || md.GetString(md.GetAssemblyDefinition().Name) != (archiveOnly ? id + ".Bootstrap" : id) ||
-            md.AssemblyFiles.Count != 0 || (!archiveOnly &&
+            md.AssemblyFiles.Count != 0 || (!archiveOnly && !jmc &&
             md.MethodDefinitions.Any(h => (md.GetMethodDefinition(h).Attributes & MethodAttributes.PinvokeImpl) != 0)))
             throw new InvalidDataException(id + ": DLL identity mismatch, extra module or native import.");
         if (headers.CoffHeader.Machine == Machine.Amd64)
@@ -469,11 +530,12 @@ internal static partial class DllModAudit
         var references = References(md);
         if (!references.ContainsKey("sts2") && !references.ContainsKey("0Harmony"))
             throw new InvalidDataException(id + ": no game or Harmony reference.");
+        if (!archiveOnly) ValidateLibraries(privateDlls, references);
         bool newer = references.Any(r => r.Key.StartsWith("System.", StringComparison.Ordinal) && r.Value.Major > 9);
         if (newer && !importing) throw new InvalidDataException("Stored only (requires newer .NET): " + id);
         var (pack, paths) = info.NeedsPack ? ReadPairPack(Read(packEntry!, LocalMods.MaxArchive))
             : (Array.Empty<byte>(), Array.Empty<string>());
-        return new Package(info, json, image, pack, paths, md.GetAssemblyDefinition().Version, references, sidecars,
+        return new Package(info, json, image, pack, paths, md.GetAssemblyDefinition().Version, references, sidecars, privateDlls,
             archiveOnly ? "!desktop!" : newer ? "!newer!" : "");
     }
 
@@ -526,6 +588,41 @@ internal static partial class DllModAudit
         return result;
     }
 
+    // Only resolve private helpers declared by the selected, hash-checked package.
+    // No directory probing, framework shadowing or unrelated DLL auto-loading.
+    private static void ValidateLibraries(Dictionary<string, byte[]> files, Dictionary<string, Version> owner)
+    {
+        if (files.Count == 0) return;
+        if (files.Count > 8 || files.Values.Sum(b => (long)b.Length) > 16 << 20)
+            throw new InvalidDataException("Mod DLL dependencies exceed the limit.");
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void Visit(Dictionary<string, Version> refs)
+        {
+            foreach (var (name, minimum) in refs)
+            {
+                if (!files.TryGetValue(name, out var bytes)) continue;
+                using var pe = new PEReader(new MemoryStream(bytes, false));
+                var headers = pe.PEHeaders;
+                if (!Regex.IsMatch(name, @"\A[A-Za-z0-9_][A-Za-z0-9_.-]{0,100}\z") ||
+                    Regex.IsMatch(name, @"\A(sts2|0Harmony|HarmonyLib|GodotSharp|BaseLib|QuickRestart|Airspire.*|mscorlib|netstandard|(?:System|Microsoft|Mono|MonoMod)(?:\..*)?)\z",
+                        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) ||
+                    !headers.IsDll || !pe.HasMetadata || headers.CoffHeader.Machine is not (Machine.I386 or Machine.Arm64) ||
+                    headers.CorHeader is not {} clr || (clr.Flags & (CorFlags.ILOnly | CorFlags.Requires32Bit |
+                        CorFlags.NativeEntryPoint)) != CorFlags.ILOnly || clr.ManagedNativeHeaderDirectory.Size != 0 ||
+                    clr.EntryPointTokenOrRelativeVirtualAddress != 0)
+                    throw new InvalidDataException("Invalid runtime dependency: " + name);
+                var md = pe.GetMetadataReader();
+                if (!md.IsAssembly || md.GetString(md.GetAssemblyDefinition().Name) != name ||
+                    md.GetAssemblyDefinition().Version < minimum || md.AssemblyFiles.Count != 0 ||
+                    md.MethodDefinitions.Any(h => (md.GetMethodDefinition(h).Attributes & MethodAttributes.PinvokeImpl) != 0))
+                    throw new InvalidDataException("Invalid runtime dependency: " + name);
+                if (seen.Add(name)) Visit(References(md));
+            }
+        }
+        Visit(owner);
+        if (seen.Count != files.Count) throw new InvalidDataException("Unreferenced DLL in Mod package.");
+    }
+
     internal static void CheckRuntime(RuntimeModule[] modules, Dictionary<string, Version> inventory, string bundle, Action<string>? report = null)
     {
         inventory = new Dictionary<string, Version>(inventory, StringComparer.OrdinalIgnoreCase);
@@ -544,27 +641,48 @@ internal static partial class DllModAudit
         var gaps = new SortedSet<string>(StringComparer.Ordinal);
         foreach (var mod in modules)
         {
-            using var pe = new PEReader(new MemoryStream(mod.Image, false));
-            foreach (var (name, required) in References(pe.GetMetadataReader()))
+            var available = new Dictionary<string, Version>(inventory, StringComparer.OrdinalIgnoreCase);
+            if (mod.Libraries != null)
             {
-                if (name is "System.Net.Http" or "System.Net.WebSockets" or "System.Net.WebSockets.Client"
-                    or "System.Net.Sockets" or "System.Net.NetworkInformation" or "Steamworks.NET")
-                    report?.Invoke($"DLL MOD network reference {mod.Id} {name} {required}");
-                if (!inventory.TryGetValue(name, out var version))
+                foreach (var (name, bytes) in mod.Libraries)
                 {
-                    // Match CodeProbe.Scope's shared-runtime resolution policy.
-                    if (libraries.TryGetValue(name, out var path) &&
-                        (name is "GodotSharp" or "netstandard" or "mscorlib" or "System" ||
-                         name.StartsWith("System.", StringComparison.Ordinal) ||
-                         name.StartsWith("Microsoft.", StringComparison.Ordinal)))
-                    {
-                        using var file = File.OpenRead(path);
-                        var actual = Identity(file);
-                        if (actual.Name == name) inventory[name] = version = actual.Version;
-                    }
+                    using var data = new MemoryStream(bytes, false);
+                    if (libraries.ContainsKey(name) || !available.TryAdd(name, Identity(data).Version))
+                        throw new InvalidDataException("Duplicate or conflicting DLL: " + name);
                 }
-                if (version == null || version < required)
-                    gaps.Add($"{mod.Id} → {name} >= {required} ({version?.ToString() ?? "missing"})");
+            }
+            CheckImage(mod.Image);
+            if (mod.Libraries != null) foreach (var bytes in mod.Libraries.Values) CheckImage(bytes);
+            void CheckImage(byte[] image)
+            {
+                using var pe = new PEReader(new MemoryStream(image, false));
+                foreach (var (name, required) in References(pe.GetMetadataReader()))
+                {
+                    if (name is "System.Net.Http" or "System.Net.WebSockets" or "System.Net.WebSockets.Client"
+                        or "System.Net.Sockets" or "System.Net.NetworkInformation" or "Steamworks.NET")
+                        report?.Invoke($"DLL MOD network reference {mod.Id} {name} {required}");
+                    // Only referenced in the Windows-only Steam path of the pinned runtime.
+                    if (name == "Microsoft.Win32.Registry" && IsJmcRuntime(image))
+                    {
+                        report?.Invoke("DLL MOD optional Windows registry reference skipped");
+                        continue;
+                    }
+                    if (!available.TryGetValue(name, out var version))
+                    {
+                        // Match CodeProbe.Scope's shared-runtime resolution policy.
+                        if (libraries.TryGetValue(name, out var path) &&
+                            (name is "GodotSharp" or "netstandard" or "mscorlib" or "System" ||
+                             name.StartsWith("System.", StringComparison.Ordinal) ||
+                             name.StartsWith("Microsoft.", StringComparison.Ordinal)))
+                        {
+                            using var file = File.OpenRead(path);
+                            var actual = Identity(file);
+                            if (actual.Name == name) available[name] = version = actual.Version;
+                        }
+                    }
+                    if (version == null || version < required)
+                        gaps.Add($"{mod.Id} → {name} >= {required} ({version?.ToString() ?? "missing"})");
+                }
             }
         }
         if (gaps.Count > 0)
@@ -574,6 +692,8 @@ internal static partial class DllModAudit
     internal static RuntimeModule[] ResolvePortable(string root, string[] names, bool baseLib, bool quick,
         bool arm64, Dictionary<string, byte[]>? game = null)
     {
+        if (quick && names.Any(n => PortableId(n) == "QuickSL"))
+            throw new InvalidDataException("Choose QuickSL or QuickRestart, not both.");
         if (quick && !baseLib) throw new InvalidDataException("QuickRestart requires BaseLib.");
         if (names.Length > 8) throw new InvalidDataException("Select at most 8 additional DLL Mods.");
         var packages = new Dictionary<string, Package>(StringComparer.OrdinalIgnoreCase);
@@ -591,7 +711,7 @@ internal static partial class DllModAudit
             string id = item.Info.Id;
             if (id != match.Groups[1].Value || !packages.TryAdd(id, item) || game?.Keys.Contains(id, StringComparer.OrdinalIgnoreCase) == true)
                 throw new InvalidDataException("Duplicate or conflicting DLL: " + id);
-            if ((total += item.Image.Length + item.Pack.Length + item.Sidecars.Values.Sum(data => data.Length)) > LocalMods.MaxArchive)
+            if ((total += item.Image.Length + item.Pack.Length + item.Libraries.Values.Sum(data => data.Length) + item.Sidecars.Values.Sum(data => data.Length)) > LocalMods.MaxArchive)
                 throw new InvalidDataException("Combined DLL Mod limit: 64 MiB.");
         }
         var versions = new Dictionary<string, Version>(StringComparer.Ordinal);
@@ -625,7 +745,16 @@ internal static partial class DllModAudit
             }
             visiting.Remove(info.Id);
             versions.Add(info.Id, info.Version);
-            order.Add(new RuntimeModule(info.Id, package.Json, package.Image, package.Pack, package.Paths, package.Sidecars, profiles[info.Id]));
+            order.Add(new RuntimeModule(info.Id, package.Json, package.Image, package.Pack, package.Paths, package.Sidecars, profiles[info.Id], package.Libraries));
+        }
+        var providers = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        foreach (var package in packages.Values)
+        foreach (var (name, data) in package.Libraries)
+        {
+            if (packages.ContainsKey(name) || game?.Keys.Contains(name, StringComparer.OrdinalIgnoreCase) == true ||
+                (providers.TryGetValue(name, out var existing) && !existing.AsSpan().SequenceEqual(data)))
+                throw new InvalidDataException("Duplicate or conflicting DLL: " + name);
+            providers[name] = data;
         }
         foreach (var name in names) Visit(packages[PortableId(name)]);
         return order.ToArray();

@@ -302,7 +302,8 @@ public partial class ManagedProbe : Control
     public bool RecordSceneCosts => _displayOptions.RecordFrames && BaseLibSelected;
     public bool PatchAccessFailed => _bootLog?.PatchAccessFailed == true;
     public bool FastModStartup => _displayOptions.FastModStartup;
-    public bool BuiltinRestart => _displayOptions.BuiltinRestart && !DllModPairSelected;
+    public bool BuiltinRestart => _displayOptions.BuiltinRestart && !DllModPairSelected &&
+        !Array.Exists(PortableSelection, name => DllModAudit.PortableId(name) == "QuickSL");
     public bool ChineseRestart => _language.IsChinese;
     public void RestartTrace(string message)
     {

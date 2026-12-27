@@ -25,6 +25,7 @@ internal sealed class DllModLaunch
     private readonly DllModAudit.WorkingTree[] _trees;
     private HarmonyUpdates? _updates;
     private Dictionary<(Guid, string), string>? _sceneRuns;
+    private readonly Dictionary<string, byte[]> _libraries = new(StringComparer.OrdinalIgnoreCase);
     private SavedPropertyFilter? _savedFilter;
     private bool _delayValidation, _expectSettings, _expectClone, _settingsPatched, _clonePatched;
     internal void ValidateTargets()
@@ -83,6 +84,12 @@ internal sealed class DllModLaunch
         // These references are otherwise visible only to dynamically imported DLLs.
         log($"DLL MOD network runtime {typeof(System.Net.WebSockets.ClientWebSocket).Assembly.GetName().Name} " +
             $"{typeof(System.Net.WebSockets.WebSocket).Assembly.GetName().Name} / Steam inactive");
+        foreach (var module in modules)
+        {
+            if (module.Id == "JmcModLib" && DllModAudit.IsJmcRuntime(module.Image))
+                log("DLL MOD JmcModLib 1.10.0 direct runtime / no desktop bootstrap");
+            if (module.Id == "QuickSL") log("DLL MOD QuickSL selected / built-in restart disabled");
+        }
         log($"DLL MOD dependencies verified modules={modules.Length}");
         var runs = new Dictionary<(Guid, string), string>();
         var access = PatchGame(images["sts2"], includeQuickRestart, baseLib, extra.Length != 0, modules, log, runs);
@@ -115,7 +122,12 @@ internal sealed class DllModLaunch
             File.WriteAllBytes(Path.Combine(folder, mod.Id + ".dll"), mod.Image);
             if (mod.Pack.Length != 0) File.WriteAllBytes(Path.Combine(folder, mod.Id + ".pck"), mod.Pack);
         }
-        return new DllModLaunch(modules.Select(mod => new StagedModule(mod.Id, mod.Image, mod.Rule)).ToArray(), trees.ToArray());
+        var launch = new DllModLaunch(modules.Select(mod => new StagedModule(mod.Id, mod.Image, mod.Rule)).ToArray(), trees.ToArray());
+        foreach (var module in modules)
+            if (module.Libraries != null)
+                foreach (var (name, bytes) in module.Libraries)
+                    launch._libraries.TryAdd(name, bytes);
+        return launch;
     }
 
     // The caller holds the verified v0.115.0 image after Airspire's normal iOS edits.
@@ -176,6 +188,11 @@ internal sealed class DllModLaunch
         // Common Harmony wrappers on v0.115.0. Keep the same virtual slots
         // for portable-only and mixed launches, independently of startup speed.
         if (selected != null) portable = selected.Any(m => PortableStartup.Audited(m.Id, m.Image));
+        if (!baseLib && selected != null && selected.Any(m => m.Id == "JmcModLib" && DllModAudit.IsJmcRuntime(m.Image)))
+        {
+            if (!portable) Grant(TableIndex.MethodDef, 0x8200);
+            Grant(TableIndex.Field, 0x2beb);
+        }
         if (baseLib || portable)
         {
             Grant(TableIndex.Field, 0x0932); // ActModel._rooms
@@ -534,6 +551,18 @@ internal sealed class DllModLaunch
         HarmonyProof.CheckSharedStateReferences(scope, log);
         AppContext.SetData("MonoMod.DMDType", "cecil");
         _harmony = scope.LoadFromAssemblyName(new AssemblyName("0Harmony"));
+        // Preload verified helpers into the same game context before type
+        // discovery. Shared game/Harmony/Godot identities cannot be replaced.
+        foreach (var (name, image) in _libraries)
+        {
+            if (scope.Assemblies.Any(a => string.Equals(a.GetName().Name, name, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidDataException("Duplicate or conflicting DLL: " + name);
+            using var stream = new MemoryStream(image, false);
+            var dependency = scope.LoadFromStream(stream);
+            if (dependency.GetName().Name != name) throw new InvalidDataException("Invalid runtime dependency: " + name);
+        }
+        log($"DLL MOD private libraries={_libraries.Count}");
+        _libraries.Clear();
         var assemblies = _modules.Select((mod, index) => ModCompatibility.ForMod(mod.Id, () =>
             scope.LoadFromAssemblyPath(Path.Combine(_trees[index].Folder, mod.Id + ".dll")))).ToArray();
         // Discover concrete models without instantiation or computing IDs. A Mod

@@ -42,7 +42,7 @@ MOD_NETWORK = tuple("System.Net." + part for part in (
     "WebSockets", "WebSockets.Client", "Sockets", "NetworkInformation", "NameResolution", "Security",
 ))
 # Imported DLLs can reach these facades and their implementation only at runtime.
-MOD_XML = ("System.Xml.XDocument", "System.Xml.Linq", "System.Xml.ReaderWriter",
+MOD_SUPPORT = ("System.Runtime.Serialization.Primitives", "System.Xml.XDocument", "System.Xml.Linq", "System.Xml.ReaderWriter",
            "System.Private.Xml.Linq", "System.Private.Xml")
 LOCAL_NETWORK = "允许已启用的联机模组连接同一局域网内的玩家。"
 
@@ -216,7 +216,7 @@ def stage_host(work, ios):
                   # Its classic core-library reference is invisible to ILLink.
                   '<TrimmerRootAssembly Include="mscorlib" />'
                   '<_BundlerEnvironmentVariables Include="DOTNET_MODIFIABLE_ASSEMBLIES" Value="debug" Overwrite="true" />')
-        roots += "".join(f'<TrimmerRootAssembly Include="{name}" />' for name in MOD_NETWORK + MOD_XML + (
+        roots += "".join(f'<TrimmerRootAssembly Include="{name}" />' for name in MOD_NETWORK + MOD_SUPPORT + (
             # BaseLib.ModConfig registers type converters before applying patches.
             "System.ComponentModel.TypeConverter",
             "System.Reflection.Emit", "System.Reflection.Emit.ILGeneration", "System.Reflection.Emit.Lightweight",
@@ -410,7 +410,7 @@ def verify(work, archive, *, build_identity=None, native_pack=None, device_famil
             raise ValueError("GodotSharp SDK pin mismatch")
         if bundle == MOD_LAB_BUNDLE and not info.get("NSLocalNetworkUsageDescription", "").strip():
             raise ValueError("missing local network usage description")
-        required = BCL + BASELINE + (MOD_NETWORK + MOD_XML + ("mscorlib", "System.ComponentModel.TypeConverter") if bundle == MOD_LAB_BUNDLE else ())
+        required = BCL + BASELINE + (MOD_NETWORK + MOD_SUPPORT + ("mscorlib", "System.ComponentModel.TypeConverter") if bundle == MOD_LAB_BUNDLE else ())
         missing = [lib for lib in required if base + lib + ".dll" not in files or not z.getinfo(base + lib + ".dll").file_size]
         if missing:
             raise ValueError("missing Mono runtime files: " + ", ".join(missing))
