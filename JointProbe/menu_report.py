@@ -40,6 +40,57 @@ def native_samples(lines, start):
     return matches[0] if len(matches) == 1 else []
 
 
+def run_memory(events, native):
+    """Attribute samples to the last known act. Keep only numeric measurements."""
+    acts = {}
+    current = None
+    spans = []
+    for t, msg in events:
+        marker = re.search(r"\bact(?:Index)?=(\d{1,2})\b", msg)
+        if msg.startswith("ROOM entry=menu "):
+            current = None
+            spans.append((t, None))
+        if marker and msg.startswith(("MAP ", "PLAY ", "ROOM ")) and not msg.startswith("ROOM recovery="):
+            number = int(marker[1]) + 1
+            current = acts.setdefault(number, dict(act=number, requests=0, observed_major=0,
+                heap_delta_bytes=0, available_delta_bytes=0, main_bytes=0, observer_bytes=0))
+            if not spans or spans[-1][1] is not current:
+                spans.append((t, current))
+        if current is None:
+            continue
+        floor = re.search(r"\bfloor=(\d+)\b", msg)
+        if floor:
+            current["max_floor"] = max(current.get("max_floor", 0), int(floor[1]))
+        if msg.startswith("ROOM request="):
+            current["requests"] += 1
+        settled = re.search(r" majorDelta=(\d+) heapDelta=(-?\d+) availableDelta=(-?\d+)$", msg)
+        if msg.startswith("ROOM recovery=") and settled:
+            origin = acts.get(int(marker[1])+1, current) if marker else current
+            for key, value in zip(("observed_major", "heap_delta_bytes", "available_delta_bytes"), settled.groups()):
+                origin[key] += int(value)
+        alloc = re.search(r" main=(\d+) observer=(\d+)$", msg)
+        if msg.startswith("ROOM allocation ") and alloc:
+            current["main_bytes"] += int(alloc[1])
+            current["observer_bytes"] += int(alloc[2])
+        if msg.startswith("PERF "):
+            heap = re.search(r" managed=(\d+) ", msg)
+            if heap:
+                current["peak_managed_mib"] = max(current.get("peak_managed_mib", 0), mib(int(heap[1])))
+    # Assign by device timestamp, including the final samples after the last PLAY line.
+    index = 0
+    current = None
+    for t, _, available, metal, *_ in native:
+        while index < len(spans) and spans[index][0] <= t:
+            current = spans[index][1]
+            index += 1
+        if current is None:
+            continue
+        current["min_available_bytes"] = min(current.get("min_available_bytes", available), available)
+        if metal >= 0:
+            current["peak_metal_mib"] = max(current.get("peak_metal_mib", 0), mib(metal))
+    return list(acts.values())
+
+
 def report(boot, memory=()):
     events = []
     for line in boot:
@@ -60,6 +111,7 @@ def report(boot, memory=()):
     result = dict(build=build, commit=commit, native_matched=bool(native), atlas_steps=[], atlas_status="unseen",
                   jit_skip_verified=False, fps_limits=[], menu_ready=False,
                   observation_complete=False, save_error_seen=False, memory_warnings=0)
+    result["acts"] = run_memory(events, native)
     frames, engine = [], []
     result.update(draw_mode=None, resume_ms=None, frames=frames, engine=engine)
     managed = []
@@ -110,10 +162,10 @@ def report(boot, memory=()):
         if frame:
             tick, pre, post, requests = map(int,frame.groups())
             frames.append(dict(ms=elapsed,tick=tick,pre=pre,post=post,requests=requests))
-        counters = re.fullmatch(r"ENGINE SAMPLE texture=(\d+) buffer=(\d+) static=(\d+) resources=(\d+)",msg)
+        counters = re.fullmatch(r"ENGINE SAMPLE texture=(-?\d+) buffer=(\d+) static=(\d+) resources=(\d+)",msg)
         if counters:
             tex, buf, static, count = map(int,counters.groups())
-            engine.append(dict(ms=elapsed,texture_mib=mib(tex),buffer_mib=mib(buf),
+            engine.append(dict(ms=elapsed,texture_mib=mib(tex) if 0 <= tex < 2**63 else None,buffer_mib=mib(buf),
                                static_mib=mib(static or None),resources=count))
         fps = re.search(r"^RENDER .* fpsLimit=(\d+)\b", msg)
         if fps:

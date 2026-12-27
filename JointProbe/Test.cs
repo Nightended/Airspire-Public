@@ -136,6 +136,11 @@ if (args.Length == 2 && args[0] == "--jit-plan")
         if (!original.AsSpan().SequenceEqual(image)) throw new Exception("Unexpected system info edits");
         try { CodeProbe.SkipDesktopSystemInfo(image); throw new Exception("Repeated system info patch"); }
         catch (InvalidDataException e) when (e.Message=="SYSTEM INFO SOURCE") { }
+        CodeProbe.PreserveShaderOwners(image);
+        Convert.FromHexString("032c120375470000012d0a03287714000a2d030000").CopyTo(original,0x16713c);
+        if (!original.AsSpan().SequenceEqual(image)) throw new Exception("Unexpected shader edits");
+        try { CodeProbe.PreserveShaderOwners(image); throw new Exception("Repeated shader patch"); }
+        catch (InvalidDataException e) when (e.Message=="SHADER OWNER SOURCE") { }
         Console.WriteLine($"AssetLoadingSession ordinary request limit 128 -> {limit}, NGame.Quit and RunSet before CommonAssets verified");
     }
     foreach (int invalidLimit in new[]{0,3})

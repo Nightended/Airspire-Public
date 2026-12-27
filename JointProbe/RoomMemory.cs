@@ -4,7 +4,51 @@ using Godot;
 public partial class ManagedProbe
 {
     private readonly System.Collections.Generic.List<FontFile> _fontPins = new();
-    private bool _constrained, _budgetRender, _repairTarget;
+    private bool _constrained, _budgetRender, _repairTarget, _lateTarget;
+    private int _exitNotice, _roomAct = -1;
+    private Action _detachExit;
+    private string _gcReason;
+    private int _gcMajor, _gcAct, _gcFloor;
+    private long _gcHeap, _gcAvailable;
+    private long _sampleAlloc, _sampleStart;
+    private int _sampleAct = -1;
+    private ulong _sampleTick;
+
+    // Game events can arrive during an async scene teardown. Only post a
+    // flag here. All decisions are made by the next main-thread sample.
+    private void OnRoomExit() => System.Threading.Interlocked.Exchange(ref _exitNotice, 1);
+
+    private void WatchExits(System.Reflection.Assembly game)
+    {
+        var type = game.GetType("MegaCrit.Sts2.Core.Runs.RunManager");
+        var manager = type?.GetProperty("Instance")?.GetValue(null);
+        var signal = type?.GetEvent("RoomExited");
+        if (manager == null || signal?.EventHandlerType != typeof(Action)) return;
+        var weak = new WeakReference(manager);
+        Action handler = OnRoomExit;
+        signal.AddEventHandler(manager, handler);
+        _detachExit = () => { if (weak.Target is object owner) signal.RemoveEventHandler(owner, handler); };
+        _bootLog.Play("ROOM exit observer ready");
+    }
+
+    private void ResetRoomSession()
+    {
+        _roomPolicy.ResetRun();
+        _touchCount = 0;
+        _room = null;
+        Array.Clear(_previousRooms, 0, _previousRooms.Length);
+        _mapState = null;
+        _boundary = null;
+        _roomAct = _roomFloor = _sampleAct = -1;
+        _roomCount = 0;
+        _lastRoomBytes = _lastRoomHeap = 0;
+        _changing = _safeWindow = false;
+        _recheck = 0;
+        _gcReason = null;
+        System.Threading.Interlocked.Exchange(ref _exitNotice, 0);
+        if (_lateTarget) { _lateTarget = false; QueueTargetRepair(); }
+    }
+
     private void QueueTargetRepair() => _repairTarget = true;
 
     private void PrepareBudget(Window root)
@@ -43,7 +87,7 @@ public partial class ManagedProbe
         var visible = root.GetVisibleRect().Size * stretch.Scale.Abs();
         int x = Mathf.RoundToInt(visible.X), y = Mathf.RoundToInt(visible.Y);
         if (x < y || y < 540 || x > 4096) return;
-        var (w, h) = RoomPolicy.RenderTarget(x, y);
+        var (w, h) = RoomPolicy.RenderTarget(x, y, _lateTarget);
         if (w == x) return;
         var rid = root.GetViewportRid();
         var canvas = stretch * root.GlobalCanvasTransform;
@@ -82,7 +126,12 @@ public partial class ManagedProbe
         {
             _bootLog.Play($"ROOM management={_displayOptions.RoomMemory} extraAstc={_displayOptions.ExtraAstc} sparks={sparks}");
             _combatResources = new CombatResources(GetTree(), game, sparks, _displayOptions.RoomMemory, _bootLog.Play);
-            if (_displayOptions.RoomMemory && DllCount >= 2) WatchEntry(game);
+            if (_displayOptions.RoomMemory && DllCount >= 2)
+            {
+                WatchEntry(game);
+                try { WatchExits(game); }
+                catch (Exception e) { _bootLog.Play("ROOM exit fallback " + e.GetType().Name); }
+            }
         }
         catch (Exception e) { _bootLog.Play("VFX fallback " + e.GetType().Name); }
     }
@@ -135,6 +184,7 @@ public partial class ManagedProbe
             if (!stages.TryGetValue(type, out var stage)) return;
             if (stage == "menu")
             {
+                ResetRoomSession();
                 seen.Clear();
                 _floorZeroSeen = false;
             }
@@ -150,6 +200,7 @@ public partial class ManagedProbe
     }
 
     private int DllCount => PortableSelection.Length + (BaseLibSelected ? 1 : 0) + (DllModPairSelected ? 1 : 0);
+    public bool GuardRoomShaders => _displayOptions.RoomMemory && DllCount >= 2;
     public bool TightModStartup => _displayOptions.RoomMemory && DllCount >= 2 &&
         (_constrained || RoomPolicy.TightStartup(DllCount, BootAvailable()));
 
@@ -172,6 +223,23 @@ public partial class ManagedProbe
         _bootLog.Play("ROOM disabled " + error.GetType().Name);
     }
 
+    private void SampleAllocation(ulong now, long start, long end)
+    {
+        if (_sampleAct != _roomAct || start < _sampleStart || now < _sampleTick)
+        {
+            _sampleAct = _roomAct;
+            _sampleStart = start;
+            _sampleTick = now;
+            _sampleAlloc = 0;
+        }
+        _sampleAlloc += Math.Max(0, end - start);
+        if (now - _sampleTick < 10000) return;
+        _bootLog.Play($"ROOM allocation act={_sampleAct} floor={_roomFloor} ms={now-_sampleTick} main={end-_sampleStart} observer={_sampleAlloc}");
+        _sampleTick = now;
+        _sampleStart = end;
+        _sampleAlloc = 0;
+    }
+
     private void RoomSnapshot(string phase)
     {
         long bytes = BootFootprint(), heap = GC.GetTotalMemory(false);
@@ -184,13 +252,16 @@ public partial class ManagedProbe
             _lastRoomBytes = bytes;
             _lastRoomHeap = heap;
         }
-        _bootLog.Play($"ROOM phase={phase} seq={_roomCount} floor={_roomFloor} pressure={_roomPolicy.Level} footprint={bytes} available={BootAvailable()} managed={heap} delta={delta} managedDelta={managedDelta} priorAlive8={alive} major={GC.CollectionCount(GC.MaxGeneration)} nodes={GetTree().GetNodeCount()} orphans={Performance.GetMonitor(Performance.Monitor.ObjectOrphanNodeCount)} resources={Performance.GetMonitor(Performance.Monitor.ObjectResourceCount)} textureBytes={RenderingServer.GetRenderingInfo(RenderingServer.RenderingInfo.TextureMemUsed)}");
+        _bootLog.Play($"ROOM phase={phase} seq={_roomCount} floor={_roomFloor} pressure={_roomPolicy.Level} footprint={bytes} available={BootAvailable()} managed={heap} delta={delta} managedDelta={managedDelta} priorAlive8={alive} major={GC.CollectionCount(GC.MaxGeneration)} nodes={GetTree().GetNodeCount()} orphans={Performance.GetMonitor(Performance.Monitor.ObjectOrphanNodeCount)} resources={Performance.GetMonitor(Performance.Monitor.ObjectResourceCount)} textureBytes={RoomPolicy.TextureBytes(RenderingServer.GetRenderingInfo(RenderingServer.RenderingInfo.TextureMemUsed))}");
     }
 
-    // Called by the existing 500 ms observer. Never retain a run, room or resource.
-    public void SampleRoom(object room, int floor, bool changing, bool safe, bool idleBeforeRoom, bool idleEvent)
+    // No strong references to game rooms. Sample faster only for a short
+    // pending exit or for the second player-idle check.
+    public void SampleRoom(object room, int floor, bool changing, bool safe, bool idleBeforeRoom, bool idleEvent,
+        int act, bool emptyIdle, bool mapIdle, bool playerIdle)
     {
         ulong now = Time.GetTicksMsec();
+        if (act >= 0) _roomAct = act;
         if (_combatResources?.Boundary != null && !_floorZeroSeen && floor == 0 && room == null)
         {
             _floorZeroSeen = true;
@@ -206,8 +277,13 @@ public partial class ManagedProbe
             _roomFloor = floor;
             _roomCount++;
         }
+        // Some reload paths skip the RunManager event. An observed empty
+        // transition may arm the same short window, once per departure.
+        if (_displayOptions.RoomMemory && DllCount >= 2 && changing && !_changing &&
+            room == null && !_roomPolicy.ExitPending(now)) _roomPolicy.RoomExited(now);
         int previous = _roomPolicy.Level;
-        bool collect = _roomPolicy.Observe(now, BootAvailable(), GC.GetTotalMemory(false),
+        long available = BootAvailable(), heap = GC.GetTotalMemory(false);
+        bool collect = _roomPolicy.Observe(now, available, heap,
             GC.CollectionCount(GC.MaxGeneration), entered, changing, safe, DllCount >= 2);
         if (entered || previous != _roomPolicy.Level || (changing && !_changing))
         {
@@ -224,6 +300,11 @@ public partial class ManagedProbe
         {
             _recheck = 0;
             RoomSnapshot("settled");
+            if (_gcReason != null)
+            {
+                _bootLog.Milestone($"ROOM recovery={_gcReason} act={_gcAct} floor={_gcFloor} majorDelta={GC.CollectionCount(GC.MaxGeneration)-_gcMajor} heapDelta={heap-_gcHeap} availableDelta={available-_gcAvailable}");
+                _gcReason = null;
+            }
         }
         if (!_displayOptions.RoomMemory) return;
         if (_roomPolicy.Level >= 2 && StopPreload != null)
@@ -245,13 +326,27 @@ public partial class ManagedProbe
                 _bootLog.Play("ROOM card sweep unavailable " + e.GetType().Name);
             }
         }
-        if (collect)
+        bool multi = DllCount >= 2;
+        bool untouched = _touchCount == 0 && now >= _lastInteraction + 150;
+        // Latch the lower target until returning to the menu. Never allocate a
+        // replacement surface during an attack or in the last few MiB.
+        if (_budgetRender && !_lateTarget && (mapIdle || idleEvent || emptyIdle) &&
+            RoomPolicy.SmallerTarget(act, available))
+        {
+            _lateTarget = true;
+            QueueTargetRepair();
+        }
+        string between = multi && !collect ?
+            _roomPolicy.BetweenRooms(now, available, heap, emptyIdle, mapIdle && untouched) : null;
+        if (collect || between != null)
         {
             _boundary = null;
-            RequestRoomCollection("transition");
+            RequestRoomCollection(between ?? "transition");
         }
-        else if (DllCount >= 2 && idleEvent &&
-            _roomPolicy.EventPressure(now, BootAvailable(), GC.GetTotalMemory(false), idleEvent))
+        else if (multi && _roomPolicy.CombatPressure(now, available, heap, playerIdle && untouched))
+            RequestRoomCollection("combat");
+        else if (multi && idleEvent &&
+            _roomPolicy.EventPressure(now, available, heap, idleEvent))
             RequestRoomCollection("event");
         else if (_boundary != null)
         {
@@ -275,10 +370,21 @@ public partial class ManagedProbe
     {
         RoomSnapshot("before-gc");
         ulong start = Time.GetTicksUsec();
-        // Mono can still block. Never wait for finalizers or collect in active combat.
-        GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, blocking: false, compacting: false);
-        _bootLog.Play($"ROOM gcRequestUs={Time.GetTicksUsec()-start}");
-        if (DllCount >= 2) TrimIdlePages(phase, 256);
+        _gcReason = phase;
+        _gcAct = _roomAct;
+        _gcFloor = _roomFloor;
+        _gcHeap = GC.GetTotalMemory(false);
+        _gcMajor = GC.CollectionCount(GC.MaxGeneration);
+        _gcAvailable = BootAvailable();
+        // Mono may still pause. Do not compact or wait for finalizers here.
+        bool urgent = phase == "combat" || (phase is "exit" or "map" or "transition" &&
+            _gcAvailable >= 0 && _gcAvailable < 100 * RoomPolicy.MiB);
+        GC.Collect(GC.MaxGeneration, urgent ? GCCollectionMode.Forced : GCCollectionMode.Optimized,
+            blocking: false, compacting: false);
+        ulong elapsed = Time.GetTicksUsec()-start;
+        _bootLog.Play($"ROOM gcRequestUs={elapsed}");
+        _bootLog.Milestone($"ROOM request={phase} act={_roomAct} floor={_roomFloor} available={_gcAvailable} managed={_gcHeap} forced={urgent} us={elapsed}");
+        if (phase != "combat" && DllCount >= 2) TrimIdlePages(phase, 256);
         _recheck = Time.GetTicksMsec() + 2000;
     }
 }

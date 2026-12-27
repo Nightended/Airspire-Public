@@ -294,6 +294,21 @@ v0.115.0 的 iOS 解释器启动时校验内存副本，刷新卡牌时重新向
 - 同时使用两个以上 DLL 且启用房间内存管理时，可用空间低于 256 MiB 暂停额外图集准备。菜单仍低于阈值时改用按需加载并请求一次回收。房间过渡在压力等级 2 起提前回收，仍要求战斗未开始、动作队列空闲和转场有效。记录 `ROOM menu-demand`、房间压力和帧时间，比较相同存档与配置。
 - 双端先使用相同游戏版本、LAN Connect 版本和大厅，仅启用 LAN Connect。重新建房，检查另一端加入、角色选择和首房同步，再加入其他模组。查看诊断的模组页与错误页，`LAN event` 只对已有日志分类，区分网络策略、TLS、超时、聊天协议、版本和模组冲突。没有拒绝原因时仍需对端日志。不要通过修改版本或跳过协议检查来强制加入。
 
+### M2.19.54～59 第三章与长战斗
+
+参考 [Sts2MobileLauncher 的 port-mod](https://github.com/ModinMobileSTS/Sts2MobileLauncher) 中的 RunEntryCollection、AndroidAssetCacheLifecyclePatches、CombatBackgroundPatches 和 DisplaySettingsPatches。iOS 使用现有 Mono 回收接口，不依赖安卓专用运行库。新增回收路径需要开启「房间内存管理」并选择至少两个 DLL 模组。
+
+| 阶段 | 触发条件和行为 |
+|---|---|
+| 54 | RoomExited 只通知主线程。接下来 3.5 秒内复查离房空档，另在地图可操作且没有旅行或触摸时检查一次。保留原转场判断，回收共用冷却时间。 |
+| 55 | 战斗中余量低于 112 MiB 且托管堆增长至少 16 MiB 时，连续两次确认玩家操作阶段、队列空闲、无选牌和触摸，再请求非压缩回收。低于 48 MiB 时增长门槛改为 6 MiB。Mono 仍可能暂停。 |
+| 56 | 仅对已核验的 v0.115.0 内存镜像保护 ShaderMaterial，缓存仍然移除条目，普通资源继续帧末释放。返回主菜单清理房间观察状态。 |
+| 57 | 低预算设备从第三章起，在地图、事件或切房空闲期且余量在 48 到 240 MiB 之间时，将渲染宽度上限从 1440 调至 1152，回到主菜单恢复。逻辑坐标不变。「原生清晰」跳过降采样。 |
+| 58 | 缓存观察器反射信息，复用相同状态的日志文本。开启帧记录时，ROOM allocation 分开记录主线程和观察器的分配字节。 |
+| 59 | ROOM request 记录触发原因和请求耗时，ROOM recovery 记录约两秒后的大回收次数与内存变化。变化包含同期场景加载和其他分配。menu_report.py 的 acts 按章节汇总，纹理计数溢出时记录 -1。 |
+
+实机复测使用与 r39 相同的三个模组，优先从第三章续档。观察地图点击位置、战斗背景和特效、长战斗出牌、QuickSL 重载、主客机同步及回到菜单后的清晰度。比较最低剩余内存、长帧、主线程分配和大回收次数。桌面无头验证能检查材质释放分支、序列化和房间重载，无法验证 iOS 的 Metal 峰值、Mono 暂停或真实双机联机。桌面环境仍有 LAN 聊天浮层尺寸异常、音频库缺失和退出时资源残留提示。
+
 ### M2.19.49～53 联机首房与地图内存
 
 参考 [Sts2MobileLauncher 的 port-mod](https://github.com/ModinMobileSTS/Sts2MobileLauncher) 中的 StartupMemory、DisplaySettingsPatches 和 RunEntryCollection。iOS 采用原字库按需生成字形、缩小渲染目标及空闲期回收，不调用 Android 的页回收接口。

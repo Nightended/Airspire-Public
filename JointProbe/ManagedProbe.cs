@@ -1418,7 +1418,7 @@ public partial class ManagedProbe : Control
 
     public override void _Input(InputEvent input)
     {
-        if (!_governorActive) return;
+        if (!_governorActive && !_constrained && !(_displayOptions.RoomMemory && DllCount >= 2)) return;
         if (input is InputEventScreenTouch touch) _touchCount = Math.Max(0, _touchCount + (touch.Pressed ? 1 : -1));
         _lastInteraction = Time.GetTicksMsec();
     }
@@ -1764,6 +1764,7 @@ public partial class ManagedProbe : Control
         if (what == NotificationApplicationPaused || what == NotificationApplicationResumed)
         {
             _suspended = what == NotificationApplicationPaused;
+            if (_suspended) _touchCount = 0;
             if (!_suspended && _budgetRender) QueueTargetRepair();
             _frames?.Suspend();
         }
@@ -1978,7 +1979,7 @@ public partial class ManagedProbe : Control
         _sampleHigh = Math.Max(_sampleHigh,bytes);
         _bootLog.Write($"POST MENU +{elapsed}ms footprint bytes={bytes} sampledHigh={_sampleHigh} managedBytes={GC.GetTotalMemory(false)} saveError={_bootLog.SaveError}");
         if (elapsed < 8000)
-            _bootLog.Write($"ENGINE SAMPLE texture={RenderingServer.GetRenderingInfo(RenderingServer.RenderingInfo.TextureMemUsed)} buffer={RenderingServer.GetRenderingInfo(RenderingServer.RenderingInfo.BufferMemUsed)} static={OS.GetStaticMemoryUsage()} resources={Performance.GetMonitor(Performance.Monitor.ObjectResourceCount)}");
+            _bootLog.Write($"ENGINE SAMPLE texture={RoomPolicy.TextureBytes(RenderingServer.GetRenderingInfo(RenderingServer.RenderingInfo.TextureMemUsed))} buffer={RenderingServer.GetRenderingInfo(RenderingServer.RenderingInfo.BufferMemUsed)} static={OS.GetStaticMemoryUsage()} resources={Performance.GetMonitor(Performance.Monitor.ObjectResourceCount)}");
         if (_nextMenuSample == 0 || elapsed >= 60000)
         {
             var root = GetTree().Root;
@@ -1989,7 +1990,7 @@ public partial class ManagedProbe : Control
                 _bootLog.Write($"MENU fpsLimit={Engine.MaxFps} restoring 30");
                 Engine.MaxFps = 30;
             }
-            _bootLog.Write($"RENDER mode={root.ContentScaleMode} size={root.ContentScaleSize} window={root.Size} fpsLimit={Engine.MaxFps} msaa={root.Msaa2D}/{root.Msaa3D} hdr={root.UseHdr2D} textureBytes={RenderingServer.GetRenderingInfo(RenderingServer.RenderingInfo.TextureMemUsed)} bufferBytes={RenderingServer.GetRenderingInfo(RenderingServer.RenderingInfo.BufferMemUsed)}");
+            _bootLog.Write($"RENDER mode={root.ContentScaleMode} size={root.ContentScaleSize} window={root.Size} fpsLimit={Engine.MaxFps} msaa={root.Msaa2D}/{root.Msaa3D} hdr={root.UseHdr2D} textureBytes={RoomPolicy.TextureBytes(RenderingServer.GetRenderingInfo(RenderingServer.RenderingInfo.TextureMemUsed))} bufferBytes={RenderingServer.GetRenderingInfo(RenderingServer.RenderingInfo.BufferMemUsed)}");
             MenuOverlay.Report(_bootLog.Write);
         }
         _bootStatus.Text = $"{L("MENU READY")}   +{elapsed/1000}s   {bytes/1048576} MiB" +
@@ -2050,12 +2051,19 @@ public partial class ManagedProbe : Control
         {
             ulong now=Time.GetTicksMsec();
             bool slow=_lastPlayTick!=0 && now-_lastPlayTick>=700;
-            if (now>=_nextPlaySample || slow)
+            bool exit = System.Threading.Interlocked.Exchange(ref _exitNotice, 0) != 0;
+            if (exit && TrackRooms) _roomPolicy.RoomExited(now);
+            if (now>=_nextPlaySample || slow || exit)
             {
                 _nextPlaySample=now+500;
                 try
                 {
+                    long startAlloc = _displayOptions.RecordFrames ? GC.GetAllocatedBytesForCurrentThread() : 0;
                     string state=PlayState();
+                    if (_displayOptions.RecordFrames && _roomAct >= 0)
+                        SampleAllocation(now, startAlloc, GC.GetAllocatedBytesForCurrentThread());
+                    if (_roomPolicy.ConfirmingIdle || _roomPolicy.ExitPending(now))
+                        _nextPlaySample = now + 160;
                     _inCombat = state.Contains("combat=True", StringComparison.Ordinal);
                     UpdateTurnNotice(now);
                     if (state!=_lastPlayState || slow)
@@ -2227,6 +2235,8 @@ public partial class ManagedProbe : Control
     public override void _ExitTree()
     {
         GetTree().Root.SizeChanged -= QueueTargetRepair;
+        _detachExit?.Invoke();
+        _detachExit = null;
         _combatResources?.Dispose();
         RestoreLauncherOrientation();
         if (GodotObject.IsInstanceValid(_performanceHud)) _performanceHud.QueueFree();

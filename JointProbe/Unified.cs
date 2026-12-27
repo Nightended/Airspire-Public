@@ -68,7 +68,7 @@ internal static partial class CodeProbe
 #endif
 
     internal static Type Identity(string docs, string sdk, Action<string> log, bool interpreterBoot = false, int ordinaryLimit = 2,
-        bool loadDllPair = false, bool includeQuickRestart = true, bool baseLib = true, string[]? extra = null, bool fastModStartup = true)
+        bool loadDllPair = false, bool includeQuickRestart = true, bool baseLib = true, string[]? extra = null, bool fastModStartup = true, bool guardShaders = false)
     {
         var api = typeof(Node).Assembly;
         CheckBridge();
@@ -86,6 +86,11 @@ internal static partial class CodeProbe
             PreferRunResources(files[Game],ordinaryLimit);
             RefreshCardMaterials(files[Game],ordinaryLimit);
             SkipDesktopSystemInfo(files[Game]);
+            if (loadDllPair && guardShaders)
+            {
+                PreserveShaderOwners(files[Game]);
+                log("BOOT shared shader lifetime guard verified");
+            }
             log("BOOT interpreter: skipped desktop system info (verified)");
             log("CARD material cache refresh verified 4/4");
             log("BOOT interpreter: skipped PrewarmJit call (verified)");

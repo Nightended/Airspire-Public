@@ -140,7 +140,7 @@ internal static partial class CodeProbe
         bool interpreterBoot = OS.HasFeature("ios");
         int ordinaryLimit = parent.PreloadRequestLimit;
         if (parent.HasDllMods) parent.RecordModStage("Checking DLL selection");
-        var game = Identity(docs,sdk,log,interpreterBoot,ordinaryLimit,parent.HasDllMods,parent.DllModPairSelected,parent.BaseLibSelected,parent.PortableSelection,parent.FastModStartup).Assembly;
+        var game = Identity(docs,sdk,log,interpreterBoot,ordinaryLimit,parent.HasDllMods,parent.DllModPairSelected,parent.BaseLibSelected,parent.PortableSelection,parent.FastModStartup,parent.GuardRoomShaders).Assembly;
         if (parent.HasDllMods) parent.RecordModStage("DLL selection staged");
 #if AIRSPIRE_HARMONY_PROOF
         Baseline("prepared");
@@ -355,7 +355,7 @@ internal static partial class CodeProbe
                 BuiltinRestart.Attach(parent.GetTree(), game, parent.ChineseRestart, parent.RestartTrace);
             if (interpreterBoot)
             {
-                parent.PlayState = () => ReadPlayState(game, parent);
+                parent.PlayState = new PlayReader(game, parent).Read;
                 parent.CardPoolSweep = () => SweepIdleCards(game);
                 parent.ObserveCombatResources(game);
 #if AIRSPIRE_HARMONY_PROOF
@@ -404,50 +404,99 @@ internal static partial class CodeProbe
         return (idle.Count, removed);
     }
 
-    // Read state and type names only. Never advance a turn or retry a draw.
-    static string ReadPlayState(Assembly game, ManagedProbe parent)
+    // Keep only metadata and the last diagnostic value. No room, hand, action
+    // or run instance survives a sample in this observer.
+    private sealed class PlayReader(Assembly game, ManagedProbe parent)
     {
-        object? Instance(string type) => game.GetType("MegaCrit.Sts2.Core."+type)?
-            .GetProperty("Instance",BindingFlags.Static|BindingFlags.Public)?.GetValue(null);
-        static object? Get(object? obj,string name) => obj?.GetType()
-            .GetProperty(name,BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic)?.GetValue(obj);
-        var run=Instance("Runs.RunManager");
-        var runState=Get(run,"State");
-        var room=Get(runState,"CurrentRoom");
-        var combat=Instance("Combat.CombatManager");
-        var queue=Get(run,"ActionExecutor");
-        if (parent.TrackRooms)
+        private readonly System.Collections.Generic.Dictionary<string, PropertyInfo?> instances = new();
+        private readonly System.Collections.Generic.Dictionary<(Type, string), PropertyInfo?> fields = new();
+        private object? Instance(string name)
         {
-            try
+            if (!instances.TryGetValue(name, out var property))
+                instances[name] = property = game.GetType("MegaCrit.Sts2.Core."+name)?
+                    .GetProperty("Instance", BindingFlags.Static | BindingFlags.Public);
+            return property?.GetValue(null);
+        }
+
+        private object? Get(object? obj, string name)
+        {
+            if (obj == null) return null;
+            var type = obj.GetType();
+            if (!fields.TryGetValue((type, name), out var property))
+                fields[(type, name)] = property = type.GetProperty(name,
+                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            return property?.GetValue(obj);
+        }
+
+        private readonly record struct Snapshot(string? Room, string? Model, bool? Changing, bool? Combat,
+            int? Floor, int? Act, int? ActFloor, bool? Starting, bool? Enemy, int Count, string? Mode,
+            bool? Paused, bool? Disabled, bool? QueuePaused, bool? Running, string? Action);
+        private Snapshot previous;
+        private string? text;
+
+        internal string Read()
+        {
+            var run = Instance("Runs.RunManager");
+            var state = Get(run, "State");
+            var room = Get(state, "CurrentRoom");
+            var combat = Instance("Combat.CombatManager");
+            var queue = Get(run, "ActionExecutor");
+            var changing = Get(run, "IsChangingRooms") as bool?;
+            var active = Get(combat, "IsInProgress") as bool?;
+            var starting = Get(combat, "IsStarting") as bool?;
+            var running = Get(queue, "IsRunning") as bool?;
+            var action = Get(queue, "CurrentlyRunningAction");
+            var act = Get(state, "CurrentActIndex") as int?;
+            var floor = Get(state, "TotalFloor") as int?;
+            var model = Get(room,"Encounter") ?? Get(room,"CanonicalEvent");
+            bool fight = active == true || starting == true;
+            var hand = fight ? Instance("Nodes.Combat.NPlayerHand") : null;
+            int count = Get(hand,"CardHolderContainer") is Node holder && GodotObject.IsInstanceValid(holder)
+                ? holder.GetChildCount() : -1;
+            var sample = new Snapshot(room?.GetType().Name, model?.GetType().Name, changing, active,
+                floor, act, Get(state,"ActFloor") as int?, starting, fight ? Get(combat,"IsEnemyTurnStarted") as bool? : null,
+                count, Get(hand,"CurrentMode")?.ToString(), fight ? Get(combat,"IsPaused") as bool? : null,
+                fight ? Get(combat,"PlayerActionsDisabled") as bool? : null, Get(queue,"IsPaused") as bool?,
+                running, action?.GetType().Name);
+
+            bool mapIdle = false;
+            if (room != null && active == false && Instance("Nodes.Screens.Map.NMapScreen") is Node map &&
+                GodotObject.IsInstanceValid(map))
             {
-                bool changing = Get(run,"IsChangingRooms") is true;
-                bool idle = ((combat == null && runState == null) ||
-                    (Get(combat,"IsInProgress") is false && Get(combat,"IsStarting") is false)) &&
-                    (Get(queue,"IsRunning") is false || (queue == null && runState == null));
-                bool transition = changing && idle && combat != null && queue != null &&
-                    Get(Get(Instance("Nodes.NGame"),"Transition"),"InTransition") is true;
-                parent.SampleRoom(room, Get(runState,"TotalFloor") as int? ?? -1, changing, transition, idle && room == null && !changing,
-                    idle && !changing && room?.GetType().FullName == "MegaCrit.Sts2.Core.Rooms.EventRoom");
+                var coord = Get(state, "CurrentMapCoord");
+                int Axis(string name) => coord?.GetType().GetField(name)?.GetValue(coord) as int? ?? -1;
+                bool open = Get(map,"IsOpen") is true, enabled = Get(map,"IsTravelEnabled") is true;
+                var traveling = Get(map,"IsTraveling") as bool?;
+                mapIdle = open && enabled && traveling == false;
+                parent.ObserveTravel(open, enabled, traveling == true, Axis("col"), Axis("row"), act ?? -1, floor ?? -1);
             }
-            catch (Exception e) { parent.DisableRoomTracking(e); }
+            if (parent.TrackRooms)
+            {
+                try
+                {
+                    bool quiet = running == false && action == null;
+                    bool idle = ((combat == null && state == null) || (active == false && starting == false)) &&
+                        (quiet || (queue == null && state == null));
+                    bool transition = changing == true && idle && combat != null && queue != null &&
+                        Get(Get(Instance("Nodes.NGame"),"Transition"),"InTransition") is true;
+                    bool player = active == true && starting == false && changing == false && quiet &&
+                        sample.Enemy == false && sample.Paused == false && sample.Disabled == false &&
+                        sample.QueuePaused == false && sample.Mode == "Play" && count >= 0 &&
+                        Get(combat,"IsOverOrEnding") is false && Get(hand,"IsInCardSelection") is false &&
+                        Get(Get(Instance("Nodes.NGame"),"Transition"),"InTransition") is false;
+                    parent.SampleRoom(room, floor ?? -1, changing == true, transition,
+                        idle && room == null && changing == false, idle && changing == false &&
+                        room?.GetType().FullName == "MegaCrit.Sts2.Core.Rooms.EventRoom",
+                        act ?? -1, quiet && idle && room == null && state != null,
+                        idle && mapIdle && changing == false, player);
+                }
+                catch (Exception e) { parent.DisableRoomTracking(e); }
+            }
+            if (sample == previous && text != null) return text;
+            previous = sample;
+            text = $"room={sample.Room} model={sample.Model} changing={changing} combat={active} floor={floor} actIndex={act} actFloor={sample.ActFloor}";
+            if (fight) text += $" start={starting} enemy={sample.Enemy} handNodes={count} mode={sample.Mode} paused={sample.Paused} disabled={sample.Disabled} queuePaused={sample.QueuePaused} running={running} action={sample.Action}";
+            return text;
         }
-        if (room != null && Get(combat,"IsInProgress") is false &&
-            Instance("Nodes.Screens.Map.NMapScreen") is Node map && GodotObject.IsInstanceValid(map))
-        {
-            var coord = Get(runState, "CurrentMapCoord");
-            int Axis(string name) => coord?.GetType().GetField(name)?.GetValue(coord) as int? ?? -1;
-            parent.ObserveTravel(Get(map, "IsOpen") is true, Get(map, "IsTravelEnabled") is true,
-                Get(map, "IsTraveling") is true, Axis("col"), Axis("row"),
-                Get(runState, "CurrentActIndex") as int? ?? -1, Get(runState, "TotalFloor") as int? ?? -1);
-        }
-        var model=Get(room,"Encounter") ?? Get(room,"CanonicalEvent");
-        string state=$"room={room?.GetType().Name} model={model?.GetType().Name} changing={Get(run,"IsChangingRooms")} combat={Get(combat,"IsInProgress")}"+
-            $" floor={Get(runState,"TotalFloor")} actIndex={Get(runState,"CurrentActIndex")} actFloor={Get(runState,"ActFloor")}";
-        if (Get(combat,"IsInProgress") is not true && Get(combat,"IsStarting") is not true) return state;
-        var hand=Instance("Nodes.Combat.NPlayerHand");
-        int count=Get(hand,"CardHolderContainer") is Node holder && GodotObject.IsInstanceValid(holder) ? holder.GetChildCount() : -1;
-        return state+$" start={Get(combat,"IsStarting")} enemy={Get(combat,"IsEnemyTurnStarted")} handNodes={count}"+
-            $" mode={Get(hand,"CurrentMode")} paused={Get(combat,"IsPaused")} disabled={Get(combat,"PlayerActionsDisabled")}"+
-            $" queuePaused={Get(queue,"IsPaused")} running={Get(queue,"IsRunning")} action={Get(queue,"CurrentlyRunningAction")?.GetType().Name}";
     }
 }

@@ -48,7 +48,10 @@ internal static class DiagnosticZip
         ("font", new(@"^FONT dynamic=([012]) before=(\d+) after=(\d+)$"), "dynamic before after"),
         ("targetSize", new(@"^TARGET base=(\d+)x(\d+) render=(\d+)x(\d+)$"), "baseX baseY renderX renderY"),
         ("entry", new(@"^ROOM entry=(menu|lobby|resume|peer|run|floor0|map|event|ancient|combat) footprint=(-?\d+) available=(-?\d+) managed=(\d+)$"), "stage footprint available managed"),
-        ("trim", new(@"^ROOM trim=(mods|menu|lobby|resume|peer|run|floor0|map|event|transition|cleanup) before=(-?\d+) after=(-?\d+) available=(-?\d+) remaining=(-?\d+) reported=(-?\d+) us=(\d+)$"), "stage before after available remaining reported us"),
+        ("allocation", new(@"^ROOM allocation act=(\d+) floor=(-?\d+) ms=(\d+) main=(\d+) observer=(\d+)$"), "act floor ms main observer"),
+        ("gcRequest", new(@"^ROOM request=(menu|transition|cleanup|exit|map|combat|event|lobby|resume|peer|run|floor0) act=(-?\d+) floor=(-?\d+) available=(-?\d+) managed=(\d+) forced=(True|False) us=(\d+)$"), "reason act floor available managed forced us"),
+        ("gcResult", new(@"^ROOM recovery=(menu|transition|cleanup|exit|map|combat|event|lobby|resume|peer|run|floor0) act=(-?\d+) floor=(-?\d+) majorDelta=(-?\d+) heapDelta=(-?\d+) availableDelta=(-?\d+)$"), "reason act floor majorDelta heapDelta availableDelta"),
+        ("trim", new(@"^ROOM trim=(mods|menu|lobby|resume|peer|run|floor0|map|event|exit|transition|cleanup) before=(-?\d+) after=(-?\d+) available=(-?\d+) remaining=(-?\d+) reported=(-?\d+) us=(\d+)$"), "stage before after available remaining reported us"),
         ("menuPressure", new(@"^ROOM menu-demand available=(\d+)$"), "availableBytes"),
         ("runtime", new(@"^RUNTIME phase=(start|prepared|menu) version=([0-9]+\.[0-9]+\.[0-9]+) compiled=(True|False) updates=(True|False) mods=(\d+) ms=(\d+) managed=(\d+) footprint=(-?\d+) available=(-?\d+)$"),
             "phase version compiled updates mods elapsedMs managedBytes footprintBytes availableBytes"),
@@ -78,7 +81,7 @@ internal static class DiagnosticZip
         ("warmBatch", new(@"^WARM complete batch=([0-9]+) ms=([0-9]+) draws=([0-9]+)$"), "batch elapsedMs draws"),
         ("mount", new(@"^PACK mounted after file verification$"), ""),
         ("firstDraw", new(@"^DRAW first complete us=([0-9]+)$"), "elapsedUs"),
-        ("render", new(@"^RENDER mode=(Viewport|CanvasItems) size=\(([0-9]+), ([0-9]+)\) window=\(([0-9]+), ([0-9]+)\) fpsLimit=([0-9]+) msaa=\w+/\w+ hdr=(True|False) textureBytes=([0-9]+) bufferBytes=([0-9]+)$"),
+        ("render", new(@"^RENDER mode=(Viewport|CanvasItems) size=\(([0-9]+), ([0-9]+)\) window=\(([0-9]+), ([0-9]+)\) fpsLimit=([0-9]+) msaa=\w+/\w+ hdr=(True|False) textureBytes=(-?[0-9]+) bufferBytes=([0-9]+)$"),
             "mode baseWidth baseHeight windowWidth windowHeight fpsLimit hdr textureBytes bufferBytes"),
         ("menu", new(@"^POST MENU \+([0-9]+)ms footprint bytes=(-?[0-9]+) sampledHigh=([0-9]+) managedBytes=([0-9]+) saveError=(True|False)$"),
             "elapsedMs footprintBytes highBytes managedBytes saveError"),
@@ -104,7 +107,7 @@ internal static class DiagnosticZip
             var message = line[(space + 1)..];
             foreach (var (name, pattern, fields) in BootPatterns)
             {
-                if (filter == 5 && name is not ("fontUse" or "font" or "targetSize" or "entry" or "trim" or "menuPressure" or "frames" or "room" or "collection" or "cards" or "sparks" or "scenePatch" or "map" or "interrupted")) continue;
+                if (filter == 5 && name is not ("allocation" or "gcRequest" or "gcResult" or "fontUse" or "font" or "targetSize" or "entry" or "trim" or "menuPressure" or "frames" or "room" or "collection" or "cards" or "sparks" or "scenePatch" or "map" or "interrupted")) continue;
                 if (filter == 4 && name is not ("runtime" or "launch" or "timing" or "verify" or "mount" or "firstDraw" or "power")) continue;
                 if (filter == 1 && name is not ("overlay" or "mount" or "queue" or "queueIdle" or "warmBatch" or "warmCache")) continue;
                 if (filter == 2 && name is not ("network" or "release" or "runtime" or "harmony" or "mods" or "textures" or "restart" or "patchAccess" or "modPreflight" or "wrappers" or "packets")) continue;

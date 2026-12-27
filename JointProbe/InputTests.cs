@@ -99,6 +99,39 @@ internal static class InputTests
             RoomPolicy.RenderTarget(1920,1440) != (1440,1080) ||
             RoomPolicy.RenderTarget(1920,1080) != (1440,810) ||
             RoomPolicy.RenderTarget(1280,720) != (1280,720)) throw new Exception("Render budget");
+        if (RoomPolicy.TextureBytes(ulong.MaxValue) != -1 || RoomPolicy.TextureBytes(1024) != 1024 ||
+            RoomPolicy.SmallerTarget(1, 90*mb) || RoomPolicy.SmallerTarget(2, 20*mb) ||
+            !RoomPolicy.SmallerTarget(2, 140*mb) || RoomPolicy.SmallerTarget(2, 240*mb) ||
+            RoomPolicy.RenderTarget(1920,1080,true) != (1152,648))
+            throw new Exception("Late act render guard");
+        var travel = new RoomPolicy();
+        travel.Observe(100, 112*mb, 126*mb, 2, true, false, false);
+        travel.RoomExited(4000);
+        if (travel.BetweenRooms(4050, 80*mb, 130*mb, false, false) != null ||
+            travel.BetweenRooms(4200, 80*mb, 130*mb, true, false) != "exit" ||
+            travel.BetweenRooms(4300, 80*mb, 130*mb, false, true) != null)
+            throw new Exception("Missed exit or repeated collection");
+        travel.Observe(6000, 90*mb, 122*mb, 3, true, false, false);
+        travel.RoomExited(6200);
+        if (travel.ExitPending(9900) || travel.BetweenRooms(15000, 70*mb, 130*mb, true, false) != null ||
+            travel.BetweenRooms(15000, 70*mb, 130*mb, false, true) != "map")
+            throw new Exception("Stale room signal or lost map fallback");
+        travel.ResetRun();
+        travel.Observe(1, 83*mb, 125*mb, 90, true, false, false);
+        if (travel.CombatPressure(5000, 80*mb, 130*mb, true) ||
+            travel.CombatPressure(35000, 62*mb, 141*mb, true) || !travel.ConfirmingIdle ||
+            travel.CombatPressure(35160, 61*mb, 142*mb, false) || travel.ConfirmingIdle ||
+            travel.CombatPressure(40000, 47*mb, 146*mb, true) ||
+            !travel.CombatPressure(40160, 47*mb, 146*mb, true) ||
+            travel.CombatPressure(40200, 30*mb, 158*mb, true) || travel.ConfirmingIdle)
+            throw new Exception("Combat growth, idle confirmation or cooldown");
+        travel.CombatPressure(52000, 22*mb, 161*mb, true);
+        travel.Observe(52100, 23*mb, 123*mb, 91, false, false, false);
+        if (travel.CombatPressure(52160, 23*mb, 143*mb, true) || travel.ConfirmingIdle ||
+            travel.CombatPressure(60000, -1, 175*mb, true) || travel.ConfirmingIdle ||
+            travel.CombatPressure(61000, 20*mb, 174*mb, true) ||
+            travel.CombatPressure(63000, 15*mb, 175*mb, true))
+            throw new Exception("Stale combat window");
         var events = new RoomPolicy();
         events.Observe(1, 25*mb, 120*mb, 3, true, false, false);
         if (events.EventPressure(2, 25*mb, 132*mb, false) || events.EventPressure(3, 100*mb, 132*mb, true) ||
@@ -548,7 +581,10 @@ internal static class InputTests
         if (!DiagnosticZip.Preview(folder, 5).Contains("fps=20.0") || DiagnosticZip.Preview(folder, 0).Contains("PRIVATE") ||
             !DiagnosticZip.Preview(folder, 1).Contains("queue") || !DiagnosticZip.Preview(folder, 2).Contains("harmony phase=verified"))
             throw new Exception("Unexpected diagnostic preview");
-        bootText += stamp + "FONT dynamic=2 before=1024 after=2048\n" +
+        bootText += stamp + "ROOM request=combat act=2 floor=33 available=100 managed=200 forced=True us=34\n" +
+            stamp + "ROOM recovery=combat act=2 floor=33 majorDelta=1 heapDelta=-32 availableDelta=24\n" +
+            stamp + "ROOM allocation act=2 floor=33 ms=10400 main=82000 observer=50\n" +
+            stamp + "FONT dynamic=2 before=1024 after=2048\n" +
             stamp + "TARGET base=1920x1440 render=1440x1080\n" +
             stamp + "ROOM entry=peer footprint=555 available=33 managed=11\n" +
             stamp + "ROOM entry=PRIVATE footprint=555 available=33 managed=11\n" +
@@ -607,6 +643,8 @@ internal static class InputTests
                 !report.Contains("sparks\tstored=3 reused=1") || !report.Contains("scenePatch\tmainCalls=4") ||
                 !report.Contains("queue\tphase=active id=1 waiting=2") ||
                 !counters.Contains("500\tprocess\tfootprintBytes=10240 availableBytes=8192") ||
+                !report.Contains("gcRequest\treason=combat") || !report.Contains("gcResult\treason=combat") ||
+                !report.Contains("allocation\tact=2") || !report.Contains("heapDelta=-32") ||
                 !report.Contains("font\tdynamic=2") || !report.Contains("targetSize\tbaseX=1920") ||
                 !counters.Contains("500\tvm\tresidentBytes=8192 internalBytes=4096 externalBytes=2048 compressedBytes=128") ||
                 !counters.Contains("500\tengine\tmetalBytes=4096"))

@@ -191,6 +191,24 @@ internal static partial class CodeProbe
         _ => throw new ArgumentOutOfRangeException(nameof(limit))
     };
 
+    // v0.115.0 AssetCache.DisposeAtEndOfFrame. Like the Android lifecycle
+    // guard, leave cache removal intact. Only ShaderMaterial wrappers held
+    // by transitions and pooled UI defer to Godot/GC lifetime on iOS.
+    internal static void PreserveShaderOwners(byte[] image)
+    {
+        const int offset = 0x16711c;
+        var expected = Convert.FromHexString(
+            "1b30020078000000b413001173ccca00060a06027dbf88000406037dc0880004" +
+            "067bc08800042c0d067bc0880004287714000a2d012a");
+        if (image.Length < offset + expected.Length ||
+            !image.AsSpan(offset, expected.Length).SequenceEqual(expected))
+            throw new InvalidDataException("SHADER OWNER SOURCE");
+        // IL_0014: null or ShaderMaterial -> existing ret at IL_0029.
+        // Otherwise keep IsInstanceValid and the original disposal path.
+        Convert.FromHexString("032c120375470000012d0a03287714000a2d030000")
+            .CopyTo(image, offset + 12 + 0x14);
+    }
+
     // v0.115.0 OsDebugInfo.LogSystemInfo: return Task.CompletedTask before
     // the desktop async state machine probes DXGI. Preserve header and RVAs.
     internal static void SkipDesktopSystemInfo(byte[] image)

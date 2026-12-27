@@ -91,6 +91,21 @@ class MenuReportTests(unittest.TestCase):
         self.assertEqual(result["device"][1]["metal_mib"], 2)
         self.assertEqual(result["first_2s"]["native_count"], 1)
 
+    def test_act_and_collection_windows(self):
+        r = report([START, READY, PREFIX+"MAP open=True act=0 floor=1",
+                    PREFIX.replace("48.000", "49.600")+"PLAY gapMs=45 floor=33 actIndex=2",
+                    PREFIX.replace("48.000", "49.700")+"ROOM request=combat act=2 floor=33",
+                    PREFIX.replace("48.000", "49.750")+"ROOM recovery=exit act=0 floor=1 majorDelta=1 heapDelta=-20 availableDelta=5",
+                    PREFIX.replace("48.000", "49.800")+"ROOM recovery=combat act=2 floor=33 majorDelta=1 heapDelta=-40 availableDelta=30",
+                    PREFIX.replace("48.000", "49.900")+"ROOM allocation act=2 floor=33 ms=10000 main=200 observer=15"],
+                   [*MEM, "ENGINE 1797332270.001 2097152 0 1048576"])
+        first, last = r["acts"]
+        self.assertEqual(first["min_available_bytes"], 0)
+        self.assertEqual(first["heap_delta_bytes"], -20)
+        self.assertEqual((last["act"], last["max_floor"], last["peak_metal_mib"]), (3, 33, 2))
+        self.assertEqual((last["requests"], last["observed_major"], last["heap_delta_bytes"]), (1, 1, -40))
+        self.assertEqual(last["observer_bytes"], 15)
+
     def test_vm_and_map_samples(self):
         result = report([START, READY, PREFIX.replace("48.000", "49.500")+"MAP open=True PRIVATE"],
                         [*MEM[:3], "VM 1797332269.500 3145728 2097152 1048576 0",
