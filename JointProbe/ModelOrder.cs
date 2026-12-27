@@ -8,7 +8,7 @@ using System.Text;
 
 // Mono can run beforefieldinit static constructors during Activator.CreateInstance.
 // The Windows manifest is not a dependency order. Only use it with the pinned,
-// verified, no-mod build. Do not instantiate models twice or alter the source DLL.
+// verified base manifest. Do not instantiate models twice or alter the source DLL.
 internal static class ModelOrder
 {
     const string ManifestHash = "CC1B4D7C80F0D34BF3D4DE085BF9CD8068B94A325614949009E0AE75CA8CED1A";
@@ -53,7 +53,7 @@ internal static class ModelOrder
         return order.ToArray();
     }
 
-    internal static Action<bool> Prepare(Assembly game, Action<string> log)
+    internal static Action<bool> Prepare(Assembly game, Action<string> log, Type[]? extra = null)
     {
         const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
         const string prefix = "MegaCrit.Sts2.Core.Models.";
@@ -70,6 +70,12 @@ internal static class ModelOrder
         var names = Array.ConvertAll(original,t => t.Assembly == game ? t.FullName! : "");
         var order = Plan(names);
         var scheduled = Array.ConvertAll(order,i => original[i]);
+        if (extra is { Length: > 0 })
+        {
+            Array.Resize(ref scheduled, Count + extra.Length);
+            extra.CopyTo(scheduled, Count);
+        }
+        int expected = scheduled.Length;
         cache.SetValue(null,scheduled);
         log($"MODEL PLAN {Count} deferred={WaitFor.Length} Sharp before BlitzRunModel");
         bool done = false;
@@ -77,16 +83,16 @@ internal static class ModelOrder
         return final => {
             if (done) return;
             int count = entries.Count;
-            if (count != last) log($"MODEL REGISTERED {count}/{Count}");
+            if (count != last) log($"MODEL REGISTERED {count}/{expected}");
             last = count;
-            if (count != Count && !final) return;
+            if (count != expected && !final) return;
             if (!ReferenceEquals(cache.GetValue(null),scheduled))
                 throw new InvalidDataException("MODEL CACHE CHANGED");
             // Drop the temporary ordering. Future queries use the normal game getter.
             cache.SetValue(null,null);
             done = true;
             log("MODEL PLAN released");
-            if (count != Count) throw new InvalidDataException("MODEL COUNT "+count);
+            if (count != expected) throw new InvalidDataException("MODEL COUNT "+count);
         };
     }
 }

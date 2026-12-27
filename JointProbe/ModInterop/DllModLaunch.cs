@@ -329,6 +329,8 @@ internal sealed class DllModLaunch
         log("DLL MOD save conditions verified 4/4");
     }
 
+    internal Type[] StartupModels { get; private set; } = Array.Empty<Type>();
+
     internal void Install(AssemblyLoadContext scope, Assembly game, byte[] gameImage, Action<string> log, bool fastStartup = true)
     {
         using var reflection = scope.EnterContextualReflection();
@@ -338,6 +340,19 @@ internal sealed class DllModLaunch
         _harmony = scope.LoadFromAssemblyName(new AssemblyName("0Harmony"));
         var assemblies = _modules.Select(mod => scope.LoadFromAssemblyPath(
             Path.Combine(_directory, mod.Id, mod.Id + ".dll"))).ToArray();
+        // ModelOrder temporarily supplies the manifest before ModManager can
+        // enumerate types. Include the audited extension in the same Init pass.
+        var modelType = game.GetType("MegaCrit.Sts2.Core.Models.AbstractModel", true)!;
+        for (int i = 0; i < _modules.Length; i++)
+        {
+            var mod = _modules[i];
+            if (mod.Id != "FreeLoadout" || !PortableStartup.Audited(mod.Id, mod.Image)) continue;
+            StartupModels = assemblies[i].GetTypes().Where(t => !t.IsAbstract &&
+                !t.ContainsGenericParameters && t.IsSubclassOf(modelType)).ToArray();
+            if (StartupModels.Length != 20)
+                throw new InvalidDataException("Unexpected FreeLoadout model count");
+            log($"DLL MOD startup models={StartupModels.Length}");
+        }
         var conversion = HasBase ? assemblies[0].GetType("BaseLib.Patches.UI.SceneConversionPatch", true)!.GetMethod("Postfix", Static)! : null;
         _updates = new HarmonyUpdates(_harmony, conversion, log);
         var metadata = _updates.StageTarget(game, gameImage);

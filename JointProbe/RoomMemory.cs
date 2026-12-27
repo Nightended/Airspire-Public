@@ -102,12 +102,25 @@ public partial class ManagedProbe
                 _bootLog.Play("ROOM card sweep unavailable " + e.GetType().Name);
             }
         }
-        if (!collect) return;
+        if (collect) RequestRoomCollection();
+    }
+
+    private (bool Open, bool Enabled, bool Traveling, int Col, int Row, int Act, int Floor)? _mapState;
+    public void ObserveTravel(bool open, bool enabled, bool traveling, int col, int row, int act, int floor)
+    {
+        var current = (open, enabled, traveling, col, row, act, floor);
+        if (_mapState == current) return;
+        _mapState = current;
+        _bootLog.Milestone($"MAP open={open} enabled={enabled} traveling={traveling} col={col} row={row} act={act} floor={floor}");
+    }
+
+    private void RequestRoomCollection()
+    {
         RoomSnapshot("before-gc");
         ulong start = Time.GetTicksUsec();
         // Mono can still block. Never wait for finalizers or collect in active combat.
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, blocking: false, compacting: false);
         _bootLog.Play($"ROOM gcRequestUs={Time.GetTicksUsec()-start}");
-        _recheck = now + 2000;
+        _recheck = Time.GetTicksMsec() + 2000;
     }
 }

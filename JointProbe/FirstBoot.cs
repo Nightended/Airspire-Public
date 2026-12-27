@@ -132,7 +132,11 @@ internal static partial class CodeProbe
 #endif
         GD.Print("Airspire startup: PrewarmJit " + (interpreterBoot ? "skipped (verified)" : "unchanged"));
         var steamActive = CheckOffline(game,log);
-        var checkModels = ModelOrder.Prepare(game,log);
+        Type[] extraModels = Array.Empty<Type>();
+#if AIRSPIRE_HARMONY_PROOF
+        if (dllModLaunch != null) extraModels = dllModLaunch.StartupModels;
+#endif
+        var checkModels = ModelOrder.Prepare(game,log,extraModels);
         var preload = game.GetType("MegaCrit.Sts2.Core.Assets.PreloadManager",true)!
             .GetProperty("Enabled",BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
         if (preload == null || preload.PropertyType != typeof(bool) || !preload.CanWrite || !preload.CanRead)
@@ -378,6 +382,15 @@ internal static partial class CodeProbe
                 parent.SampleRoom(room, Get(runState,"TotalFloor") as int? ?? -1, changing, transition);
             }
             catch (Exception e) { parent.DisableRoomTracking(e); }
+        }
+        if (room != null && Get(combat,"IsInProgress") is false &&
+            Instance("Nodes.Screens.Map.NMapScreen") is Node map && GodotObject.IsInstanceValid(map))
+        {
+            var coord = Get(runState, "CurrentMapCoord");
+            int Axis(string name) => coord?.GetType().GetField(name)?.GetValue(coord) as int? ?? -1;
+            parent.ObserveTravel(Get(map, "IsOpen") is true, Get(map, "IsTravelEnabled") is true,
+                Get(map, "IsTraveling") is true, Axis("col"), Axis("row"),
+                Get(runState, "CurrentActIndex") as int? ?? -1, Get(runState, "TotalFloor") as int? ?? -1);
         }
         var model=Get(room,"Encounter") ?? Get(room,"CanonicalEvent");
         string state=$"room={room?.GetType().Name} model={model?.GetType().Name} changing={Get(run,"IsChangingRooms")} combat={Get(combat,"IsInProgress")}"+

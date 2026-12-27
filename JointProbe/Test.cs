@@ -121,6 +121,15 @@ if (args.Length == 2 && args[0] == "--jit-plan")
             try { CodeProbe.PreferRunResources(invalid,limit); throw new Exception("Unexpected run priority input"); }
             catch (InvalidDataException e) when (e.Message=="RUN PRIORITY SOURCE") { }
         }
+        try { CodeProbe.RefreshCardMaterials(image,3-limit); throw new Exception("Wrong material limit accepted"); }
+        catch (InvalidDataException e) when (e.Message=="CARD MATERIAL SOURCE") { }
+        var original = (byte[])image.Clone();
+        CodeProbe.RefreshCardMaterials(image,limit);
+        foreach (int offset in new[]{0x335077,0x335097,0x3350c7,0x33511c})
+            Array.Clear(original,offset,8);
+        if (!original.AsSpan().SequenceEqual(image)) throw new Exception("Unexpected material edits");
+        try { CodeProbe.RefreshCardMaterials(image,limit); throw new Exception("Repeated material patch"); }
+        catch (InvalidDataException e) when (e.Message=="CARD MATERIAL SOURCE") { }
         Console.WriteLine($"AssetLoadingSession ordinary request limit 128 -> {limit}, NGame.Quit and RunSet before CommonAssets verified");
     }
     foreach (int invalidLimit in new[]{0,3})

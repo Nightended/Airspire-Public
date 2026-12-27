@@ -9,6 +9,16 @@ public partial class BootLogger : Logger
     private int _startupFailed, _essentials, _saveError, _testQuit, _resumePreload;
     public bool EssentialsLoaded => Volatile.Read(ref _essentials) != 0;
     public bool SaveError => Volatile.Read(ref _saveError) != 0;
+    private int _turnFailure;
+    public bool TakeTurnFailure() => Interlocked.Exchange(ref _turnFailure, 0) != 0;
+
+    private void CheckTurn(string line)
+    {
+        if (!RoomPolicy.TurnStopped(line) || Interlocked.Exchange(ref _turnFailure, 1) != 0) return;
+        bool material = line.Contains("Godot.ShaderMaterial") && line.Contains("NCard.Reload");
+        Milestone("COMBAT stopped cause=" + (material ? "card-material" : "other"));
+    }
+
     private int _patchFailures;
     public bool PatchAccessFailed => Volatile.Read(ref _patchFailures) != 0;
 
@@ -133,6 +143,7 @@ public partial class BootLogger : Logger
         }
         if (error || message.Contains("[ERROR]"))
         {
+            CheckTurn(message);
             CheckPatchAccess(message);
             Play(message);
             return;
@@ -145,6 +156,7 @@ public partial class BootLogger : Logger
         bool editorNotify, int errorType, Godot.Collections.Array<ScriptBacktrace> scriptBacktraces)
     {
         string detail = code + " " + rationale;
+        CheckTurn(detail);
         CheckPatchAccess(detail);
         // Flush the original fatal first, even after long runs exhaust ordinary quotas.
         if (detail.Contains("FATAL:", System.StringComparison.Ordinal))

@@ -309,7 +309,13 @@ public partial class ManagedProbe : Control
         _bootLog.Milestone(message);
         if (TrackRooms && message is "RESTART before-cleanup" or "RESTART after-cleanup" or "RESTART completed")
         {
-            try { RoomSnapshot(message.Substring(8)); }
+            try
+            {
+                RoomSnapshot(message.Substring(8));
+                if (message == "RESTART after-cleanup" && _displayOptions.RoomMemory &&
+                    _roomPolicy.AfterCleanup(Time.GetTicksMsec(), BootAvailable()))
+                    RequestRoomCollection();
+            }
             catch (Exception e) { DisableRoomTracking(e); }
         }
     }
@@ -1650,6 +1656,26 @@ public partial class ManagedProbe : Control
     public Func<string> PlayState;
     private ulong _nextPlaySample, _lastPlayTick;
     private string _lastPlayState;
+    private ulong _turnNoticeUntil;
+
+    private void UpdateTurnNotice(ulong now)
+    {
+        if (_bootLog.SaveError || !GodotObject.IsInstanceValid(_bootStatus)) return;
+        if (_bootLog.TakeTurnFailure())
+        {
+            _bootLog.Milestone($"COMBAT interrupted available={BootAvailable()}");
+            _bootStatus.Text = ChineseRestart
+                ? "战斗回合中断，请重载房间或重启游戏后继续。"
+                : "Combat stopped. Reload the room or restart the game.";
+            _bootStatus.Show();
+            _turnNoticeUntil = now + 12000;
+        }
+        else if (_turnNoticeUntil != 0 && (now >= _turnNoticeUntil || !_inCombat))
+        {
+            _turnNoticeUntil = 0;
+            _bootStatus.Hide();
+        }
+    }
     private bool _inCombat;
     private CheckButton _preload, _delayDraw, _noParticles, _noBackground, _warm, _performanceHudToggle;
     private OptionButton _preloadLimit;
@@ -1902,6 +1928,7 @@ public partial class ManagedProbe : Control
                 {
                     string state=PlayState();
                     _inCombat = state.Contains("combat=True", StringComparison.Ordinal);
+                    UpdateTurnNotice(now);
                     if (state!=_lastPlayState || slow)
                     {
                         string detail=slow ? $" availableBytes={BootAvailable()} {_bootLog.RecentAssetMiss()}" : "";

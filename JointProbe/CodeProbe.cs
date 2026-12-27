@@ -174,12 +174,7 @@ internal static partial class CodeProbe
     internal static void PreferRunResources(byte[] image, int limit)
     {
         const int offset = 0x4808a8;
-        string expected = limit switch
-        {
-            1 => "70702bc3563db87311dc32dced8eb40d27d0a6cd053d9c986297059df00d5126",
-            2 => "5297848d8e730cae95fcdaaecc70f77e9991bd54563a95bfb6f68a148a2b54ac",
-            _ => throw new ArgumentOutOfRangeException(nameof(limit))
-        };
+        string expected = RunHash(limit);
         if (!SHA256.HashData(image).AsSpan().SequenceEqual(Convert.FromHexString(QuitHash(limit))) ||
             !image.AsSpan(offset,15).SequenceEqual(Convert.FromHexString("1628b9640006a2251728bb640006a2")))
             throw new InvalidDataException("RUN PRIORITY SOURCE");
@@ -187,6 +182,36 @@ internal static partial class CodeProbe
         image[offset+8]=0x16;
         if (!SHA256.HashData(image).AsSpan().SequenceEqual(Convert.FromHexString(expected)))
             throw new InvalidDataException("RUN PRIORITY RESULT");
+    }
+
+    private static string RunHash(int limit) => limit switch
+    {
+        1 => "70702bc3563db87311dc32dced8eb40d27d0a6cd053d9c986297059df00d5126",
+        2 => "5297848d8e730cae95fcdaaecc70f77e9991bd54563a95bfb6f68a148a2b54ac",
+        _ => throw new ArgumentOutOfRangeException(nameof(limit))
+    };
+
+    // NCard.Reload tests four memoized materials for CLR null. A pooled card
+    // may outlive AssetCache.UnloadMissedCacheAssets and keep a disposed wrapper.
+    // Remove just ldarg.0/ldfld/brtrue.s so the existing per-branch cache lookup
+    // always runs. No extra resource owner, changes to draw logic or IL offsets.
+    internal static void RefreshCardMaterials(byte[] image, int limit)
+    {
+        if (!SHA256.HashData(image).AsSpan().SequenceEqual(Convert.FromHexString(RunHash(limit))))
+            throw new InvalidDataException("CARD MATERIAL SOURCE");
+        int[] guards = { 0x335077, 0x335097, 0x3350c7, 0x33511c };
+        for (int i = 0; i < guards.Length; i++)
+        {
+            byte[] guard = { 0x02, 0x7b, (byte)(0x64+i), 0x36, 0, 4, 0x2d, 0x15 };
+            if (!image.AsSpan(guards[i], 8).SequenceEqual(guard))
+                throw new InvalidDataException("CARD MATERIAL GUARD");
+        }
+        foreach (int offset in guards) image.AsSpan(offset, 8).Clear();
+        string expected = limit == 1
+            ? "f1cbf9fd8b1b66bee890ddbf1e46006a5cdcb4e138e9fedb8e2b1f37f908f1ce"
+            : "d622e31698e313e3539baaf4fb2f7a47aa60655121e8d6fb092c7656cb56a0c3";
+        if (!SHA256.HashData(image).AsSpan().SequenceEqual(Convert.FromHexString(expected)))
+            throw new InvalidDataException("CARD MATERIAL RESULT");
     }
 
     internal static void CheckGuard()

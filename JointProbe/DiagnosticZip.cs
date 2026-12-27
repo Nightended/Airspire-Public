@@ -30,6 +30,9 @@ internal static class DiagnosticZip
             "phase seq floor pressure footprint available managed delta managedDelta priorAlive8 major nodes orphans resources textureBytes"),
         ("collection", new(@"^ROOM gcRequestUs=(\d+)$"), "requestUs"),
         ("cards", new(@"^ROOM idleCards=(-?\d+) deadHandlersRemoved=(\d+)$"), "idle removed"),
+        ("turn", new(@"^COMBAT stopped cause=(card-material|other)$"), "cause"),
+        ("interrupted", new(@"^COMBAT interrupted available=(-?\d+)$"), "available"),
+        ("map", new(@"^MAP open=(True|False) enabled=(True|False) traveling=(True|False) col=(-?\d+) row=(-?\d+) act=(-?\d+) floor=(-?\d+)$"), "open enabled traveling col row act floor"),
         ("sparks", new(@"^VFX spark stored=(\d+) reused=(\d+)$"), "stored reused"),
         ("patchAccess", new(@"^PATCH access kind=(method|field) target=(clone|settings|other)$"), "kind target"),
         ("scenePatch", new(@"^PATCH BaseLib\.SceneConversion mainCalls=(\d+) totalUs=(\d+) maxUs=(\d+)$"), "mainCalls totalUs maxUs"),
@@ -66,11 +69,11 @@ internal static class DiagnosticZip
             var message = line[(space + 1)..];
             foreach (var (name, pattern, fields) in BootPatterns)
             {
-                if (filter == 5 && name is not ("frames" or "room" or "collection" or "cards" or "sparks" or "scenePatch")) continue;
+                if (filter == 5 && name is not ("frames" or "room" or "collection" or "cards" or "sparks" or "scenePatch" or "map" or "interrupted")) continue;
                 if (filter == 4 && name is not ("launch" or "timing" or "verify" or "mount" or "firstDraw" or "power")) continue;
                 if (filter == 1 && name is not ("overlay" or "mount" or "queue" or "queueIdle" or "warmBatch" or "warmCache")) continue;
                 if (filter == 2 && name is not ("mods" or "textures" or "restart" or "patchAccess")) continue;
-                if (filter == 3 && name is not ("failure" or "memoryWarning" or "patchAccess")) continue;
+                if (filter == 3 && name is not ("failure" or "memoryWarning" or "patchAccess" or "turn" or "interrupted")) continue;
                 var match = pattern.Match(message);
                 if (!match.Success) continue;
                 var text = new StringBuilder(stamp.ToLocalTime().ToString("MM-dd HH:mm:ss") + "  " + name);

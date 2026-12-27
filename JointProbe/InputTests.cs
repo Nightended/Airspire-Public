@@ -56,6 +56,14 @@ internal static class InputTests
     {
         var policy = new RoomPolicy();
         const long mb = RoomPolicy.MiB;
+        var restart = new RoomPolicy();
+        if (restart.AfterCleanup(1, -1) || restart.AfterCleanup(2, 100*mb) ||
+            !restart.AfterCleanup(3, 99*mb) || restart.AfterCleanup(100, 30*mb) ||
+            restart.Observe(200, 10*mb, mb, 0, false, true, true) || !restart.AfterCleanup(30003, 40*mb))
+            throw new Exception("Restart pressure or shared cooldown");
+        if (!RoomPolicy.TurnStopped("[ERROR] Combat #11 turn loop died while its combat is in progress;") ||
+            RoomPolicy.TurnStopped("ObjectDisposedException Godot.ShaderMaterial NTransition.FadeIn"))
+            throw new Exception("Combat failure detection");
         if (policy.Observe(0, -1, mb, 0, false, false, false) || policy.Level != 0)
             throw new Exception("Unknown headroom");
         foreach (var (left, level) in new[] { (349,1), (199,2), (99,3), (49,4), (80,4), (82,3), (400,0) })
@@ -239,10 +247,17 @@ internal static class InputTests
         if (!DiagnosticZip.Preview(folder, 5).Contains("fps=20.0") || DiagnosticZip.Preview(folder, 0).Contains("PRIVATE") ||
             !DiagnosticZip.Preview(folder, 1).Contains("queue") || DiagnosticZip.Preview(folder, 2) != "")
             throw new Exception("Unexpected diagnostic preview");
+        bootText += stamp + "MAP open=True enabled=False traveling=False col=-1 row=-1 act=1 floor=17\n" +
+            stamp + "COMBAT stopped cause=card-material\n" +
+            stamp + "COMBAT stopped cause=PRIVATE\n" +
+            stamp + "COMBAT interrupted available=50000\n";
         bootText += stamp + "PATCH access kind=method target=clone\n" +
             stamp + "PATCH access kind=field target=PRIVATE\n";
         File.WriteAllText(boot, bootText);
-        if (!DiagnosticZip.Preview(folder, 2).Contains("patchAccess") ||
+        if (!DiagnosticZip.Preview(folder, 5).Contains("map open=True enabled=False") ||
+            !DiagnosticZip.Preview(folder, 3).Contains("turn cause=card-material") ||
+            !DiagnosticZip.Preview(folder, 3).Contains("interrupted available=50000") ||
+            !DiagnosticZip.Preview(folder, 2).Contains("patchAccess") ||
             !DiagnosticZip.Preview(folder, 3).Contains("target=clone"))
             throw new Exception("Missing runtime patch diagnostic");
         File.WriteAllText(memory, "BOOT unix_seconds footprint_bytes available_bytes\n" +

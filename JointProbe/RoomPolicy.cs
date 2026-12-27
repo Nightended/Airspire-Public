@@ -11,6 +11,19 @@ internal sealed class RoomPolicy
     private ulong retryAt;
     private bool inTransition;
 
+    internal static bool TurnStopped(string line) =>
+        line.Contains("turn loop died while its combat is in progress", StringComparison.Ordinal);
+
+    // Built-in restart signals this boundary after CleanUp and before SetUp.
+    // It can be shorter than the polling interval. Share the transition cooldown.
+    internal bool AfterCleanup(ulong now, long available)
+    {
+        if (available < 0 || available >= 100 * MiB || now < retryAt) return false;
+        retryAt = now + 30000;
+        rooms = 0;
+        return true;
+    }
+
     internal bool Observe(ulong now, long available, long heap, int collections,
         bool entered, bool changing, bool safe)
     {

@@ -84,6 +84,8 @@ internal static partial class CodeProbe
             LimitRequests(files[Game],ordinaryLimit);
             RouteTestQuit(files[Game],ordinaryLimit);
             PreferRunResources(files[Game],ordinaryLimit);
+            RefreshCardMaterials(files[Game],ordinaryLimit);
+            log("CARD material cache refresh verified 4/4");
             log("BOOT interpreter: skipped PrewarmJit call (verified)");
             log($"PRELOAD ordinary request limit={ordinaryLimit} verified");
             log("PRELOAD PRIORITY RunSet before CommonAssets verified");
