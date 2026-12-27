@@ -382,7 +382,7 @@ internal static partial class DllModAudit
         return result;
     }
 
-    internal static void CheckRuntime(RuntimeModule[] modules, Dictionary<string, Version> inventory, string bundle)
+    internal static void CheckRuntime(RuntimeModule[] modules, Dictionary<string, Version> inventory, string bundle, Action<string>? report = null)
     {
         inventory = new Dictionary<string, Version>(inventory, StringComparer.OrdinalIgnoreCase);
         var resources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -402,6 +402,9 @@ internal static partial class DllModAudit
             using var pe = new PEReader(new MemoryStream(mod.Image, false));
             foreach (var (name, required) in References(pe.GetMetadataReader()))
             {
+                if (name is "System.Net.Http" or "System.Net.WebSockets" or "System.Net.WebSockets.Client"
+                    or "System.Net.Sockets" or "System.Net.NetworkInformation" or "Steamworks.NET")
+                    report?.Invoke($"DLL MOD network reference {mod.Id} {name} {required}");
                 if (!inventory.TryGetValue(name, out var version))
                 {
                     // Match CodeProbe.Scope's shared-runtime resolution policy.

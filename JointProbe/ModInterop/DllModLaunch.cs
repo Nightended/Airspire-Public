@@ -65,7 +65,10 @@ internal sealed class DllModLaunch
             OS.HasFeature("ios"), images)).ToArray();
         if (modules.Length == 0) throw new InvalidDataException("Empty DLL selection.");
         DllModAudit.CheckRuntime(modules, DllModAudit.ImageInventory(images),
-            Path.GetDirectoryName(OS.GetExecutablePath())!);
+            Path.GetDirectoryName(OS.GetExecutablePath())!, log);
+        // These references are otherwise visible only to dynamically imported DLLs.
+        log($"DLL MOD network runtime {typeof(System.Net.WebSockets.ClientWebSocket).Assembly.GetName().Name} " +
+            $"{typeof(System.Net.WebSockets.WebSocket).Assembly.GetName().Name} / Steam inactive");
         log($"DLL MOD dependencies verified modules={modules.Length}");
         PatchGame(images["sts2"], includeQuickRestart, baseLib, extra.Length != 0);
         log("DLL MOD prepared " + string.Join(",", modules.Select(m => m.Id)));

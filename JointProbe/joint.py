@@ -38,6 +38,11 @@ BCL = tuple("System." + part for part in (
 ))
 
 
+MOD_NETWORK = tuple("System.Net." + part for part in (
+    "WebSockets", "WebSockets.Client", "Sockets", "NetworkInformation", "NameResolution", "Security",
+))
+LOCAL_NETWORK = "允许已启用的联机模组连接同一局域网内的玩家。"
+
 BASELINE = tuple("System." + part for part in (
     "Runtime.InteropServices",
     "Runtime.Loader", "Diagnostics.StackTrace", "Threading.Thread",
@@ -208,7 +213,7 @@ def stage_host(work, ios):
                   # Its classic core-library reference is invisible to ILLink.
                   '<TrimmerRootAssembly Include="mscorlib" />'
                   '<_BundlerEnvironmentVariables Include="DOTNET_MODIFIABLE_ASSEMBLIES" Value="debug" Overwrite="true" />')
-        roots += "".join(f'<TrimmerRootAssembly Include="{name}" />' for name in (
+        roots += "".join(f'<TrimmerRootAssembly Include="{name}" />' for name in MOD_NETWORK + (
             # BaseLib.ModConfig registers type converters before applying patches.
             "System.ComponentModel.TypeConverter",
             "System.Reflection.Emit", "System.Reflection.Emit.ILGeneration", "System.Reflection.Emit.Lightweight",
@@ -254,6 +259,8 @@ def stage_host(work, ios):
     info = plistlib.loads((ios / "Info.plist").read_bytes())
     bundle, family, name = device_target()
     info.update(CFBundleIdentifier=bundle, CFBundleDisplayName=name, CFBundleName=name, UIDeviceFamily=family)
+    if bundle == MOD_LAB_BUNDLE:
+        info["NSLocalNetworkUsageDescription"] = LOCAL_NETWORK
     (ios / "Info.plist").write_bytes(plistlib.dumps(info))
 
 
@@ -398,7 +405,9 @@ def verify(work, archive, *, build_identity=None, native_pack=None, device_famil
         api = sha((work / SDK).read_bytes())
         if sha(z.read(base + SDK)) != api or api.encode("utf-16-le") not in host:
             raise ValueError("GodotSharp SDK pin mismatch")
-        required = BCL + BASELINE + (("mscorlib", "System.ComponentModel.TypeConverter") if bundle == MOD_LAB_BUNDLE else ())
+        if bundle == MOD_LAB_BUNDLE and not info.get("NSLocalNetworkUsageDescription", "").strip():
+            raise ValueError("missing local network usage description")
+        required = BCL + BASELINE + (MOD_NETWORK + ("mscorlib", "System.ComponentModel.TypeConverter") if bundle == MOD_LAB_BUNDLE else ())
         missing = [lib for lib in required if base + lib + ".dll" not in files or not z.getinfo(base + lib + ".dll").file_size]
         if missing:
             raise ValueError("missing Mono runtime files: " + ", ".join(missing))

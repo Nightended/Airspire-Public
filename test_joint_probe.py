@@ -328,6 +328,9 @@ test "$(cat editor)" = fixture
         project = (ios / "iOS.csproj").read_text()
         self.assertIn('<_BundlerEnvironmentVariables Include="DOTNET_MODIFIABLE_ASSEMBLIES" Value="debug" Overwrite="true"', project)
         self.assertEqual(ET.fromstring(project).findtext(".//MetadataUpdaterSupport"), "true")
+        self.assertEqual(plistlib.loads((ios / "Info.plist").read_bytes())["NSLocalNetworkUsageDescription"], joint.LOCAL_NETWORK)
+        for lib in joint.MOD_NETWORK:
+            self.assertIn(f'TrimmerRootAssembly Include="{lib}"', project)
         self.assertIsNotNone(ET.fromstring(project).find(".//TrimmerRootAssembly[@Include='mscorlib']"))
         self.assertIsNotNone(ET.fromstring(project).find(".//TrimmerRootAssembly[@Include='System.ComponentModel.TypeConverter']"))
         self.assertIsNotNone(ET.fromstring(project).find("Import[@Project='ModLabStartup.targets']"))
@@ -449,6 +452,11 @@ test "$(cat editor)" = fixture
         (src / "Info.plist").write_bytes(plistlib.dumps(dict(UIDeviceFamily=family if engine_family is None else engine_family)))
         info = dict(CFBundleIdentifier=bundle, CFBundleVersion=joint.identity()[0], CFBundleExecutable="iOS", UIDeviceFamily=family,
                     UIFileSharingEnabled=True, LSSupportsOpeningDocumentsInPlace=True)
+        if bundle == joint.MOD_LAB_BUNDLE:
+            info["NSLocalNetworkUsageDescription"] = joint.LOCAL_NETWORK
+            for lib in joint.MOD_NETWORK:
+                if lib != missing:
+                    (app / (lib + ".dll")).write_bytes(b"MZ network")
         (app / "Info.plist").write_bytes(plistlib.dumps(info))
         for lib in joint.BCL + joint.BASELINE:
             if lib != missing:
@@ -508,6 +516,11 @@ test "$(cat editor)" = fixture
             package = self.package(missing="mscorlib")
             with self.assertRaisesRegex(ValueError, "missing Mono runtime files: mscorlib"):
                 joint.verify(self.work, package)
+
+    @patch.dict("os.environ", AIRSPIRE_DEVICE_FAMILY="modlab")
+    def test_mod_lab_requires_websocket_client(self):
+        with self.assertRaisesRegex(ValueError, "missing Mono runtime files: System.Net.WebSockets.Client"):
+            joint.verify(self.work, self.package(missing="System.Net.WebSockets.Client"))
 
     def test_mod_lab_requires_config_converters(self):
         with patch.dict("os.environ", AIRSPIRE_DEVICE_FAMILY="modlab"):
