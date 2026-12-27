@@ -24,7 +24,7 @@ internal static class LocalMods
     internal static void CheckSelection(string root, List<string> names)
     {
         var ids = new HashSet<string>(StringComparer.Ordinal);
-        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var paths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         long bytes = 0, pixels = 0;
         foreach (string name in names)
         {
@@ -32,10 +32,11 @@ internal static class LocalMods
             if ((bytes += input.Length) > MaxArchive) throw new InvalidDataException("Combined ZIP limit: 64 MiB");
             using var archive = OpenArchive(input);
             var manifest = Read(archive);
-            if (!ids.Add(manifest.Id)) throw new InvalidDataException("Duplicate Mod: " + manifest.Id);
+            if (!ids.Add(manifest.Id)) throw new InvalidDataException("Duplicate Mod: png_" + manifest.Id);
             foreach (var texture in manifest.Textures)
             {
-                if (!paths.Add(texture.File.FullName)) throw new InvalidDataException("Duplicate texture: " + texture.File.FullName);
+                if (!paths.TryAdd(texture.File.FullName, manifest.Id))
+                    throw new InvalidDataException($"Duplicate Mod resource: png_{paths[texture.File.FullName]} + png_{manifest.Id} / {texture.File.FullName}");
                 pixels += (long)texture.Width * texture.Height;
                 if (paths.Count > 32 || pixels > 16 * 1024 * 1024)
                     throw new InvalidDataException("Combined limit: 32 textures, 64 MiB decoded");

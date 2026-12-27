@@ -385,13 +385,14 @@ internal static partial class DllModAudit
     internal static void CheckRuntime(RuntimeModule[] modules, Dictionary<string, Version> inventory, string bundle, Action<string>? report = null)
     {
         inventory = new Dictionary<string, Version>(inventory, StringComparer.OrdinalIgnoreCase);
-        var resources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var resources = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var libraries = Directory.EnumerateFiles(bundle, "*.dll").ToDictionary(
             path => Path.GetFileNameWithoutExtension(path), StringComparer.OrdinalIgnoreCase);
         foreach (var mod in modules)
         {
             foreach (var path in mod.Resources)
-                if (!resources.Add(path)) throw new InvalidDataException("Duplicate Mod resource: " + path);
+                if (!resources.TryAdd(path, mod.Id))
+                    throw new InvalidDataException($"Duplicate Mod resource: {resources[path]} + {mod.Id} / {path}");
             using var stream = new MemoryStream(mod.Image, false);
             if (libraries.ContainsKey(mod.Id) || !inventory.TryAdd(mod.Id, Identity(stream).Version))
                 throw new InvalidDataException("Duplicate or conflicting DLL: " + mod.Id);
@@ -437,11 +438,12 @@ internal static partial class DllModAudit
         {
             var match = PortableFile.Match(name);
             if (!match.Success) throw new InvalidDataException("Invalid installed DLL package name.");
-            using var file = LocalMods.Open(Path.Combine(LocalMods.Store(root), name));
+            using var file = ModCompatibility.ForMod(match.Groups[1].Value,
+                () => LocalMods.Open(Path.Combine(LocalMods.Store(root), name)));
             if (Convert.ToHexString(SHA256.HashData(file)) != match.Groups[2].Value)
-                throw new InvalidDataException("DLL package changed. Import it again.");
+                throw new InvalidDataException(match.Groups[1].Value + ": DLL package changed. Import it again.");
             file.Position = 0;
-            var item = ReadPortable(file, arm64);
+            var item = ModCompatibility.ForMod(match.Groups[1].Value, () => ReadPortable(file, arm64));
             string id = item.Info.Id;
             if (id != match.Groups[1].Value || !packages.TryAdd(id, item) || game?.Keys.Contains(id, StringComparer.OrdinalIgnoreCase) == true)
                 throw new InvalidDataException("Duplicate or conflicting DLL: " + id);
@@ -451,6 +453,7 @@ internal static partial class DllModAudit
         var versions = new Dictionary<string, Version>(StringComparer.Ordinal);
         if (baseLib) versions.Add("BaseLib", new Version(3, 4, 10));
         if (quick) versions.Add("QuickRestart", new Version(2, 0, 0));
+        var profiles = names.ToDictionary(PortableId, name => ModCompatibility.Rule(root, name), StringComparer.Ordinal);
         var order = new List<RuntimeModule>();
         var visiting = new HashSet<string>(StringComparer.Ordinal);
         void Visit(Package package)
@@ -478,7 +481,7 @@ internal static partial class DllModAudit
             }
             visiting.Remove(info.Id);
             versions.Add(info.Id, info.Version);
-            order.Add(new RuntimeModule(info.Id, package.Json, package.Image, package.Pack, package.Paths, package.Sidecars));
+            order.Add(new RuntimeModule(info.Id, package.Json, package.Image, package.Pack, package.Paths, package.Sidecars, profiles[info.Id]));
         }
         foreach (var name in names) Visit(packages[PortableId(name)]);
         return order.ToArray();

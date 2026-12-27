@@ -28,6 +28,8 @@ internal sealed class HarmonyUpdates : IDisposable
     private bool _flushing, _ready, _sceneReady;
     private readonly HashSet<Assembly> _portableAssemblies = new();
     private readonly Queue<object> _modelJobs = new(), _sceneJobs = new();
+    private readonly Dictionary<Assembly, string> _factoryPhases = new();
+    internal void FactoryPhase(Assembly assembly, string phase) => _factoryPhases.Add(assembly, phase);
     private Assembly? _game;
     private bool _combine = true;
     private Action? _releaseSerializationFilter;
@@ -84,6 +86,14 @@ internal sealed class HarmonyUpdates : IDisposable
                     if (attr.AttributeType == typeof(System.Runtime.CompilerServices.IteratorStateMachineAttribute) &&
                         attr.ConstructorArguments[0].Value is Type iterator)
                         Inspect(iterator.GetMethod("MoveNext", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance));
+            }
+            // Only explicit target factories may be postponed by a local rule.
+            // Regular registration and save hooks keep their original timing.
+            if (_factoryPhases.TryGetValue(type.Assembly, out var phase) &&
+                methods.Keys.Any(k => k.Name is "HarmonyTargetMethod" or "HarmonyTargetMethods"))
+            {
+                models = phase == "models";
+                scene = phase == "scene";
             }
             Inspect(type.TypeInitializer);
             foreach (var pair in methods)
@@ -586,6 +596,7 @@ internal sealed class HarmonyUpdates : IDisposable
         _initializers.Clear();
         _modelJobs.Clear();
         _sceneJobs.Clear();
+        _factoryPhases.Clear();
         _portableAssemblies.Clear();
         _releaseSerializationFilter = null;
         _deferred.Clear();

@@ -186,6 +186,53 @@ internal static class InputTests
             new Dictionary<string, Version> { ["sts2"] = new Version(1,0,0,0) }, emptyBundle);
         Reject(() => DllModAudit.CheckRuntime(new[] { runtime, runtime },
             new Dictionary<string, Version> { ["sts2"] = new Version(1,0,0,0) }, emptyBundle));
+        // Rules are local, version-bound and reversible. An interrupted write
+        // and a copied or modified preset must never enable a manual phase.
+        ModCompatibility.Change(root, alternate, "models");
+        ModCompatibility.Change(root, alternate, "scene");
+        if (DllModAudit.ResolvePortable(root, new[] { alternate }, false, false, true).Single().Rule != "scene" ||
+            ModCompatibility.Rule(root, sample) != "auto") throw new Exception("Rule version isolation");
+        string sealedFile = Path.Combine(root, "Airspire-rule-" + alternate[^68..^4]);
+        File.WriteAllText(sealedFile + ".partial", "sync");
+        ModCompatibility.Change(root, alternate, "undo");
+        if (ModCompatibility.Rule(root, alternate) != "models") throw new Exception("Rule rollback");
+        Reject(() => ModCompatibility.Change(root, sample, "execute"));
+        File.Copy(sealedFile, Path.Combine(root, "Airspire-rule-" + sample[^68..^4]));
+        if (ModCompatibility.Rule(root, sample) != "invalid") throw new Exception("Transplanted rule");
+        File.WriteAllText(sealedFile, File.ReadAllText(sealedFile).Replace("models:", "sync:"));
+        if (ModCompatibility.Rule(root, alternate) != "invalid") throw new Exception("Tampered rule");
+        ModCompatibility.Change(root, alternate, "undo");
+        if (ModCompatibility.Rule(root, alternate) != "scene") throw new Exception("Recovery after corruption");
+        ModCompatibility.Change(root, alternate, "auto");
+
+        ModCompatibility.Begin(root, true, false, new[] { alternate });
+        ModCompatibility.Advance(root, "dependencies");
+        try { DllModAudit.CheckRuntime(new[] { runtime }, new Dictionary<string, Version>(), emptyBundle); }
+        catch (InvalidDataException ex) { ModCompatibility.Fail(root, ex); }
+        string summary = ModCompatibility.Describe(root, false);
+        if (!summary.Contains("Sample · dependencies · auto · Install") || !summary.Contains("sts2 >=") ||
+            !summary.Contains("BaseLib · dependencies · auto · Blocked")) throw new Exception("Failure attribution: " + summary);
+        ModCompatibility.Begin(root, true, false, new[] { alternate });
+        try { ModCompatibility.ForMod<int>("Sample", () => throw new FileNotFoundException("missing", "missing-api.dll")); }
+        catch (FileNotFoundException e) { ModCompatibility.Fail(root, e); }
+        if (!ModCompatibility.Describe(root, false).Contains("missing-api.dll") ||
+            !ModCompatibility.Anonymous(root).Contains("blocked")) throw new Exception("Missing file attribution");
+        ModCompatibility.Begin(root, false, false, new[] { alternate });
+        ModCompatibility.Advance(root, "scene");
+        ModCompatibility.Fail(root, new MissingMethodException("Missing PRIVATE_API token=PRIVATE"));
+        if (!ModCompatibility.Describe(root, true).Contains("PRIVATE_API")) throw new Exception("Missing API detail");
+        string diagnostic = DiagnosticZip.Export(emptyBundle, root, true);
+        try
+        {
+            using var archive = ZipFile.OpenRead(diagnostic);
+            using var reader = new StreamReader(archive.GetEntry("mods.tsv")!.Open());
+            if (reader.ReadToEnd() != "slot\tstage\tissue\trule\n1\tscene\tapi\tauto")
+                throw new Exception("Report exposed identity, free text or credentials");
+        }
+        finally { SaveZip.RemoveTemporaryZip(diagnostic); }
+        File.WriteAllText(Path.Combine(root, "Airspire-mod-check.tsv"), "Sample\tPRIVATE\tok\tauto\t");
+        if (ModCompatibility.Anonymous(root) != "") throw new Exception("Unknown diagnostic stage exported");
+
         var first = new DllModAudit.WorkingTree(root, runtime);
         first.Publish();
         File.WriteAllText(Path.Combine(first.Folder, "defaults.json"), "user");
@@ -232,6 +279,7 @@ internal static class InputTests
         var cycle = new[] { Install("Left", "Right"), Install("Right", "Left") };
         Reject(() => DllModAudit.ResolvePortable(root, cycle, false, false, true));
         File.AppendAllText(Path.Combine(LocalMods.Store(root), b), "changed");
+        Reject(() => ModCompatibility.Change(root, b, "sync"));
         Reject(() => DllModAudit.ResolvePortable(root, pair, true, false, true));
     }
 
@@ -291,8 +339,16 @@ internal static class InputTests
         var third = LocalMods.Install(root, source, _ => { });
         foreach (var conflict in new[] { installed, third })
         {
+            ModCompatibility.Begin(root, false, false, Array.Empty<string>(), new[] { installed, conflict });
             try { LocalMods.CheckSelection(root, new() { installed, conflict }); }
-            catch (InvalidDataException) { continue; }
+            catch (InvalidDataException e)
+            {
+                ModCompatibility.Fail(root, e);
+                if (!ModCompatibility.Anonymous(root).Contains("conflict") ||
+                    (conflict == third && !ModCompatibility.Describe(root, false).Contains("png_sample + png_third")))
+                    throw new Exception("Conflict source unavailable");
+                continue;
+            }
             throw new Exception("Conflicting texture packages accepted");
         }
     }

@@ -411,6 +411,16 @@ public partial class ManagedProbe : Control
         try
         {
             var path = ModRecord;
+            string root = Path.GetDirectoryName(path);
+            if (stage == "Starting") ModCompatibility.Begin(root, BaseLibSelected, DllModPairSelected, PortableSelection, _textureMods);
+            else if (stage.EndsWith(" not loaded", StringComparison.Ordinal))
+                ModCompatibility.Fail(root, new InvalidDataException(), stage[..^11]);
+            else ModCompatibility.Advance(root, stage switch
+            {
+                "Checking DLL selection" => "dependencies", "DLL selection staged" => "startup",
+                "Checking models" => "models", "Checking scene" => "scene",
+                "Checking patches" or "Patches incomplete" => "patches", "Menu reached" => "menu", _ => ""
+            });
             if (stage == "Starting")
             {
                 _lastModStage = DateTime.UtcNow.ToString("u") + "  " + LaunchModLabel();
@@ -777,7 +787,8 @@ public partial class ManagedProbe : Control
                     string version;
                     try { version = DllModAudit.VersionLabel(root, file); }
                     catch (Exception) { version = "?"; }
-                    var choice = Choice(file, id + " · v" + version + " · " + file[^68..^60],
+                    var rule = ModCompatibility.Rule(root, file);
+                    var choice = Choice(file, id + " · v" + version + " · " + file[^68..^60] + " · " + L("Rule " + rule),
                         Array.IndexOf(PortableSelection, file) >= 0);
                     choice.Toggled += on => {
                         if (trust != null) trust.ButtonPressed = false;
@@ -794,6 +805,24 @@ public partial class ManagedProbe : Control
                     content.AddChild(DashboardLabel(L("DLLs run with app permissions and can modify saves. Only enable trusted code."), 14, new Color("#efbf84")));
                     trust = new CheckBox { Text = L("I trust the selected third-party DLLs"), CustomMinimumSize = new Vector2(0, 46) };
                     content.AddChild(trust);
+                    var mode = new OptionButton { CustomMinimumSize = new Vector2(0, 46) };
+                    string[] actions = { "auto", "sync", "models", "scene", "undo" };
+                    foreach (var action in actions) mode.AddItem(L("Rule " + action));
+                    content.AddChild(DashboardLabel(L("Local rules affect one DLL version. Manual rules disable batch acceleration for this launch."), 14, MutedColor));
+                    content.AddChild(mode);
+                    AddActionButton(content, "Save or roll back local rule", () => {
+                        var picked = choices.FindAll(item => DllModAudit.IsPortable(item.Id) && item.Box.ButtonPressed);
+                        if (picked.Count != 1) { status.Text = L("Select one DLL version for this rule."); return; }
+                        string name = picked[0].Id;
+                        string action = actions[mode.Selected];
+                        page.Hide();
+                        page.QueueFree();
+                        StartLocalOperation(() => {
+                            ModCompatibility.Change(root, name, action);
+                            return "Local rule saved. Check the selection before launching.";
+                        }, modOperation: true);
+                        _localFailureLabel = "Local rule unavailable";
+                    });
                     AddActionButton(content, "Remove one installed version", () => {
                         var picked = choices.FindAll(item => DllModAudit.IsPortable(item.Id) && item.Box.ButtonPressed);
                         if (picked.Count != 1) { status.Text = L("Select one third-party DLL version to remove."); return; }
@@ -833,6 +862,17 @@ public partial class ManagedProbe : Control
         if (choices.Count == 0) content.AddChild(DashboardLabel(L("No installed Mods"), 15));
         try
         {
+            var report = ModCompatibility.Describe(root, _language.IsChinese);
+            if (report.Length > 0)
+            {
+                content.AddChild(DashboardLabel(L("Last Mod compatibility check"), 17, AccentColor));
+                content.AddChild(DashboardLabel(report, 15, MutedColor));
+            }
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+        { content.AddChild(DashboardLabel(L("Record unavailable"), 15)); }
+        try
+        {
             if (new FileInfo(ModRecord) is { Exists: true, Length: < 8192 } record &&
                 (record.Attributes & FileAttributes.ReparsePoint) == 0)
             {
@@ -865,11 +905,16 @@ public partial class ManagedProbe : Control
             if (extra.Length > 0 && trust?.ButtonPressed != true)
             { status.Text = L("Confirm that you trust these DLLs before enabling them."); return; }
             var textures = selected.FindAll(x => x.Id != DllModAudit.PairName && x.Id != BaseOnly && !DllModAudit.IsPortable(x.Id)).ConvertAll(x => x.Id);
-            try { LocalMods.CheckSelection(root, textures); }
-            catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
-            { status.Text = L("Check texture conflicts or package limits.") + "\n" + ex.Message; return; }
             bool quick = selected.Exists(x => x.Id == DllModAudit.PairName);
             bool library = quick || selected.Exists(x => x.Id == BaseOnly);
+            if (selected.Count > 0) ModCompatibility.Begin(root, library, quick, extra, textures);
+            try { LocalMods.CheckSelection(root, textures); }
+            catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+            {
+                ModCompatibility.Fail(root, ex);
+                status.Text = L("Check texture conflicts or package limits.") + "\n" + ex.Message;
+                return;
+            }
             string Apply()
             {
                 _launchMod = quick ? DllModAudit.PairName : library ? BaseOnly : null;
@@ -880,16 +925,27 @@ public partial class ManagedProbe : Control
                 return L("Next launch Mod") + "   " + LaunchModLabel() +
                     (HasDllMods ? "\n" + L("Experimental DLL launch requires a successful Harmony probe for this build.") : "");
             }
-            if (extra.Length == 0 && !library) { status.Text = Apply(); return; }
+            if (extra.Length == 0 && !library)
+            {
+                if (textures.Count > 0) ModCompatibility.Advance(root, "ready");
+                status.Text = Apply();
+                return;
+            }
             string bundle = Path.GetDirectoryName(OS.GetExecutablePath());
             string documents = OS.GetEnvironment("AIRSPIRE_DOCUMENTS");
             page.Hide();
             page.QueueFree();
             StartLocalOperation(() => {
-                var plan = new System.Collections.Generic.List<DllModAudit.RuntimeModule>();
-                if (library) plan.AddRange(DllModAudit.ReadPair(DllModAudit.PairPath(root), quick));
-                plan.AddRange(DllModAudit.ResolvePortable(root, extra, library, quick, true));
-                DllModAudit.CheckRuntime(plan.ToArray(), DllModAudit.GameInventory(documents), bundle);
+                try
+                {
+                    var plan = new System.Collections.Generic.List<DllModAudit.RuntimeModule>();
+                    if (library) plan.AddRange(DllModAudit.ReadPair(DllModAudit.PairPath(root), quick));
+                    ModCompatibility.Advance(root, "dependencies");
+                    plan.AddRange(DllModAudit.ResolvePortable(root, extra, library, quick, true));
+                    DllModAudit.CheckRuntime(plan.ToArray(), DllModAudit.GameInventory(documents), bundle);
+                    ModCompatibility.Advance(root, "ready");
+                }
+                catch (Exception ex) { ModCompatibility.Fail(root, ex); throw; }
                 return "";
             }, _ => {
                 _returnToMods = false;
@@ -1397,6 +1453,7 @@ public partial class ManagedProbe : Control
 
     private void BootError(Exception error)
     {
+        if (HasMods) ModCompatibility.Fail(ProjectSettings.GlobalizePath("user://"), error);
         RecordModStage("Launch failed");
         EndTrace();
         RestoreLauncherOrientation();
@@ -2022,6 +2079,7 @@ public partial class ManagedProbe : Control
                     RestoreLauncherOrientation();
                     _bootStatus.Text = L("Startup failed / Airspire-Boot.txt");
                     EndTrace();
+                    if (HasMods) ModCompatibility.Fail(ProjectSettings.GlobalizePath("user://"), new InvalidOperationException());
                     RecordModStage("Launch failed");
                     _bootLog.Write("Observation stopped: game reported startup failure");
                     return;

@@ -108,6 +108,10 @@
 !/JointProbe/CombatResources.cs
 !/JointProbe/RoomMemory.cs
 !/JointProbe/PortableMods.cs
+!/JointProbe/ModCompatibility.cs
+!/JointProbe/Regression/
+!/JointProbe/Regression/Regression.csproj
+!/JointProbe/Regression/Program.cs
 !/JointProbe/SavedPropertyFilter.cs
 !/JointProbe/PortableStartup.cs
 !/JointProbe/BuiltinRestart.cs

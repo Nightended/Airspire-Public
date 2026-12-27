@@ -123,7 +123,8 @@ internal static class DiagnosticZip
             Add(memory, (long)(seconds * 1000), engine ? "engine" : "process",
                 engine ? "metalBytes audioBytes audioHighBytes" : "footprintBytes availableBytes", match, 2);
         }
-        if (origin == long.MaxValue) throw new InvalidDataException("No diagnostic samples to export.");
+        string compatibility = ModCompatibility.Anonymous(stagingRoot);
+        if (origin == long.MaxValue && compatibility.Length == 0) throw new InvalidDataException("No diagnostic samples to export.");
 
         string stage = SaveZip.CreatePickerStaging(stagingRoot);
         string nameInZip = $"Airspire-Diagnostics-{Guid.NewGuid():N}.zip";
@@ -136,6 +137,11 @@ internal static class DiagnosticZip
             {
                 Report(zip, "boot.tsv", boot, origin);
                 Report(zip, "memory.tsv", memory, origin);
+                if (compatibility.Length > 0)
+                {
+                    using var writer = new StreamWriter(zip.CreateEntry("mods.tsv").Open());
+                    writer.Write(compatibility);
+                }
             }
             if (forPicker)
             {

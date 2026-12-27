@@ -202,6 +202,7 @@ internal static partial class CodeProbe
         if (interpreterBoot) parent.MenuCounters = () => MenuCounters(game);
         AtlasStage? stage = null;
         bool staging = interpreterBoot;
+        int reportPhase = 0;
         parent.WatchStartup = () => {
             if (!GodotObject.IsInstanceValid(gameNode) || !gameNode.IsInsideTree())
                 throw new InvalidDataException("GAME EXITED");
@@ -215,6 +216,11 @@ internal static partial class CodeProbe
                 log("PRELOAD on demand after MainMenuEssentials");
                 GD.Print("Airspire startup: on-demand preload policy active");
                 if (interpreterBoot && !task.IsCompleted) parent.TraceResources();
+            }
+            if (parent.HasDllMods && reportPhase == 0)
+            {
+                parent.RecordModStage("Checking models");
+                reportPhase = 1;
             }
             checkModels(false);
             if (limited && staging && !task.IsCompleted)
@@ -254,6 +260,11 @@ internal static partial class CodeProbe
 #if AIRSPIRE_HARMONY_PROOF
                 dllModLaunch?.ModelsReady(log);
                 dllModLaunch?.Trace("models-ready");
+                if (dllModLaunch != null && reportPhase == 1)
+                {
+                    parent.RecordModStage("Checking scene");
+                    reportPhase = 2;
+                }
 #endif
             }
             catch

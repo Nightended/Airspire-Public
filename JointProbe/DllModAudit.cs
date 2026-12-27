@@ -25,7 +25,7 @@ internal static partial class DllModAudit
         bool NeedsPack, List<Dependency> Dependencies);
     internal sealed record Result(string Modules, string Report);
     internal sealed record RuntimeModule(string Id, byte[] Manifest, byte[] Image, byte[] Pack, string[] Resources,
-        Dictionary<string, byte[]>? Sidecars = null);
+        Dictionary<string, byte[]>? Sidecars = null, string Rule = "auto");
 
     internal static string PairPath(string root) => Path.Combine(LocalMods.Store(root), PairName);
 

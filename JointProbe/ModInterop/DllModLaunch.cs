@@ -20,7 +20,7 @@ internal sealed class DllModLaunch
     internal const string HarmonySha = DllModAudit.HarmonySha;
     internal const string ProofPassed = "HARMONY PROOF PASSED";
     private const BindingFlags Static = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
-    private sealed record StagedModule(string Id, byte[] Image);
+    private sealed record StagedModule(string Id, byte[] Image, string Rule);
     private readonly StagedModule[] _modules;
     private readonly DllModAudit.WorkingTree[] _trees;
     private HarmonyUpdates? _updates;
@@ -84,7 +84,7 @@ internal sealed class DllModLaunch
         {
             foreach (string path in mod.Resources)
                 if (!resources.Add(path) || Godot.FileAccess.FileExists("res://" + path) || ResourceLoader.HasCached("res://" + path))
-                    throw new InvalidDataException("DLL Mod resource conflicts with a loaded path: " + path);
+                    throw new InvalidDataException(mod.Id + ": DLL Mod resource conflicts with a loaded path: " + path);
             var tree = new DllModAudit.WorkingTree(root, mod);
             trees.Add(tree);
             string folder = tree.Folder;
@@ -97,7 +97,7 @@ internal sealed class DllModLaunch
             File.WriteAllBytes(Path.Combine(folder, mod.Id + ".dll"), mod.Image);
             if (mod.Pack.Length != 0) File.WriteAllBytes(Path.Combine(folder, mod.Id + ".pck"), mod.Pack);
         }
-        return new DllModLaunch(modules.Select(mod => new StagedModule(mod.Id, mod.Image)).ToArray(), trees.ToArray());
+        return new DllModLaunch(modules.Select(mod => new StagedModule(mod.Id, mod.Image, mod.Rule)).ToArray(), trees.ToArray());
     }
 
     // The caller holds the verified v0.115.0 image after Airspire's normal iOS edits.
@@ -428,8 +428,8 @@ internal sealed class DllModLaunch
         HarmonyProof.CheckSharedStateReferences(scope, log);
         AppContext.SetData("MonoMod.DMDType", "cecil");
         _harmony = scope.LoadFromAssemblyName(new AssemblyName("0Harmony"));
-        var assemblies = _modules.Select((mod, index) => scope.LoadFromAssemblyPath(
-            Path.Combine(_trees[index].Folder, mod.Id + ".dll"))).ToArray();
+        var assemblies = _modules.Select((mod, index) => ModCompatibility.ForMod(mod.Id, () =>
+            scope.LoadFromAssemblyPath(Path.Combine(_trees[index].Folder, mod.Id + ".dll")))).ToArray();
         // Discover concrete models without instantiation or computing IDs. A Mod
         // initializer can still patch GetEntry before the game's ModelDb.Init.
         var modelType = game.GetType("MegaCrit.Sts2.Core.Models.AbstractModel", true)!;
@@ -440,8 +440,10 @@ internal sealed class DllModLaunch
             catch (ReflectionTypeLoadException ex)
             {
                 var failure = ex.LoaderExceptions.FirstOrDefault(e => e != null);
+                var cause = failure ?? ex;
+                cause.GetBaseException().Data["Airspire.ModOwner"] = assembly.GetName().Name;
                 throw new InvalidDataException("Cannot discover models in " + assembly.GetName().Name +
-                    ": " + failure?.GetType().Name, ex);
+                    ": " + cause.GetType().Name, cause);
             }
         }
         StartupModels = ModelOrder.Discover(modelType, candidates);
@@ -451,11 +453,19 @@ internal sealed class DllModLaunch
         var metadata = _updates.StageTarget(game, gameImage);
         // Registration must still complete before the first game scene. Unknown
         // extensions retain their own property predicates and synchronous patches.
+        foreach (var module in _modules.Where(m => m.Rule != "auto"))
+        {
+            log($"DLL MOD local rule id={module.Id} mode={module.Rule}");
+            fastStartup = false;
+        }
         _delayValidation = fastStartup;
         var extras = _modules.Where(m => m.Id is not ("BaseLib" or "QuickRestart")).ToArray();
         bool known = extras.All(m => PortableStartup.Audited(m.Id, m.Image));
+        for (int i = 0; i < assemblies.Length; i++)
+            if (_modules[i].Rule is "scene" or "models") _updates.FactoryPhase(assemblies[i], _modules[i].Rule);
         _updates.WatchProcessors(game, assemblies.Where((_, i) =>
-            _modules[i].Id is not ("BaseLib" or "QuickRestart") && !PortableStartup.Audited(_modules[i].Id, _modules[i].Image)),
+            _modules[i].Id is not ("BaseLib" or "QuickRestart") &&
+            (_modules[i].Rule is "models" or "scene" || !PortableStartup.Audited(_modules[i].Id, _modules[i].Image))),
             fastStartup, () => FinishSavedScan(log));
         _expectSettings = known && extras.Any(m => m.Id == "BonModConfig");
         _expectClone = known && extras.Any(m => m.Id == "FreeLoadout");
@@ -484,7 +494,7 @@ internal sealed class DllModLaunch
         {
             if (_modules[i].Id is "BaseLib" or "QuickRestart")
                 _updates.StageTarget(assemblies[i], _modules[i].Image);
-            _modules[i] = new StagedModule(_modules[i].Id, Array.Empty<byte>());
+            _modules[i] = _modules[i] with { Image = Array.Empty<byte>() };
         }
         if (!_delayValidation) _updates.ValidateTargets();
         // BaseLib registers its own scripts from its initializer; QuickRestart does not.
@@ -535,6 +545,7 @@ internal sealed class DllModLaunch
     internal void VerifyLoaded(Assembly game, Action<string> log, Action<string> record)
     {
         _updates!.SceneReady();
+        record("Checking patches");
         var mods = (IEnumerable)Find(game, "ModManager").GetMethod("GetLoadedMods", Static)!.Invoke(null, null)!;
         var loaded = new HashSet<string>(StringComparer.Ordinal);
         foreach (object mod in mods)
