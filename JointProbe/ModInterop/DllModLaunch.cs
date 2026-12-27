@@ -70,7 +70,7 @@ internal sealed class DllModLaunch
         log($"DLL MOD network runtime {typeof(System.Net.WebSockets.ClientWebSocket).Assembly.GetName().Name} " +
             $"{typeof(System.Net.WebSockets.WebSocket).Assembly.GetName().Name} / Steam inactive");
         log($"DLL MOD dependencies verified modules={modules.Length}");
-        PatchGame(images["sts2"], includeQuickRestart, baseLib, extra.Length != 0);
+        PatchGame(images["sts2"], includeQuickRestart, baseLib, extra.Length != 0, modules, log);
         log("DLL MOD prepared " + string.Join(",", modules.Select(m => m.Id)));
         return Stage(modules, root);
     }
@@ -101,9 +101,16 @@ internal sealed class DllModLaunch
     }
 
     // The caller holds the verified v0.115.0 image after Airspire's normal iOS edits.
-    internal static void PatchGame(byte[] image, bool includeQuickRestart = true, bool baseLib = true, bool portable = false)
+    internal static void PatchGame(byte[] image, bool includeQuickRestart = true, bool baseLib = true, bool portable = false,
+        DllModAudit.RuntimeModule[]? selected = null, Action<string>? log = null)
     {
         if (includeQuickRestart && !baseLib) throw new InvalidDataException("QuickRestart requires BaseLib.");
+        using (var pe = new PEReader(new MemoryStream(image, false)))
+        {
+            var md = pe.GetMetadataReader();
+            if (md.GetGuid(md.GetModuleDefinition().Mvid) != new Guid("6672e056-6803-48b0-bd60-8036a84e7fbd"))
+                throw new InvalidDataException("Unexpected Mod Lab game module.");
+        }
         MarkDebug(image, 0xa19e5b);
         // Opt-in only: keep --nomods in the process arguments; this one loader may proceed.
         Replace(image, 0x43023a, "28e4540006", "2616000000");
@@ -113,7 +120,7 @@ internal sealed class DllModLaunch
         Replace(image, 0x10ad64, "7eed160004252d0326162a28e15000062a", "172a00000000000000000000000000002a");
         // Mod loading is local; replace the optional Workshop query with Task.CompletedTask.
         Replace(image, 0x430355, "28b5500006", "28fd0d000a");
-        AllowGeneratedCalls(image, baseLib, includeQuickRestart, portable || !baseLib);
+        AllowGeneratedCalls(image, baseLib, includeQuickRestart, portable || !baseLib, selected, log);
     }
 
     private static int Row(PEReader pe, MetadataReader md, TableIndex table, int id)
@@ -124,12 +131,11 @@ internal sealed class DllModLaunch
 
     // Mono 9 checks Family even for Cecil wrappers with IgnoresAccessChecksTo.
     // Include the pinned pair's direct fields, generated wrappers and overrides.
-    private static void AllowGeneratedCalls(byte[] image, bool baseLib, bool includeQuickRestart, bool portable)
+    private static void AllowGeneratedCalls(byte[] image, bool baseLib, bool includeQuickRestart, bool portable,
+        DllModAudit.RuntimeModule[]? selected, Action<string>? log)
     {
         using var pe = new PEReader(new MemoryStream(image, false));
         var md = pe.GetMetadataReader();
-        if (md.GetGuid(md.GetModuleDefinition().Mvid) != new Guid("6672e056-6803-48b0-bd60-8036a84e7fbd"))
-            throw new InvalidDataException("Unexpected Mod Lab game module.");
         var slots = new HashSet<(TypeDefinitionHandle, StringHandle, BlobHandle)>();
         void Grant(TableIndex table, params int[] ids)
         {
@@ -150,8 +156,12 @@ internal sealed class DllModLaunch
         }
         // Common Harmony wrappers on v0.115.0. Keep the same virtual slots
         // for portable-only and mixed launches, independently of startup speed.
-        Grant(TableIndex.Field, 0x0932); // ActModel._rooms
-        Grant(TableIndex.MethodDef, 0x184d, 0x184e, 0x1a5c, 0x1a7f, 0x1a95, 0x8200);
+        if (selected != null) portable = selected.Any(m => PortableStartup.Audited(m.Id, m.Image));
+        if (baseLib || portable)
+        {
+            Grant(TableIndex.Field, 0x0932); // ActModel._rooms
+            Grant(TableIndex.MethodDef, 0x184d, 0x184e, 0x1a5c, 0x1a7f, 0x1a95, 0x8200);
+        }
         if (portable)
         {
             // Reward, NCardsViewScreen, EventModel and NMapScreen.
@@ -187,27 +197,113 @@ internal sealed class DllModLaunch
 
         // A same-assembly override cannot reduce family-or-assembly to family.
         // The pinned module interns identical names and signatures in its heaps.
-        var overrides = new List<int>();
-        foreach (var handle in md.MethodDefinitions)
+        List<int> Overrides()
         {
-            var method = md.GetMethodDefinition(handle);
-            const MethodAttributes mask = MethodAttributes.MemberAccessMask | MethodAttributes.Virtual | MethodAttributes.NewSlot;
-            if ((method.Attributes & mask) != (MethodAttributes.Virtual | MethodAttributes.Family)) continue;
-            var parent = md.GetTypeDefinition(method.GetDeclaringType()).BaseType;
-            while (!parent.IsNil && parent.Kind == HandleKind.TypeDefinition)
+            var overrides = new List<int>();
+            if (slots.Count == 0) return overrides;
+            foreach (var handle in md.MethodDefinitions)
             {
-                var type = (TypeDefinitionHandle)parent;
-                if (slots.Contains((type, method.Name, method.Signature)))
+                var method = md.GetMethodDefinition(handle);
+                const MethodAttributes mask = MethodAttributes.MemberAccessMask | MethodAttributes.Virtual | MethodAttributes.NewSlot;
+                if ((method.Attributes & mask) != (MethodAttributes.Virtual | MethodAttributes.Family)) continue;
+                var parent = md.GetTypeDefinition(method.GetDeclaringType()).BaseType;
+                while (!parent.IsNil && parent.Kind == HandleKind.TypeDefinition)
                 {
-                    overrides.Add(MetadataTokens.GetRowNumber(handle));
-                    break;
+                    var type = (TypeDefinitionHandle)parent;
+                    if (slots.Contains((type, method.Name, method.Signature)))
+                    {
+                        overrides.Add(MetadataTokens.GetRowNumber(handle));
+                        break;
+                    }
+                    parent = md.GetTypeDefinition(type).BaseType;
                 }
-                parent = md.GetTypeDefinition(type).BaseType;
             }
+            return overrides;
         }
-        int expected = !baseLib ? 692 : portable ? 1604 : 1602;
+        var overrides = Overrides();
+        int expected = baseLib ? (portable ? 1604 : 1602) : (portable ? 692 : 0);
         if (overrides.Count != expected) throw new InvalidDataException($"Unexpected Mod Lab override count {overrides.Count}.");
         Grant(TableIndex.MethodDef, overrides.ToArray());
+        if (selected == null) return;
+        slots.Clear();
+        int added = 0;
+        foreach (var member in WrapperReferences(pe, md, selected).Distinct())
+        {
+            var table = member.Kind == HandleKind.FieldDefinition ? TableIndex.Field : TableIndex.MethodDef;
+            int id = MetadataTokens.GetRowNumber(member);
+            int pos = Row(pe, md, table, id) + (table == TableIndex.MethodDef ? 6 : 0);
+            if ((image[pos] & 7) != (int)MethodAttributes.Family) continue;
+            Grant(table, id);
+            added++;
+        }
+        var extra = slots.Count == 0 ? new List<int>() : Overrides();
+        Grant(TableIndex.MethodDef, extra.ToArray());
+        log?.Invoke($"DLL MOD wrapper access members={added} overrides={extra.Count}");
+    }
+
+    // A generated Harmony wrapper copies the original method body. Only follow
+    // exact game tokens from an unambiguous [HarmonyPatch(typeof(T), "name")].
+    // No attribute construction, method execution or name-only overload guesses.
+    private static IEnumerable<EntityHandle> WrapperReferences(PEReader pe, MetadataReader game,
+        DllModAudit.RuntimeModule[] selected)
+    {
+        var targets = new HashSet<(string Owner, string Name)>();
+        string identity = game.GetAssemblyDefinition().GetAssemblyName().FullName;
+        foreach (var mod in selected)
+        {
+            if (mod.Id is "BaseLib" or "QuickRestart" || PortableStartup.Audited(mod.Id, mod.Image)) continue;
+            using var source = new PEReader(new MemoryStream(mod.Image, false));
+            var md = source.GetMetadataReader();
+            if (!md.AssemblyReferences.Any(r => md.GetAssemblyReference(r).GetAssemblyName().FullName == identity))
+                continue;
+            foreach (var handle in md.CustomAttributes)
+            {
+                var attr = md.GetCustomAttribute(handle);
+                if (attr.Parent.Kind is not (HandleKind.TypeDefinition or HandleKind.MethodDefinition) ||
+                    attr.Constructor.Kind != HandleKind.MemberReference) continue;
+                var ctor = md.GetMemberReference((MemberReferenceHandle)attr.Constructor);
+                if (ctor.Parent.Kind != HandleKind.TypeReference) continue;
+                var type = md.GetTypeReference((TypeReferenceHandle)ctor.Parent);
+                if (!md.StringComparer.Equals(type.Name, "HarmonyPatch") ||
+                    !md.StringComparer.Equals(type.Namespace, "HarmonyLib") ||
+                    type.ResolutionScope.Kind != HandleKind.AssemblyReference ||
+                    md.GetString(md.GetAssemblyReference((AssemblyReferenceHandle)type.ResolutionScope).Name) != "0Harmony") continue;
+                var sig = md.GetBlobReader(ctor.Signature);
+                if (sig.ReadByte() != 0x20 || sig.ReadCompressedInteger() != 2 || sig.ReadByte() != 1 ||
+                    sig.ReadByte() != 0x12) continue;
+                var arg = sig.ReadTypeHandle();
+                if (arg.Kind != HandleKind.TypeReference || sig.ReadByte() != 0x0e || sig.RemainingBytes != 0) continue;
+                var first = md.GetTypeReference((TypeReferenceHandle)arg);
+                if (md.GetString(first.Namespace) != "System" || md.GetString(first.Name) != "Type") continue;
+                var data = md.GetBlobReader(attr.Value);
+                if (data.ReadUInt16() != 1 || data.ReadSerializedString() is not string owner ||
+                    data.ReadSerializedString() is not string name || !owner.EndsWith(", " + identity, StringComparison.Ordinal)) continue;
+                targets.Add((owner[..^(identity.Length + 2)], name));
+            }
+        }
+        if (targets.Count == 0) yield break;
+        var owners = targets.ToLookup(t => t.Owner, t => t.Name);
+        foreach (var handle in game.TypeDefinitions)
+        {
+            var type = game.GetTypeDefinition(handle);
+            if (type.IsNested) continue;
+            string owner = game.GetString(type.Namespace) + "." + game.GetString(type.Name);
+            foreach (var name in owners[owner])
+            {
+                var found = type.GetMethods().Where(m => game.StringComparer.Equals(game.GetMethodDefinition(m).Name, name)).Take(2).ToArray();
+                if (found.Length != 1) continue;
+                var method = game.GetMethodDefinition(found[0]);
+                if (method.RelativeVirtualAddress == 0) continue;
+                var body = pe.GetMethodBody(method.RelativeVirtualAddress);
+                foreach (int token in HarmonyUpdates.MemberTokens(body.GetILBytes()!))
+                {
+                    var member = MetadataTokens.EntityHandle(token);
+                    if (member.Kind == HandleKind.MethodSpecification)
+                        member = game.GetMethodSpecification((MethodSpecificationHandle)member).Method;
+                    if (member.Kind is HandleKind.MethodDefinition or HandleKind.FieldDefinition) yield return member;
+                }
+            }
+        }
     }
 
     // TargetMethods needs no models, but Mono eagerly runs the type initializer.
@@ -358,6 +454,9 @@ internal sealed class DllModLaunch
         _delayValidation = fastStartup;
         var extras = _modules.Where(m => m.Id is not ("BaseLib" or "QuickRestart")).ToArray();
         bool known = extras.All(m => PortableStartup.Audited(m.Id, m.Image));
+        _updates.WatchProcessors(game, assemblies.Where((_, i) =>
+            _modules[i].Id is not ("BaseLib" or "QuickRestart") && !PortableStartup.Audited(_modules[i].Id, _modules[i].Image)),
+            fastStartup, () => FinishSavedScan(log));
         _expectSettings = known && extras.Any(m => m.Id == "BonModConfig");
         _expectClone = known && extras.Any(m => m.Id == "FreeLoadout");
         bool compact = fastStartup && known && extras.Length == 2 &&
@@ -374,7 +473,7 @@ internal sealed class DllModLaunch
         {
             var initializeScroll = assemblies[0].GetType("BaseLib.Patches.UI.ScrollCharSelectPatch", true)!
                 .GetMethod("cctor", Static) ?? throw new MissingMethodException("BaseLib scroll setup");
-            _updates.EnableBaseLibBatches(game);
+            if (fastStartup) _updates.EnableBaseLibBatches(game);
             _updates.AfterModels("BaseLib.ScrollCharSelect", () => initializeScroll.Invoke(null, null));
         }
         if (ExpectedQuick != 0)
@@ -435,6 +534,7 @@ internal sealed class DllModLaunch
 
     internal void VerifyLoaded(Assembly game, Action<string> log, Action<string> record)
     {
+        _updates!.SceneReady();
         var mods = (IEnumerable)Find(game, "ModManager").GetMethod("GetLoadedMods", Static)!.Invoke(null, null)!;
         var loaded = new HashSet<string>(StringComparer.Ordinal);
         foreach (object mod in mods)

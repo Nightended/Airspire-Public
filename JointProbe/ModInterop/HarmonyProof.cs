@@ -101,6 +101,29 @@ internal static class HarmonyProof
             .GetMethod("Sum")!.Invoke(null, new object[] { 2, offset })!).GetAwaiter().GetResult();
         if (backgroundResult != 24) throw new InvalidDataException("Harmony update was not visible on the worker thread.");
         log("HARMONY PROOF worker thread saw the managed replacement");
+        // Use the bridge's real PatchAll boundaries and two distinct owners.
+        // The second patch must become visible before the outer batch ends.
+        var batch = (Action<bool>)harmony.GetType("HarmonyLib.HostDetour", true)!.GetField("Batch")!.GetValue(null)!;
+        var compose = arithmetic.GetMethod("BatchAfter")!;
+        int Composed() => (int)compose.Invoke(null, new object[] { 2 })!;
+        int initial = updates.Generation;
+        batch(true);
+        try
+        {
+            patch.Invoke(instance, new[] { compose, null, Hook(nameof(Postfix)), null, null });
+            if (updates.Generation != initial) throw new InvalidDataException("Premature batch update.");
+            var other = Activator.CreateInstance(instanceType, proofOwner + ".second");
+            patch.Invoke(other, new[] { compose, null, Hook(nameof(Postfix)), null, null });
+            if (Composed() != 27) throw new InvalidDataException("Repeated Harmony target lost an owner.");
+        }
+        finally { batch(false); }
+        host.ModelsReady();
+        host.ModelsReady();
+        host.SceneReady();
+        host.SceneReady();
+        if (updates.Generation != initial + 1 || Composed() != 27)
+            throw new InvalidDataException("Repeated flush modified Harmony state.");
+        log("HARMONY PROOF repeated target and idempotent phase flush passed");
         using var scene = new PackedScene();
         var source = new Node { Name = "Original" };
         try

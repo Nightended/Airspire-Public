@@ -53,6 +53,24 @@ internal static class HarmonyRewrite
         var func = new TypeReference("System", "Func`2", module, module.TypeSystem.CoreLibrary);
         func.GenericParameters.Add(new GenericParameter(func));
         func.GenericParameters.Add(new GenericParameter(func));
+        // Ask before Prepare/TargetMethods can trigger the patch class initializer.
+        // Keep the actual processor so replay uses Harmony's original owner and jobs.
+        var gateType = func.MakeGenericInstanceType(module.TypeSystem.Object, module.TypeSystem.Boolean);
+        var gate = new FieldDefinition("DeferProcessor", FieldAttributes.Public | FieldAttributes.Static, gateType);
+        host.Fields.Add(gate);
+        var decide = new MethodReference("Invoke", func.GenericParameters[1], gateType) { HasThis = true };
+        decide.Parameters.Add(new ParameterDefinition(func.GenericParameters[0]));
+        var processor = module.GetType("HarmonyLib.PatchClassProcessor").Methods.Single(m =>
+            m.Name == "Patch" && !m.IsStatic && m.Parameters.Count == 0 && !m.ReturnType.IsValueType);
+        var guard = processor.Body.GetILProcessor();
+        var entryPoint = processor.Body.Instructions[0];
+        guard.InsertBefore(entryPoint, guard.Create(OpCodes.Ldsfld, gate));
+        guard.InsertBefore(entryPoint, guard.Create(OpCodes.Ldarg_0));
+        guard.InsertBefore(entryPoint, guard.Create(OpCodes.Callvirt, decide));
+        guard.InsertBefore(entryPoint, guard.Create(OpCodes.Brfalse, entryPoint));
+        guard.InsertBefore(entryPoint, guard.Create(OpCodes.Ldnull));
+        guard.InsertBefore(entryPoint, guard.Create(OpCodes.Ret));
+
         var reader = func.MakeGenericInstanceType(methodBase, methodBody);
         var body = new FieldDefinition("Body", FieldAttributes.Public | FieldAttributes.Static, reader);
         host.Fields.Add(body);

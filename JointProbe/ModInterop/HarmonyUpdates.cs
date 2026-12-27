@@ -25,7 +25,127 @@ internal sealed class HarmonyUpdates : IDisposable
     private readonly Dictionary<MethodBase, MethodInfo> _deferred = new();
     private readonly Queue<(string Name, Action Run)> _initializers = new();
     private readonly HashSet<MethodBase> _afterModels = new();
-    private bool _flushing, _ready;
+    private bool _flushing, _ready, _sceneReady;
+    private readonly HashSet<Assembly> _portableAssemblies = new();
+    private readonly Queue<object> _modelJobs = new(), _sceneJobs = new();
+    private Assembly? _game;
+    private bool _combine = true;
+    private Action? _releaseSerializationFilter;
+    private object? _replaying;
+
+    internal void WatchProcessors(Assembly game, IEnumerable<Assembly> selected, bool combine, Action releaseSerializationFilter)
+    {
+        _game = game;
+        _releaseSerializationFilter = releaseSerializationFilter;
+        _portableAssemblies.UnionWith(selected);
+        // A new processor can call an earlier target from its factory, Prepare,
+        // transpiler or Cleanup. Without an audited order, publish synchronously.
+        _combine = combine && _portableAssemblies.Count == 0;
+        _log?.Invoke($"DLL MOD processor scan assemblies={_portableAssemblies.Count} batch={_combine}");
+    }
+
+    // Inspect metadata only. Do not invoke attribute constructors, field getters,
+    // iterator factories or target factories to decide which phase they need.
+    private bool DeferProcessor(object processor)
+    {
+        if (_sceneReady || (_ready && _flushing) || _portableAssemblies.Count == 0 || ReferenceEquals(_replaying, processor)) return false;
+        try
+        {
+            CheckThread();
+            object? Field(string name) => processor.GetType().GetField(name,
+                BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)!.GetValue(processor);
+            if (Field("containerType") is not Type type || !_portableAssemblies.Contains(type.Assembly)) return false;
+            if (Field("auxilaryMethods") is not Dictionary<Type, MethodInfo> methods) return false;
+            var seen = new HashSet<MethodBase>();
+            bool models = false, scene = false;
+            void Inspect(MethodBase? method)
+            {
+                if (method == null || !seen.Add(method) || method.GetMethodBody()?.GetILAsByteArray() is not byte[] il) return;
+                foreach (var token in MemberTokens(il))
+                {
+                    MemberInfo? member;
+                    try { member = method.Module.ResolveMember(token, method.DeclaringType?.GetGenericArguments(),
+                        method.IsGenericMethod ? method.GetGenericArguments() : null); }
+                    catch (ArgumentException) { continue; }
+                    var owner = member?.DeclaringType;
+                    if (owner == null) continue;
+                    if (owner.Assembly == _game)
+                    {
+                        if (owner.FullName == "MegaCrit.Sts2.Core.Models.ModelDb" &&
+                            member!.Name is not ("Init" or "GetEntry" or "Register")) models = true;
+                        if (owner.FullName == "MegaCrit.Sts2.Core.Nodes.NGame" && member!.Name == "get_Instance") scene = true;
+                    }
+                    if (owner.Assembly == typeof(Godot.Node).Assembly && owner == typeof(Godot.Node) &&
+                        member!.Name == "GetTree") scene = true;
+                    if (owner.Assembly == type.Assembly && member is MethodBase call && seen.Count < 64)
+                        Inspect(call);
+                }
+                foreach (var attr in method.CustomAttributes)
+                    if (attr.AttributeType == typeof(System.Runtime.CompilerServices.IteratorStateMachineAttribute) &&
+                        attr.ConstructorArguments[0].Value is Type iterator)
+                        Inspect(iterator.GetMethod("MoveNext", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance));
+            }
+            Inspect(type.TypeInitializer);
+            foreach (var pair in methods)
+                if (pair.Key.Name is "HarmonyPrepare" or "HarmonyTargetMethod" or "HarmonyTargetMethods") Inspect(pair.Value);
+            if (!scene && (!models || _ready || _flushing)) return false;
+            (scene ? _sceneJobs : _modelJobs).Enqueue(processor);
+            _log?.Invoke($"DLL MOD processor deferred {type.FullName} phase={(scene ? "scene" : "models")}");
+            return true;
+        }
+        catch (Exception e) { Refusal ??= e.GetType().Name; throw; }
+    }
+
+    // Read whole IL operands, including switch tables. Never treat arbitrary
+    // bytes in constants or branch offsets as member references.
+    private static readonly Dictionary<ushort, OperandType> Operands = typeof(OpCodes).GetFields(BindingFlags.Public | BindingFlags.Static)
+        .Where(f => f.FieldType == typeof(OpCode)).Select(f => (OpCode)f.GetValue(null)!)
+        .GroupBy(op => unchecked((ushort)op.Value)).ToDictionary(g => g.Key, g => g.First().OperandType);
+
+    internal static IEnumerable<int> MemberTokens(byte[] il)
+    {
+        for (int i = 0; i < il.Length;)
+        {
+            ushort op = il[i++];
+            if (op == 0xfe) op = (ushort)(0xfe00 | il[i++]);
+            var kind = Operands[op];
+            int size = kind switch
+            {
+                OperandType.InlineNone => 0,
+                OperandType.ShortInlineBrTarget or OperandType.ShortInlineI or OperandType.ShortInlineVar => 1,
+                OperandType.InlineVar => 2,
+                OperandType.InlineI8 or OperandType.InlineR => 8,
+                OperandType.InlineSwitch => checked(4 + 4 * BitConverter.ToInt32(il, i)),
+                _ => 4
+            };
+            if ((kind == OperandType.InlineSwitch && size < 4) || size > il.Length - i) throw new BadImageFormatException("Invalid IL operand");
+            if (kind is OperandType.InlineField or OperandType.InlineMethod) yield return BitConverter.ToInt32(il, i);
+            i += size;
+        }
+    }
+
+    private void Replay(Queue<object> queue)
+    {
+        while (queue.TryDequeue(out var processor))
+        {
+            _replaying = processor;
+            try { processor.GetType().GetMethod("Patch", Type.EmptyTypes)!.Invoke(processor, null); }
+            finally { _replaying = null; }
+            if (_batches != 0 || Refusal != null) throw new InvalidOperationException("Incomplete processor replay");
+        }
+    }
+
+    internal void SceneReady()
+    {
+        CheckThread();
+        if (_sceneReady) return;
+        if (!_ready || _flushing || _batches != 0 || Refusal != null) throw new InvalidOperationException("Unsafe scene replay");
+        _flushing = true;
+        try { Replay(_sceneJobs); _sceneReady = true; }
+        catch (Exception e) { Refusal ??= e.GetBaseException().GetType().Name; throw; }
+        finally { _flushing = false; }
+    }
+
 
     internal void AfterModels(string name, Action run)
     {
@@ -63,6 +183,7 @@ internal sealed class HarmonyUpdates : IDisposable
                 _initializers.Dequeue();
             }
             if (_batches != 0 || Refusal != null) throw new InvalidOperationException("Incomplete initializer");
+            Replay(_modelJobs);
             if (_deferred.Count != _afterModels.Count)
                 throw new InvalidOperationException("Missing expected deferred UI patch");
             _afterModels.Clear();
@@ -96,6 +217,7 @@ internal sealed class HarmonyUpdates : IDisposable
         _hooks = harmony.GetType("HarmonyLib.HostDetour", throwOnError: true)!;
         _scope = AssemblyLoadContext.GetLoadContext(harmony) ?? throw new InvalidOperationException("Missing Harmony load context.");
         if (scenePostfix != null) _scenePostfix = new PackedScenePostfix(scenePostfix);
+        Bind("DeferProcessor", (Func<object, bool>)DeferProcessor);
         Bind("Apply", (Action<MethodBase, MethodBase>)Apply);
         Bind("Batch", (Action<bool>)Batch);
         Bind("Identity", (Func<MethodBase, MethodBase>)(method => Original(method).Method));
@@ -242,6 +364,7 @@ internal sealed class HarmonyUpdates : IDisposable
 
     internal void EnableBaseLibBatches(Assembly game)
     {
+        if (!_combine) return;
         _baseGame = game;
         _loops.Enqueue(new[] { "Card", "Relic", "Potion", "Reward", "Player", "Run" }
             .Select(n => "MegaCrit.Sts2.Core.Saves.MegaCritSerializerContext.Serializable" + n + "PropInit").ToArray());
@@ -272,6 +395,21 @@ internal sealed class HarmonyUpdates : IDisposable
         return true;
     }
 
+    // A transpiler or factory may introduce a member absent from the static
+    // plan. Report exact protected game references without changing a loaded type.
+    private void InspectWrapper(MethodInfo wrapper, byte[] body)
+    {
+        foreach (int token in MemberTokens(body).Distinct())
+        {
+            MemberInfo? member;
+            try { member = wrapper.Module.ResolveMember(token); }
+            catch (Exception e) when (e is ArgumentException or TypeLoadException or MissingMemberException) { continue; }
+            if (member?.Module.Assembly != _game) continue;
+            if (member is FieldInfo { IsFamily: true } or MethodBase { IsFamily: true })
+                _log?.Invoke($"DLL MOD protected reference module={member.Module.ModuleVersionId} token={member.MetadataToken:X8}");
+        }
+    }
+
     private void ApplyReplacement(MethodBase method, MethodBase replacement)
     {
         CheckThread();
@@ -279,6 +417,15 @@ internal sealed class HarmonyUpdates : IDisposable
             throw new NotSupportedException($"Method replacement target {method.DeclaringType?.FullName}.{method.Name} is in an unregistered assembly ({method.Module.Assembly.GetName().Name}).");
         if (replacement is not MethodInfo target)
             throw new NotSupportedException("Harmony did not provide a callable replacement method.");
+        if (method.Module.Assembly == _game && method.DeclaringType?.FullName?.StartsWith(
+            "MegaCrit.Sts2.Core.Multiplayer.Serialization.ModelIdSerializationCache", StringComparison.Ordinal) == true)
+        {
+            _log?.Invoke("DLL MOD serialization patch detected; keeping original property scan");
+            _releaseSerializationFilter?.Invoke();
+            _releaseSerializationFilter = null;
+        }
+        if (!_sceneReady && _portableAssemblies.Count != 0 && target is not DynamicMethod && target.GetMethodBody()?.GetILAsByteArray() is byte[] body)
+            InspectWrapper(target, body);
         updates.Check(method);
         var original = Original(method).Method;
         if (_portableGame != null && _batches == 0 && _position == 0)
@@ -298,7 +445,20 @@ internal sealed class HarmonyUpdates : IDisposable
         }
         if (Compact(original, target)) return;
         if (_afterModels.Contains(original)) _deferred[original] = target;
-        else if (_batches != 0) _pending[original] = target;
+        else if (_combine && _batches != 0)
+        {
+            // Harmony supplies a complete replacement with all owners already
+            // composed. Commit it now on repeat, before returning to the caller.
+            if (_pending.ContainsKey(original))
+            {
+                _pending[original] = target;
+                FlushPending();
+                return;
+            }
+            if (_pending.Count != 0 && _pending.First().Key.Module.Assembly != original.Module.Assembly)
+                FlushPending();
+            _pending.Add(original, target);
+        }
         else
         {
             updates.Redirect(new[] { (original, MethodDetour.FunctionPointer(target)) });
@@ -416,7 +576,7 @@ internal sealed class HarmonyUpdates : IDisposable
     public void Dispose()
     {
         _scenePostfix?.Dispose();
-        foreach (string name in new[] { "Apply", "Batch", "Identity", "Body", "LoadGeneratedAssembly", "RouteCompiledPostfix" }) Bind(name, null);
+        foreach (string name in new[] { "DeferProcessor", "Apply", "Batch", "Identity", "Body", "LoadGeneratedAssembly", "RouteCompiledPostfix" }) Bind(name, null);
         foreach (var target in _targets.Values)
             if (target != _borrowedFixture) target.Dispose();
         _targets.Clear();
@@ -424,6 +584,10 @@ internal sealed class HarmonyUpdates : IDisposable
         _originals.Clear();
         _afterModels.Clear();
         _initializers.Clear();
+        _modelJobs.Clear();
+        _sceneJobs.Clear();
+        _portableAssemblies.Clear();
+        _releaseSerializationFilter = null;
         _deferred.Clear();
     }
 }
