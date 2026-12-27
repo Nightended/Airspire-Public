@@ -148,6 +148,8 @@ public partial class ManagedProbe : Control
                 var engine = NativeLibrary.Load("@executable_path/Frameworks/AirspireEngine.framework/AirspireEngine");
                 _footprint = NativeLibrary.GetExport(engine, "airspire_footprint");
                 NativeLibrary.TryGetExport(engine, "airspire_available_memory", out _available);
+                if (OS.GetName() == "iOS" && NativeLibrary.TryLoad("/usr/lib/libSystem.B.dylib", out var system))
+                    NativeLibrary.TryGetExport(system, "malloc_zone_pressure_relief", out _relief);
                 NativeLibrary.TryGetExport(engine, "airspire_thermal_state", out _thermalState);
                 _sampleBoot = NativeLibrary.GetExport(engine, "airspire_sample_boot_memory");
                 var check = (delegate* unmanaged<IntPtr>)NativeLibrary.GetExport(engine, "airspire_audio_missing");

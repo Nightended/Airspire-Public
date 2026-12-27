@@ -44,6 +44,8 @@ internal static class DiagnosticZip
         ("power", new(@"^POWER fps=([0-9]+) thermal=(-?[0-9]+)$"), "fps thermal"),
         ("network", new(@"^LAN event=(wire-ready|(?:switch|join|host|wire|request)-(?:ats|tls|timeout|chat-protocol|version|mods|protocol|refused|other))$"), "event"),
         ("release", new(@"^RELEASE source=(import|bundle) version=(v\d+\.\d+\.\d+) commit=([0-9a-f]{8})$"), "source version commit"),
+        ("entry", new(@"^ROOM entry=(menu|lobby|resume|peer|run|floor0|map|event|ancient|combat) footprint=(-?\d+) available=(-?\d+) managed=(\d+)$"), "stage footprint available managed"),
+        ("trim", new(@"^ROOM trim=(mods|menu|lobby|resume|peer|run|floor0|map|transition|cleanup) before=(-?\d+) after=(-?\d+) available=(-?\d+) remaining=(-?\d+) reported=(-?\d+) us=(\d+)$"), "stage before after available remaining reported us"),
         ("menuPressure", new(@"^ROOM menu-demand available=(\d+)$"), "availableBytes"),
         ("runtime", new(@"^RUNTIME phase=(start|prepared|menu) version=([0-9]+\.[0-9]+\.[0-9]+) compiled=(True|False) updates=(True|False) mods=(\d+) ms=(\d+) managed=(\d+) footprint=(-?\d+) available=(-?\d+)$"),
             "phase version compiled updates mods elapsedMs managedBytes footprintBytes availableBytes"),
@@ -98,7 +100,7 @@ internal static class DiagnosticZip
             var message = line[(space + 1)..];
             foreach (var (name, pattern, fields) in BootPatterns)
             {
-                if (filter == 5 && name is not ("menuPressure" or "frames" or "room" or "collection" or "cards" or "sparks" or "scenePatch" or "map" or "interrupted")) continue;
+                if (filter == 5 && name is not ("entry" or "trim" or "menuPressure" or "frames" or "room" or "collection" or "cards" or "sparks" or "scenePatch" or "map" or "interrupted")) continue;
                 if (filter == 4 && name is not ("runtime" or "launch" or "timing" or "verify" or "mount" or "firstDraw" or "power")) continue;
                 if (filter == 1 && name is not ("overlay" or "mount" or "queue" or "queueIdle" or "warmBatch" or "warmCache")) continue;
                 if (filter == 2 && name is not ("network" or "release" or "runtime" or "harmony" or "mods" or "textures" or "restart" or "patchAccess" or "modPreflight" or "wrappers" or "packets")) continue;

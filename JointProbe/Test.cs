@@ -130,6 +130,12 @@ if (args.Length == 2 && args[0] == "--jit-plan")
         if (!original.AsSpan().SequenceEqual(image)) throw new Exception("Unexpected material edits");
         try { CodeProbe.RefreshCardMaterials(image,limit); throw new Exception("Repeated material patch"); }
         catch (InvalidDataException e) when (e.Message=="CARD MATERIAL SOURCE") { }
+        CodeProbe.SkipDesktopSystemInfo(image);
+        Array.Clear(original,0x148090,41);
+        Convert.FromHexString("28fd0d000a2a").CopyTo(original,0x148090+41);
+        if (!original.AsSpan().SequenceEqual(image)) throw new Exception("Unexpected system info edits");
+        try { CodeProbe.SkipDesktopSystemInfo(image); throw new Exception("Repeated system info patch"); }
+        catch (InvalidDataException e) when (e.Message=="SYSTEM INFO SOURCE") { }
         Console.WriteLine($"AssetLoadingSession ordinary request limit 128 -> {limit}, NGame.Quit and RunSet before CommonAssets verified");
     }
     foreach (int invalidLimit in new[]{0,3})

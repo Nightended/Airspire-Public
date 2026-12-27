@@ -302,7 +302,8 @@ internal sealed class HarmonyUpdates : IDisposable
         }
         stream.Position = 0;
         _generatedBytes += stream.Length;
-        if (++_generated % 64 == 0) Trace("generating");
+        _generated++;
+        if (_generated % (_generated <= 128 ? 16 : 64) == 0) Trace("generating");
         return _scope.LoadFromStream(stream);
     }
 

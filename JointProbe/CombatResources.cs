@@ -42,11 +42,13 @@ internal sealed class CombatResources : IDisposable
 
     private static bool Live(Node n) => GodotObject.IsInstanceValid(n) && !n.IsQueuedForDeletion();
 
+    internal Action<Type> Boundary;
     private void Added(Node node)
     {
         try
         {
             var type = node.GetType();
+            Boundary?.Invoke(type);
             if (type == mapType)
             {
                 // Ready populates the game's own per-map cached scenes first.

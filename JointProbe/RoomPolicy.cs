@@ -22,6 +22,22 @@ internal sealed class RoomPolicy
         return true;
     }
 
+    // A scene signal can arrive while a subtree is being added. Consume only
+    // at the next idle sample. Never save a request for an unrelated room.
+    private ulong boundaryUntil;
+    internal void QueueBoundary(ulong now) => boundaryUntil = now + 2000;
+    internal enum EntryAction { None, Trim, Collect }
+    internal EntryAction TakeBoundary(ulong now, long available, bool idle)
+    {
+        if (now > boundaryUntil) boundaryUntil = 0;
+        if (boundaryUntil == 0 || !idle) return EntryAction.None;
+        boundaryUntil = 0;
+        if (available < 0 || available >= 200 * MiB) return EntryAction.None;
+        if (now < retryAt) return available < 100 * MiB ? EntryAction.Trim : EntryAction.None;
+        retryAt = now + 10000;
+        return EntryAction.Collect;
+    }
+
     internal static bool TurnStopped(string line) =>
         line.Contains("turn loop died while its combat is in progress", StringComparison.Ordinal);
 

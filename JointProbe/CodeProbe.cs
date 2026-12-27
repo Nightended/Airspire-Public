@@ -191,6 +191,21 @@ internal static partial class CodeProbe
         _ => throw new ArgumentOutOfRangeException(nameof(limit))
     };
 
+    // v0.115.0 OsDebugInfo.LogSystemInfo: return Task.CompletedTask before
+    // the desktop async state machine probes DXGI. Preserve header and RVAs.
+    internal static void SkipDesktopSystemInfo(byte[] image)
+    {
+        const int offset = 0x148084;
+        var expected = Convert.FromHexString(
+            "133002002f000000b6110011120028ff00000a7d647e00041200157d637e0004" +
+            "12007c647e00041200285d1a002b12007c647e0004280101000a2a");
+        if (image.Length < offset + expected.Length || !image.AsSpan(offset, expected.Length).SequenceEqual(expected))
+            throw new InvalidDataException("SYSTEM INFO SOURCE");
+        var body = image.AsSpan(offset + 12, expected.Length - 12);
+        body.Clear();
+        Convert.FromHexString("28fd0d000a2a").CopyTo(body[^6..]);
+    }
+
     // NCard.Reload tests four memoized materials for CLR null. A pooled card
     // may outlive AssetCache.UnloadMissedCacheAssets and keep a disposed wrapper.
     // Remove just ldarg.0/ldfld/brtrue.s so the existing per-branch cache lookup

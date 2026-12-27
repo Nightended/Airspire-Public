@@ -87,6 +87,26 @@ internal static class InputTests
             throw new Exception("LAN classification");
         var policy = new RoomPolicy();
         const long mb = RoomPolicy.MiB;
+        foreach (var id in new[] { "JmcModLib", "QuickSL", "sts2_lan_connect", "unknown" })
+            if (PortableStartup.SavedScanAllowed(id, new byte[32]))
+                throw new Exception("Unverified saved scan");
+        var entry = new RoomPolicy();
+        entry.QueueBoundary(10);
+        if (entry.TakeBoundary(11, 30*mb, false) != RoomPolicy.EntryAction.None ||
+            entry.TakeBoundary(12, 30*mb, true) != RoomPolicy.EntryAction.Collect ||
+            entry.AfterCleanup(13, 20*mb)) throw new Exception("Entry safety");
+        entry.QueueBoundary(20);
+        if (entry.TakeBoundary(21, 30*mb, true) != RoomPolicy.EntryAction.Trim ||
+            entry.TakeBoundary(22, 30*mb, true) != RoomPolicy.EntryAction.None) throw new Exception("Entry cooldown");
+        entry.QueueBoundary(12000);
+        if (entry.TakeBoundary(14001, 30*mb, true) != RoomPolicy.EntryAction.None) throw new Exception("Expired entry");
+        foreach (long budget in new[] { -1, 200*mb })
+        {
+            entry.QueueBoundary(15000);
+            if (entry.TakeBoundary(15001, budget, true) != RoomPolicy.EntryAction.None ||
+                entry.TakeBoundary(15002, mb, true) != RoomPolicy.EntryAction.None)
+                throw new Exception("Invalid entry budget");
+        }
         var multi = new RoomPolicy();
         if (multi.AtMenu(0, 1, 100*mb) || multi.AtMenu(0, 3, -1) || multi.AtMenu(0, 3, 256*mb) ||
             !multi.AtMenu(1, 3, 180*mb) || multi.Observe(100, 180*mb, 0, 0, false, true, true, true) ||
@@ -514,7 +534,10 @@ internal static class InputTests
         if (!DiagnosticZip.Preview(folder, 5).Contains("fps=20.0") || DiagnosticZip.Preview(folder, 0).Contains("PRIVATE") ||
             !DiagnosticZip.Preview(folder, 1).Contains("queue") || !DiagnosticZip.Preview(folder, 2).Contains("harmony phase=verified"))
             throw new Exception("Unexpected diagnostic preview");
-        bootText += stamp + "MAP open=True enabled=False traveling=False col=-1 row=-1 act=1 floor=17\n" +
+        bootText += stamp + "ROOM entry=peer footprint=555 available=33 managed=11\n" +
+            stamp + "ROOM entry=PRIVATE footprint=555 available=33 managed=11\n" +
+            stamp + "ROOM trim=run before=555 after=540 available=33 remaining=48 reported=-1 us=17\n" +
+            stamp + "MAP open=True enabled=False traveling=False col=-1 row=-1 act=1 floor=17\n" +
             stamp + "COMBAT stopped cause=card-material\n" +
             stamp + "COMBAT stopped cause=PRIVATE\n" +
             stamp + "COMBAT interrupted available=50000\n";
@@ -530,7 +553,9 @@ internal static class InputTests
         bootText += stamp + "PATCH access kind=method target=clone\n" +
             stamp + "PATCH access kind=field target=PRIVATE\n";
         File.WriteAllText(boot, bootText);
-        if (!DiagnosticZip.Preview(folder, 5).Contains("map open=True enabled=False") ||
+        if (!DiagnosticZip.Preview(folder, 5).Contains("entry stage=peer") ||
+            !DiagnosticZip.Preview(folder, 5).Contains("trim stage=run") ||
+            !DiagnosticZip.Preview(folder, 5).Contains("map open=True enabled=False") ||
             !DiagnosticZip.Preview(folder, 3).Contains("turn cause=card-material") ||
             !DiagnosticZip.Preview(folder, 3).Contains("interrupted available=50000") ||
             !DiagnosticZip.Preview(folder, 2).Contains("wrappers unresolved=0 sceneSaved=8") ||

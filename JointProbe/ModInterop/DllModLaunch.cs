@@ -637,7 +637,7 @@ internal sealed class DllModLaunch
             extras[0].Id == "BonModConfig" && extras[1].Id == "FreeLoadout";
         log($"DLL MOD startup fast={fastStartup} base={HasBase} extras={extras.Length} audited={known} compact={compact}");
         if (compact) _updates.EnablePortableBatches(game);
-        if (fastStartup && known)
+        if (fastStartup && (known || extras.All(m => PortableStartup.SavedScanAllowed(m.Id, m.Image))))
         {
             try { _savedFilter = SavedPropertyFilter.Install(game, metadata, Trace); }
             catch (Exception ex) { log("DLL MOD saved filter fallback " + ex.GetType().Name); }

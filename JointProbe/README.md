@@ -294,6 +294,18 @@ v0.115.0 的 iOS 解释器启动时校验内存副本，刷新卡牌时重新向
 - 同时使用两个以上 DLL 且启用房间内存管理时，可用空间低于 256 MiB 暂停额外图集准备。菜单仍低于阈值时改用按需加载并请求一次回收。房间过渡在压力等级 2 起提前回收，仍要求战斗未开始、动作队列空闲和转场有效。记录 `ROOM menu-demand`、房间压力和帧时间，比较相同存档与配置。
 - 双端先使用相同游戏版本、LAN Connect 版本和大厅，仅启用 LAN Connect。重新建房，检查另一端加入、角色选择和首房同步，再加入其他模组。查看诊断的模组页与错误页，`LAN event` 只对已有日志分类，区分网络策略、TLS、超时、聊天协议、版本和模组冲突。没有拒绝原因时仍需对端日志。不要通过修改版本或跳过协议检查来强制加入。
 
+### M2.19.44～48 多模组与联机首房
+
+与 M2.19.40～43 共用一次通用 Mod Lab 构建。参考 [Sts2MobileLauncher](https://github.com/ModinMobileSTS/Sts2MobileLauncher) 的 port-mod 中 PlatformPatches、StartupMemory 和 RunEntryCollection，保留游戏对场景和资源的所有权。
+
+- M2.19.44 在快速初始化下为已核对摘要的 JmcModLib、QuickSL、LAN Connect 开启存档属性候选筛选。保留原有补丁顺序与依赖检查。摘要未知或指定手动规则时回到完整扫描。
+- M2.19.45 复用场景观察器，在大厅、远端加入与开局记录预算。启用房间内存管理且选择至少两个 DLL 模组时生效。节点回调只标记阶段，采样时检查战斗、队列与转场状态。
+- M2.19.46 进入第零层或地图时复查。两秒内有安全窗口且余量低于 200 MiB 才请求回收。与转场共享冷却，冷却中低于 100 MiB 可单独请求 Darwin 分配器归还闲置页。分配器请求至少间隔三秒，缺少符号时记录 reported=-1。以实际进程占用和剩余预算判断效果。
+- M2.19.47 对已核验的 v0.115.0 解释器镜像跳过桌面 DXGI 信息采集。只改内存中的方法体。
+- M2.19.48 查看日志中的 ROOM entry、ROOM trim 与 DLL MOD phase。阶段仅记录固定标签，节点进入树不代表房间已完成加载。
+
+实机复测沿用 r37 的三模组、同一主客机和游戏版本。先确认版本显示和入厅，再由另一端加入，进入先古事件、选完奖励、打首战并验证 QuickSL。对照 peer、floor0、ancient、combat 的余量与 ROOM phase=entered。若退出，保留同一时段的 Boot、Code、Memory 和系统 .ips。单凭最后一条日志无法判断是否被系统终止。
+
 ### .NET 10 迁移评估
 
 当前保留 SDK 9.0.313 和 iOS 工作负载清单 26.2.9008。[微软 iOS 构建属性](https://learn.microsoft.com/dotnet/ios/building-apps/build-properties)和[移动运行时说明](https://learn.microsoft.com/en-us/dotnet/maui/deployment/runtimes-compilation?view=net-maui-10.0)表明 .NET 10 仍可使用 Mono 解释器。迁移在架构上可行，尚未验证 .NET 10 的 iOS 构建和设备行为。

@@ -85,6 +85,8 @@ internal static partial class CodeProbe
             RouteTestQuit(files[Game],ordinaryLimit);
             PreferRunResources(files[Game],ordinaryLimit);
             RefreshCardMaterials(files[Game],ordinaryLimit);
+            SkipDesktopSystemInfo(files[Game]);
+            log("BOOT interpreter: skipped desktop system info (verified)");
             log("CARD material cache refresh verified 4/4");
             log("BOOT interpreter: skipped PrewarmJit call (verified)");
             log($"PRELOAD ordinary request limit={ordinaryLimit} verified");

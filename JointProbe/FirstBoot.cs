@@ -212,6 +212,7 @@ internal static partial class CodeProbe
         if (!gameNode.IsInsideTree() || !gameNode.IsNodeReady()) throw new InvalidDataException("GAME NOT READY");
 #if AIRSPIRE_HARMONY_PROOF
         dllModLaunch?.BeforeMenu(game, log);
+        if (dllModLaunch != null) parent.TrimModStartup();
 #endif
         parent.AttachTouchAssist(gameNode);
         var task = startup.GetValue(gameNode) as Task ?? throw new InvalidDataException("STARTUP TASK");
@@ -420,10 +421,12 @@ internal static partial class CodeProbe
             try
             {
                 bool changing = Get(run,"IsChangingRooms") is true;
-                bool transition = changing && Get(combat,"IsInProgress") is false &&
-                    Get(combat,"IsStarting") is false && Get(queue,"IsRunning") is false &&
+                bool idle = ((combat == null && runState == null) ||
+                    (Get(combat,"IsInProgress") is false && Get(combat,"IsStarting") is false)) &&
+                    (Get(queue,"IsRunning") is false || (queue == null && runState == null));
+                bool transition = changing && idle && combat != null && queue != null &&
                     Get(Get(Instance("Nodes.NGame"),"Transition"),"InTransition") is true;
-                parent.SampleRoom(room, Get(runState,"TotalFloor") as int? ?? -1, changing, transition);
+                parent.SampleRoom(room, Get(runState,"TotalFloor") as int? ?? -1, changing, transition, idle && room == null && !changing);
             }
             catch (Exception e) { parent.DisableRoomTracking(e); }
         }

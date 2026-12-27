@@ -5,6 +5,20 @@ using System.Security.Cryptography;
 // versions remain eligible for the ordinary synchronous loader.
 internal sealed class PortableStartup
 {
+    // Only the serialization scan is shared. Keep normal dependency checks,
+    // processor observation and Harmony ordering for these versions.
+    internal static bool SavedScanAllowed(string id, byte[] image)
+    {
+        string expected = id switch
+        {
+            "JmcModLib" => "2483A7E1D3CD32D00E1670C5C3F82EBD3D9D17F9DEB0436A18498FF67D78945F",
+            "QuickSL" => "74165C2EFDB5495094164A1D2461E4C049A6C20492B13D8ADA1BA72EDFC120C2",
+            "sts2_lan_connect" => "5711C28F0B4EFA938A8D585DD91EC419EB46817B444F6CD72BD9E10C3F461599",
+            _ => ""
+        };
+        return expected.Length == 0 ? Audited(id, image) : Convert.ToHexString(SHA256.HashData(image)) == expected;
+    }
+
     internal static bool Audited(string id, byte[] image)
     {
         string expected = id switch

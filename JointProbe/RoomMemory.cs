@@ -23,8 +23,71 @@ public partial class ManagedProbe
         {
             _bootLog.Play($"ROOM management={_displayOptions.RoomMemory} extraAstc={_displayOptions.ExtraAstc} sparks={sparks}");
             _combatResources = new CombatResources(GetTree(), game, sparks, _displayOptions.RoomMemory, _bootLog.Play);
+            if (_displayOptions.RoomMemory && DllCount >= 2) WatchEntry(game);
         }
         catch (Exception e) { _bootLog.Play("VFX fallback " + e.GetType().Name); }
+    }
+
+    private IntPtr _relief;
+    private string _boundary;
+    private bool _floorZeroSeen;
+    private ulong _nextTrim;
+
+    public void TrimModStartup()
+    {
+        if (_displayOptions.RoomMemory && DllCount >= 2) TrimIdlePages("mods", 512);
+    }
+
+    // Darwin's allocator can return unused pages without touching live
+    // resources. A zero result is valid and is not a footprint measurement.
+    private unsafe void TrimIdlePages(string phase, int limitMiB)
+    {
+        long available = BootAvailable();
+        ulong now = Time.GetTicksMsec();
+        if (available < 0 || available >= limitMiB * RoomPolicy.MiB || now < _nextTrim) return;
+        _nextTrim = now + 3000;
+        long before = BootFootprint();
+        ulong start = Time.GetTicksUsec();
+        long reported = _relief == IntPtr.Zero ? -1 :
+            (long)((delegate* unmanaged<IntPtr, nuint, nuint>)_relief)(IntPtr.Zero, 64u << 20);
+        _bootLog.Milestone($"ROOM trim={phase} before={before} after={BootFootprint()} available={available} remaining={BootAvailable()} reported={reported} us={Time.GetTicksUsec()-start}");
+    }
+
+    private void WatchEntry(System.Reflection.Assembly game)
+    {
+        var stages = new System.Collections.Generic.Dictionary<Type, string>();
+        void Add(string name, string label)
+        {
+            var type = game.GetType("MegaCrit.Sts2.Core.Nodes." + name);
+            if (type != null) stages[type] = label;
+        }
+        Add("Screens.MainMenu.NMainMenu", "menu");
+        Add("Screens.MainMenu.NMultiplayerSubmenu", "lobby");
+        Add("Screens.CharacterSelect.NMultiplayerLoadGameScreen", "resume");
+        Add("Multiplayer.NRemoteLobbyPlayer", "peer");
+        Add("NRun", "run");
+        Add("Screens.Map.NMapScreen", "map");
+        Add("Rooms.NEventRoom", "event");
+        Add("Events.NAncientEventLayout", "ancient");
+        Add("Rooms.NCombatRoom", "combat");
+        var seen = new System.Collections.Generic.HashSet<string>();
+        _combatResources.Boundary = type =>
+        {
+            if (!stages.TryGetValue(type, out var stage)) return;
+            if (stage == "menu")
+            {
+                seen.Clear();
+                _floorZeroSeen = false;
+            }
+            if (!seen.Add(stage)) return;
+            _bootLog.Milestone($"ROOM entry={stage} footprint={BootFootprint()} available={BootAvailable()} managed={GC.GetTotalMemory(false)}");
+            if (stage is "menu" or "lobby" or "resume" or "peer" or "run" or "map")
+            {
+                _boundary = stage;
+                _roomPolicy.QueueBoundary(Time.GetTicksMsec());
+                _nextPlaySample = 0;
+            }
+        };
     }
 
     private int DllCount => PortableSelection.Length + (BaseLibSelected ? 1 : 0) + (DllModPairSelected ? 1 : 0);
@@ -37,7 +100,7 @@ public partial class ManagedProbe
         long available = BootAvailable();
         if (!RoomPolicy.TightStartup(DllCount, available)) return false;
         _bootLog.Milestone($"ROOM menu-demand available={available}");
-        if (_roomPolicy.AtMenu(Time.GetTicksMsec(), DllCount, available)) RequestRoomCollection();
+        if (_roomPolicy.AtMenu(Time.GetTicksMsec(), DllCount, available)) RequestRoomCollection("menu");
         return true;
     }
 
@@ -66,9 +129,16 @@ public partial class ManagedProbe
     }
 
     // Called by the existing 500 ms observer. Never retain a run, room or resource.
-    public void SampleRoom(object room, int floor, bool changing, bool safe)
+    public void SampleRoom(object room, int floor, bool changing, bool safe, bool idleBeforeRoom)
     {
         ulong now = Time.GetTicksMsec();
+        if (_combatResources?.Boundary != null && !_floorZeroSeen && floor == 0 && room == null)
+        {
+            _floorZeroSeen = true;
+            _boundary = "floor0";
+            _roomPolicy.QueueBoundary(now);
+            _bootLog.Milestone($"ROOM entry=floor0 footprint={BootFootprint()} available={BootAvailable()} managed={GC.GetTotalMemory(false)}");
+        }
         bool entered = !changing && room != null && !ReferenceEquals(room, _room?.Target);
         if (entered)
         {
@@ -116,7 +186,18 @@ public partial class ManagedProbe
                 _bootLog.Play("ROOM card sweep unavailable " + e.GetType().Name);
             }
         }
-        if (collect) RequestRoomCollection();
+        if (collect)
+        {
+            _boundary = null;
+            RequestRoomCollection("transition");
+        }
+        else if (_boundary != null)
+        {
+            var action = _roomPolicy.TakeBoundary(now, BootAvailable(), idleBeforeRoom || safe);
+            if (action == RoomPolicy.EntryAction.Collect) RequestRoomCollection(_boundary);
+            if (action == RoomPolicy.EntryAction.Trim) TrimIdlePages(_boundary, 100);
+            if (idleBeforeRoom || safe || room != null) _boundary = null;
+        }
     }
 
     private (bool Open, bool Enabled, bool Traveling, int Col, int Row, int Act, int Floor)? _mapState;
@@ -128,13 +209,14 @@ public partial class ManagedProbe
         _bootLog.Milestone($"MAP open={open} enabled={enabled} traveling={traveling} col={col} row={row} act={act} floor={floor}");
     }
 
-    private void RequestRoomCollection()
+    private void RequestRoomCollection(string phase = "cleanup")
     {
         RoomSnapshot("before-gc");
         ulong start = Time.GetTicksUsec();
         // Mono can still block. Never wait for finalizers or collect in active combat.
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, blocking: false, compacting: false);
         _bootLog.Play($"ROOM gcRequestUs={Time.GetTicksUsec()-start}");
+        if (DllCount >= 2) TrimIdlePages(phase, 256);
         _recheck = Time.GetTicksMsec() + 2000;
     }
 }
