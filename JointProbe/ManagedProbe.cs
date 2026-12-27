@@ -1557,7 +1557,7 @@ public partial class ManagedProbe : Control
     private Label _performanceHud;
     private FrameRecorder _frames;
     private bool _suspended;
-    private ulong _nextPerformanceHud;
+    private ulong _nextPerformanceHud, _nextLoadReport;
 
     private void AttachPerformanceHud(CanvasLayer layer)
     {
@@ -1885,7 +1885,12 @@ public partial class ManagedProbe : Control
         if (what == NotificationApplicationResumed && _status != null && _bootLog == null &&
             _scan == null && _pickerPath == null && _localOperation == null && !_packAttempted) ShowHomeStatus();
         if (_bootLog == null || _footprint == IntPtr.Zero) return;
-        if (what == NotificationOsMemoryWarning) BootMemoryWarning = true;
+        if (what == NotificationOsMemoryWarning)
+        {
+            BootMemoryWarning = true;
+            DropWarmScenes("warning");
+            _warmBlocked = Time.GetTicksMsec() + 10000;
+        }
         if (what == NotificationOsMemoryWarning || what == NotificationApplicationPaused ||
             what == NotificationApplicationResumed)
             _bootLog.Write($"OS {(what == NotificationOsMemoryWarning ? "memory warning" : what.ToString())} footprint bytes={ReadFootprint()}");
@@ -2136,7 +2141,13 @@ public partial class ManagedProbe : Control
         UpdatePower();
         UpdatePerformanceHud();
         if (_repairTarget && !_suspended) ApplyBudgetTarget(GetTree().Root);
-        if (!_suspended) _frames?.Tick(Time.GetTicksUsec(), _inCombat);
+        if (!_suspended && (_frames != null || _budgetRender || _warmExpiry != 0 || _warmPending != null))
+        {
+            ulong frameTime = Time.GetTicksUsec();
+            if (_budgetRender && !_lateTarget) _roomPolicy.Frame(frameTime, _inCombat);
+            _frames?.Tick(frameTime, _inCombat, _roomFloor);
+            if (_warmExpiry != 0 || _warmPending != null) PumpWarmScenes(Time.GetTicksMsec());
+        }
         if (BootVerified && _bootLog != null && OS.HasFeature("ios") && (_exitSnapshot != null || _bootLog.TakeTestQuitRequest()))
         {
             if (_exitSnapshot != null)
@@ -2182,6 +2193,11 @@ public partial class ManagedProbe : Control
         if (PlayState!=null)
         {
             ulong now=Time.GetTicksMsec();
+            if (now >= _nextLoadReport)
+            {
+                _nextLoadReport = now + 10000;
+                _bootLog.ReportPressure();
+            }
             bool slow=_lastPlayTick!=0 && now-_lastPlayTick>=700;
             bool exit = System.Threading.Interlocked.Exchange(ref _exitNotice, 0) != 0;
             if (exit && TrackRooms) _roomPolicy.RoomExited(now);
@@ -2282,7 +2298,8 @@ public partial class ManagedProbe : Control
                         string mode = DllModPairSelected ? "pair" : BaseLibSelected ? "base" : "off";
                         if (PortableSelection.Length != 0) mode += "+dll";
                         if (_textureMods.Count > 0) mode += "+textures";
-                        _frames = new FrameRecorder(mode, _bootLog.Play, BootFootprint, BootAvailable);
+                        _frames = new FrameRecorder(mode, _bootLog.Play, BootFootprint, BootAvailable,
+                            detail => _bootLog.Play("FRAME peak " + detail));
                     }
                     _bootLog.Write("MENU first observation returned");
                 }

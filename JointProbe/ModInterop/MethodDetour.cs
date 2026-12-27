@@ -80,6 +80,19 @@ internal sealed class MethodDetour : IDisposable
             open.ReturnType.ContainsGenericParameters || open.GetParameters().Any(p =>
                 p.ParameterType.ContainsGenericParameters && !p.ParameterType.IsGenericParameter))
             throw new NotSupportedException(Name(method) + " requires a simple generic body and by-value T.");
+        var (variable, getType) = GenericTokens(method);
+        var plan = new Dispatch(body.GetILAsByteArray()!, body.MaxStackSize, variable, getType, new());
+        _dispatch.Add(method.MetadataToken, plan);
+        return plan;
+    }
+
+    // The !!0 signature and Type.GetTypeFromHandle belong to the baseline,
+    // independent of the concrete struct used by a particular dispatch.
+    private (Module Module, int Variable, int Lookup)? _genericTokens;
+    private (int, int) GenericTokens(MethodInfo method)
+    {
+        if (_genericTokens is { } cached && cached.Module == method.Module)
+            return (cached.Variable, cached.Lookup);
         int variable = 0, getType = 0;
         for (int i = 1; i <= _baseline.GetTableRowCount(TableIndex.TypeSpec); i++)
         {
@@ -96,9 +109,8 @@ internal sealed class MethodDetour : IDisposable
             { getType = MetadataTokens.GetToken(h); break; }
         }
         if (variable == 0 || getType == 0) throw new NotSupportedException(Name(method) + " lacks runtime type tokens.");
-        var plan = new Dispatch(body.GetILAsByteArray()!, body.MaxStackSize, variable, getType, new());
-        _dispatch.Add(method.MetadataToken, plan);
-        return plan;
+        _genericTokens = (method.Module, variable, getType);
+        return (variable, getType);
     }
 
     /// <summary>Throws, naming the method, when <see cref="Redirect"/> cannot take it, so a caller can refuse it before an update.</summary>

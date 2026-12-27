@@ -67,11 +67,16 @@ internal sealed class HarmonyUpdates : IDisposable
             void Inspect(MethodBase? method)
             {
                 if (method == null || !seen.Add(method) || method.GetMethodBody()?.GetILAsByteArray() is not byte[] il) return;
+                var module = method.Module;
+                var typeArgs = method.DeclaringType is { IsGenericType: true } ownerType ? ownerType.GetGenericArguments() : null;
+                var methodArgs = method.IsGenericMethod ? method.GetGenericArguments() : null;
+                // Tokens are only interchangeable within this exact generic context.
+                var resolved = new HashSet<int>();
                 foreach (var token in MemberTokens(il))
                 {
                     MemberInfo? member;
-                    try { member = method.Module.ResolveMember(token, method.DeclaringType?.GetGenericArguments(),
-                        method.IsGenericMethod ? method.GetGenericArguments() : null); }
+                    if (!resolved.Add(token)) continue;
+                    try { member = module.ResolveMember(token, typeArgs, methodArgs); }
                     catch (ArgumentException) { continue; }
                     var owner = member?.DeclaringType;
                     if (owner == null) continue;

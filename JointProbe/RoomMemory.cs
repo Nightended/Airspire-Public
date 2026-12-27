@@ -34,6 +34,7 @@ public partial class ManagedProbe
     private void ResetRoomSession()
     {
         _roomPolicy.ResetRun();
+        DropWarmScenes("menu");
         _touchCount = 0;
         _room = null;
         Array.Clear(_previousRooms, 0, _previousRooms.Length);
@@ -82,6 +83,7 @@ public partial class ManagedProbe
 
     // Keep logical coordinates and input intact. Always derive the render
     // transform from the Window, never from a previous downscaled attachment.
+    private bool _scaledSurface;
     private void ApplyBudgetTarget(Window root)
     {
         _repairTarget = false;
@@ -91,13 +93,14 @@ public partial class ManagedProbe
         int x = Mathf.RoundToInt(visible.X), y = Mathf.RoundToInt(visible.Y);
         if (x < y || y < 540 || x > 4096) return;
         var (w, h) = RoomPolicy.RenderTarget(x, y, _lateTarget);
-        if (w == x) return;
+        if (w == x && !_scaledSurface) return;
         var rid = root.GetViewportRid();
         var canvas = stretch * root.GlobalCanvasTransform;
         try
         {
             RenderingServer.ViewportSetSize(rid, w, h);
             RenderingServer.ViewportSetGlobalCanvasTransform(rid, canvas.Scaled(new Vector2((float)w/x, (float)h/y)));
+            _scaledSurface = w != x;
             _bootLog.Milestone($"TARGET base={x}x{y} render={w}x{h}");
         }
         catch (Exception e)
@@ -142,7 +145,7 @@ public partial class ManagedProbe
     private IntPtr _relief;
     private string _boundary;
     private bool _floorZeroSeen;
-    private ulong _nextTrim;
+    private ulong _nextTrim, _nextQuietTrim;
 
     public void TrimModStartup()
     {
@@ -191,6 +194,7 @@ public partial class ManagedProbe
                 seen.Clear();
                 _floorZeroSeen = false;
             }
+            if (stage is "lobby" or "resume") ArmWarmScenes(Time.GetTicksMsec());
             if (!seen.Add(stage)) return;
             _bootLog.Milestone($"ROOM entry={stage} footprint={BootFootprint()} available={BootAvailable()} managed={GC.GetTotalMemory(false)}");
             if (stage is "menu" or "lobby" or "resume" or "peer" or "run" or "map")
@@ -215,6 +219,84 @@ public partial class ManagedProbe
         _bootLog.Milestone($"ROOM menu-demand available={available}");
         if (_roomPolicy.AtMenu(Time.GetTicksMsec(), DllCount, available)) RequestRoomCollection("menu");
         return true;
+    }
+
+    // Borrow only Godot cache references, never register assets in the game's
+    // eviction table or instantiate a scene. One outstanding request at most.
+    private static readonly string[] SharedScenes = {
+        "res://scenes/combat/creature.tscn", "res://scenes/combat/intent.tscn",
+        "res://scenes/combat/power.tscn", "res://scenes/combat/multiplayer_player_intent.tscn",
+        "res://scenes/vfx/ui_flash_vfx.tscn", "res://scenes/rooms/combat_room.tscn"
+    };
+    private readonly Resource[] _warmPins = new Resource[SharedScenes.Length];
+    private string _warmPending;
+    private int _warmIndex, _warmHits;
+    private ulong _warmUntil, _warmRetry, _warmBlocked, _warmExpiry;
+    private long _warmBaseline = -1;
+    private bool _warmFailed;
+
+    private void ArmWarmScenes(ulong now)
+    {
+        if (!_constrained || BootMemoryWarning || !StagedPreload || _warmFailed || _warmExpiry != 0 ||
+            _warmPending != null || now < _warmBlocked || _textureMods.Count != 0) return;
+        _warmUntil = now + 3500;
+        _warmExpiry = now + 45000;
+        _warmRetry = now + 250;
+        _warmBaseline = BootAvailable();
+    }
+
+    private void DropWarmScenes(string reason)
+    {
+        if (_warmExpiry == 0) return;
+        Array.Clear(_warmPins, 0, _warmPins.Length);
+        _bootLog.Play($"WARM room reason={reason} attempted={_warmIndex} retained={_warmHits} available={BootAvailable()}");
+        _warmIndex = _warmHits = 0;
+        _warmUntil = _warmExpiry = 0;
+        _warmBlocked = Time.GetTicksMsec() + 10000;
+    }
+
+    private void PumpWarmScenes(ulong now)
+    {
+        if (_warmFailed || (_warmExpiry == 0 && _warmPending == null) || now < _warmRetry) return;
+        _warmRetry = now + 100;
+        try
+        {
+            long free = BootAvailable();
+            if (free < 288 * RoomPolicy.MiB || now >= _warmExpiry ||
+                (_warmBaseline >= 0 && _warmBaseline - free >= 24 * RoomPolicy.MiB)) DropWarmScenes("release");
+            if (_warmPending != null)
+            {
+                var state = ResourceLoader.LoadThreadedGetStatus(_warmPending);
+                if (state == ResourceLoader.ThreadLoadStatus.InProgress) return;
+                string path = _warmPending;
+                _warmPending = null;
+                if (state == ResourceLoader.ThreadLoadStatus.InvalidResource) return;
+                var resource = ResourceLoader.LoadThreadedGet(path);
+                if (_warmExpiry != 0 && resource is PackedScene &&
+                    RoomPolicy.MayWarm(free, _warmBaseline, now, _warmBlocked))
+                    _warmPins[_warmHits++] = resource;
+                return;
+            }
+            if (_warmUntil == 0) { _warmRetry = now + 400; return; }
+            if (!RoomPolicy.MayWarm(free, _warmBaseline, now, _warmBlocked) ||
+                _warmIndex == SharedScenes.Length || now >= _warmUntil || _changing || _inCombat)
+            {
+                _warmUntil = 0;
+                _bootLog.Play($"WARM room reason=done attempted={_warmIndex} retained={_warmHits} available={free}");
+                return;
+            }
+            if (_touchCount != 0 || now < _lastInteraction + 200) return;
+            string next = SharedScenes[_warmIndex++];
+            if (ResourceLoader.HasCached(next) || !ResourceLoader.Exists(next)) return;
+            if (ResourceLoader.LoadThreadedRequest(next, "PackedScene", false, ResourceLoader.CacheMode.Reuse) == Error.Ok)
+                _warmPending = next;
+        }
+        catch (Exception error)
+        {
+            _warmFailed = true;
+            DropWarmScenes("error");
+            _bootLog.Play("WARM room disabled " + error.GetType().Name);
+        }
     }
 
     public bool TrackRooms => !_roomFailed && !_suspended &&
@@ -333,14 +415,22 @@ public partial class ManagedProbe
         bool untouched = _touchCount == 0 && now >= _lastInteraction + 150;
         // Latch the lower target until returning to the menu. Never allocate a
         // replacement surface during an attack or in the last few MiB.
-        if (_budgetRender && !_lateTarget && (mapIdle || idleEvent || emptyIdle) &&
-            RoomPolicy.SmallerTarget(act, available))
+        if (untouched && mapIdle && !changing) ArmWarmScenes(now);
+        if (_budgetRender && !_lateTarget && untouched && !changing &&
+            _roomPolicy.ScaleDown(act, available, mapIdle || idleEvent || emptyIdle, playerIdle))
         {
+            _bootLog.Milestone($"TARGET reduce floor={floor} slow={_roomPolicy.SlowCombat} available={available}");
             _lateTarget = true;
             QueueTargetRepair();
         }
         string between = multi && !collect ?
             _roomPolicy.BetweenRooms(now, available, heap, emptyIdle, mapIdle && untouched) : null;
+        if (_constrained && untouched && (emptyIdle || mapIdle || idleEvent) && !collect && between == null &&
+            available >= 0 && available < 256 * RoomPolicy.MiB && now >= _nextTrim && now >= _nextQuietTrim)
+        {
+            TrimIdlePages("quiet", 256);
+            _nextQuietTrim = now + 15000;
+        }
         if (collect || between != null)
         {
             _boundary = null;

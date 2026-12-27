@@ -623,7 +623,9 @@ internal sealed class DllModLaunch
         }
         _delayValidation = fastStartup;
         var extras = _modules.Where(m => m.Id is not ("BaseLib" or "QuickRestart")).ToArray();
-        bool known = extras.All(m => PortableStartup.Audited(m.Id, m.Image));
+        var audited = _modules.Select(m => m.Id is "BaseLib" or "QuickRestart" ||
+            PortableStartup.Audited(m.Id, m.Image)).ToArray();
+        bool known = audited.All(value => value);
         bool filtered = fastStartup && (known || extras.All(m => PortableStartup.SavedScanAllowed(m.Id, m.Image)));
         // Only the observed JmcModLib / QuickSL PatchAll loops. LAN Connect
         // installs its packet and generic handlers outside these scopes.
@@ -632,7 +634,7 @@ internal sealed class DllModLaunch
             if (_modules[i].Rule is "scene" or "models") _updates.FactoryPhase(assemblies[i], _modules[i].Rule);
         _updates.WatchProcessors(game, assemblies.Where((_, i) =>
             _modules[i].Id is not ("BaseLib" or "QuickRestart") &&
-            (_modules[i].Rule is "models" or "scene" || !PortableStartup.Audited(_modules[i].Id, _modules[i].Image))),
+            (_modules[i].Rule is "models" or "scene" || !audited[i])),
             fastStartup, () => FinishSavedScan(log), grouped);
         if (fastStartup && _sceneRuns != null) _updates.SceneRuns = _sceneRuns;
         _expectSettings = known && extras.Any(m => m.Id == "BonModConfig");

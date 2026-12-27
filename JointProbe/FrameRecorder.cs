@@ -1,3 +1,4 @@
+#nullable enable
 using System;
 
 // Measure actual process-frame intervals, not Godot's smoothed delta.
@@ -11,10 +12,15 @@ internal sealed class FrameRecorder
     private readonly Action<string> log;
     private readonly Func<long> footprint, available;
     private bool inCombat, started;
-    private long allocated;
+    private long allocated, priorAllocation, peakAllocation;
+    private int peakFloor;
+    private bool peakCombat;
+    private int peakUs, priorGen0, peakGc;
+    private readonly Action<string>? spike;
 
-    internal FrameRecorder(string mode, Action<string> log, Func<long> footprint, Func<long> available)
+    internal FrameRecorder(string mode, Action<string> log, Func<long> footprint, Func<long> available, Action<string>? spike = null)
     {
+        this.spike = spike;
         this.mode = mode;
         this.log = log;
         this.footprint = footprint;
@@ -33,17 +39,33 @@ internal sealed class FrameRecorder
         start = last = now;
         count = slow = 0;
         inCombat = combat;
-        allocated = GC.GetAllocatedBytesForCurrentThread();
-        g0 = GC.CollectionCount(0);
+        peakUs = 0;
+        allocated = priorAllocation = GC.GetAllocatedBytesForCurrentThread();
+        g0 = priorGen0 = GC.CollectionCount(0);
         g1 = GC.CollectionCount(1);
         g2 = GC.CollectionCount(2);
     }
 
-    internal void Tick(ulong now, bool combat)
+    internal void Tick(ulong now, bool combat, int floor = -1)
     {
         if (!started || now < last) { Begin(now, combat); return; }
         if (now == last) return;
         int us = (int)Math.Min((ulong)int.MaxValue, now - last);
+        if (spike != null)
+        {
+            long bytes = GC.GetAllocatedBytesForCurrentThread();
+            int gen0 = GC.CollectionCount(0);
+            if (us > peakUs)
+            {
+                peakUs = us;
+                peakFloor = floor;
+                peakCombat = combat;
+                peakAllocation = Math.Max(0, bytes - priorAllocation);
+                peakGc = gen0 - priorGen0;
+            }
+            priorAllocation = bytes;
+            priorGen0 = gen0;
+        }
         samples[count++] = us;
         if (us >= 50000) slow++;
         last = now;
@@ -54,6 +76,8 @@ internal sealed class FrameRecorder
 
     private void Publish()
     {
+        if (peakUs >= 250000)
+            spike?.Invoke($"floor={peakFloor} combat={peakCombat} us={peakUs} mainBytes={peakAllocation} gc0={peakGc}");
         Array.Sort(samples, 0, count);
         int p95 = samples[(count * 95 - 1) / 100], p99 = samples[(count * 99 - 1) / 100];
         int gen0 = GC.CollectionCount(0) - g0, gen1 = GC.CollectionCount(1) - g1, gen2 = GC.CollectionCount(2) - g2;

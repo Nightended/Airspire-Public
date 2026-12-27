@@ -100,10 +100,21 @@ internal static class InputTests
             RoomPolicy.RenderTarget(1920,1080) != (1440,810) ||
             RoomPolicy.RenderTarget(1280,720) != (1280,720)) throw new Exception("Render budget");
         if (RoomPolicy.TextureBytes(ulong.MaxValue) != -1 || RoomPolicy.TextureBytes(1024) != 1024 ||
-            RoomPolicy.SmallerTarget(1, 90*mb) || RoomPolicy.SmallerTarget(2, 20*mb) ||
-            !RoomPolicy.SmallerTarget(2, 140*mb) || RoomPolicy.SmallerTarget(2, 240*mb) ||
+            policy.ScaleDown(1, 90*mb, true, false) || policy.ScaleDown(2, 20*mb, true, false) ||
+            !policy.ScaleDown(2, 310*mb, true, false) || policy.ScaleDown(2, 384*mb, true, false) ||
             RoomPolicy.RenderTarget(1920,1080,true) != (1152,648))
             throw new Exception("Late act render guard");
+        var adaptive = new RoomPolicy();
+        for (ulong i = 1; i <= 130; i++) adaptive.Frame(i*34000, true);
+        adaptive.Frame(16000000, true);
+        if (adaptive.SlowCombat || adaptive.ScaleDown(2, 300*mb, false, false)) throw new Exception("Transient slowdown");
+        for (ulong i = 1; i <= 60; i++) adaptive.Frame(16000000+i*75000, true);
+        if (!adaptive.ScaleDown(1, 450*mb, false, true) || adaptive.ScaleDown(1, 450*mb, false, false) ||
+            adaptive.ScaleDown(2, -1, true, true)) throw new Exception("Idle scale decision");
+        adaptive.ResetRun();
+        if (adaptive.SlowCombat || !RoomPolicy.MayWarm(400*mb,-1,50,50) ||
+            RoomPolicy.MayWarm(400*mb,424*mb,50,50) || RoomPolicy.MayWarm(500*mb,-1,49,50) ||
+            RoomPolicy.MayWarm(-1,-1,50,50)) throw new Exception("Warm budget or reset");
         var travel = new RoomPolicy();
         travel.Observe(100, 112*mb, 126*mb, 2, true, false, false);
         travel.RoomExited(4000);
@@ -590,13 +601,27 @@ internal static class InputTests
         if (frames.Count != 2 || !frames[0].Contains("fps=20.0 p95Us=50000 p99Us=50000 maxUs=50000 slow50=100") ||
             !frames[1].Contains("combat=False frames=1 elapsedUs=40000 fps=25.0"))
             throw new Exception("Incorrect frame window or background time counted");
+        var peaks = new List<string>();
+        var probe = new FrameRecorder("off", _ => { }, () => 0, () => 0, peaks.Add);
+        probe.Tick(1, true, 34);
+        probe.Tick(250001, true, 35);
+        probe.Tick(260001, false, 36);
+        probe.Suspend();
+        if (peaks.Count != 1 || !peaks[0].StartsWith("floor=35 combat=True us=250000 mainBytes="))
+            throw new Exception("Incorrect long-frame attribution");
+        bootText += stamp + "FRAME peak " + peaks[0] + "\n" +
+            stamp + "FRAME peak " + peaks[0] + " PRIVATE\n" +
+            stamp + "LOAD misses=8 packetGrowth=3\n" +
+            stamp + "LAN reserve=replay bytes=32768\n" +
+            stamp + "WARM room reason=done attempted=4 retained=3 available=500000000\n";
         bootText += stamp + frames[0] + "\n" + stamp + frames[0] + " PRIVATE\n";
         bootText += stamp + "ROOM phase=entered seq=1 floor=8 pressure=2 footprint=900 available=100 managed=30 delta=-40 managedDelta=5 priorAlive8=1 major=2 nodes=8 orphans=0 resources=10 textureBytes=9\n" +
             stamp + "VFX spark stored=3 reused=1\n" +
             stamp + "PATCH BaseLib.SceneConversion mainCalls=4 totalUs=400 maxUs=200\n" +
             stamp + "ROOM phase=PRIVATE\n" + stamp + frames[0].Split(" mainAllocated=")[0] + "\n";
         File.WriteAllText(boot, bootText);
-        if (!DiagnosticZip.Preview(folder, 5).Contains("fps=20.0") || DiagnosticZip.Preview(folder, 0).Contains("PRIVATE") ||
+        if (!DiagnosticZip.Preview(folder, 5).Contains("framePeak floor=35 combat=True") ||
+            !DiagnosticZip.Preview(folder, 5).Contains("fps=20.0") || DiagnosticZip.Preview(folder, 0).Contains("PRIVATE") ||
             !DiagnosticZip.Preview(folder, 1).Contains("queue") || !DiagnosticZip.Preview(folder, 2).Contains("harmony phase=verified"))
             throw new Exception("Unexpected diagnostic preview");
         bootText += stamp + "ROOM request=combat act=2 floor=33 available=100 managed=200 forced=True us=34\n" +
@@ -657,6 +682,10 @@ internal static class InputTests
                 !report.Contains("modPreflight\txml=verified inferred=4 overrides=0") ||
                 !report.Contains("wrappers\tunresolved=0 sceneSaved=8 rollbackOwners=0") ||
                 !report.Contains("packets\tmethods=6 updates=1") || !report.Contains("target=submenu") ||
+                !report.Contains("loadPressure\tmisses=8 packetGrowth=3") ||
+                !report.Contains("framePeak\tfloor=35 combat=True us=250000") ||
+                !report.Contains("reserve\twriter=replay bytes=32768") ||
+                !report.Contains("roomWarm\treason=done attempted=4 retained=3") ||
                 !report.Contains("mainAllocated=") || !report.Contains("room\tphase=entered seq=1") ||
                 !report.Contains("sparks\tstored=3 reused=1") || !report.Contains("scenePatch\tmainCalls=4") ||
                 !report.Contains("queue\tphase=active id=1 waiting=2") ||

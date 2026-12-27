@@ -434,6 +434,40 @@ internal static partial class CodeProbe
         private Snapshot previous;
         private string? text;
 
+        // Only the per-run replay and checksum scratch writers. Never resize a
+        // live transport buffer or share packet bytes between writers.
+        private readonly WeakReference?[] reserved = new WeakReference?[2];
+        private bool skipReserve;
+        private void Reserve(object run, int index)
+        {
+            if (skipReserve) return;
+            try
+            {
+                var owner = Get(run, index == 0 ? "CombatReplayWriter" : "ChecksumTracker");
+                if (owner == null || ReferenceEquals(reserved[index]?.Target, owner) ||
+                    Get(owner, "IsEnabled") is not true ||
+                    (index == 0 && Get(owner, "IsRecordingReplay") is not true)) return;
+                const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Public;
+                var writer = owner.GetType().GetField(index == 0 ? "_writer" : "_packetWriter", flags)?.GetValue(owner);
+                if (writer == null) return;
+                reserved[index] = new WeakReference(owner);
+                var type = writer.GetType();
+                if (type.Assembly != game || type.FullName != "MegaCrit.Sts2.Core.Multiplayer.Serialization.PacketWriter" ||
+                    Get(writer, "BitPosition") is not 0 || Get(writer, "Buffer") is not byte[] { Length: 1024 }) return;
+                var grow = type.GetMethod("ResizeBufferIfNecessary", flags, null, new[] { typeof(int) }, null);
+                if (grow?.ReturnType != typeof(void)) return;
+                // The stock method doubles at equality and takes a bit count.
+                grow.Invoke(writer, new object[] { (32 * 1024 - 1) * 8 });
+                if (Get(writer, "Buffer") is byte[] { Length: 32768 })
+                    parent.LogPreload(index == 0 ? "LAN reserve=replay bytes=32768" : "LAN reserve=checksum bytes=32768");
+            }
+            catch (Exception e)
+            {
+                skipReserve = true;
+                parent.LogPreload("LAN reserve skipped " + e.GetType().Name);
+            }
+        }
+
         internal string Read()
         {
             var run = Instance("Runs.RunManager");
@@ -484,6 +518,12 @@ internal static partial class CodeProbe
                         sample.QueuePaused == false && sample.Mode == "Play" && count >= 0 &&
                         Get(combat,"IsOverOrEnding") is false && Get(hand,"IsInCardSelection") is false &&
                         Get(Get(Instance("Nodes.NGame"),"Transition"),"InTransition") is false;
+                    if (parent.GuardRoomShaders && run != null && state != null &&
+                        changing == false && (player || (idle && mapIdle)))
+                    {
+                        Reserve(run, 0);
+                        Reserve(run, 1);
+                    }
                     parent.SampleRoom(room, floor ?? -1, changing == true, transition,
                         idle && room == null && changing == false, idle && changing == false &&
                         room?.GetType().FullName == "MegaCrit.Sts2.Core.Rooms.EventRoom",

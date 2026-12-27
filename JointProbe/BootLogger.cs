@@ -92,7 +92,14 @@ public partial class BootLogger : Logger
         catch (System.Exception) { }
     }
 
-    private int _networkLines;
+    private int _networkLines, _packetGrowth, _missCount;
+    public void ReportPressure()
+    {
+        int packets = Interlocked.Exchange(ref _packetGrowth, 0);
+        int misses = Interlocked.Exchange(ref _missCount, 0);
+        if (packets != 0 || misses != 0)
+            Play($"LOAD misses={misses} packetGrowth={packets}");
+    }
     private bool CaptureNetwork(string message)
     {
         string kind = DiagnosticZip.NetworkEvent(message);
@@ -120,8 +127,13 @@ public partial class BootLogger : Logger
             WriteQuit(message.TrimEnd());
             return;
         }
+        if (!error && !message.Contains("[ERROR]") && message.Contains("[WARN] Warning: Packet writer is growing from "))
+        {
+            if (Interlocked.Increment(ref _packetGrowth) > 1) return;
+        }
         if (message.Contains("Asset not cached: res://") && message.Length<512)
         {
+            int misses = Interlocked.Increment(ref _missCount);
             string detail=message.Trim();
             Volatile.Write(ref _recentAssetMiss,new AssetMiss(detail,System.Environment.TickCount64));
             if (message.Contains("Asset not cached: res://scenes/"))
@@ -133,6 +145,9 @@ public partial class BootLogger : Logger
                     return;
                 }
             }
+            // Preserve the most recent miss for long-frame diagnostics. Limit
+            // synchronous file opens during a burst of on-demand scene loads.
+            if (misses > 3 && !error && !message.Contains("[ERROR]")) return;
         }
         // A fixed label is sufficient here. Never copy localization paths or Mod text.
         if (!_startupIndexReady && message.Contains("ModelIdSerializationCache initialized.", System.StringComparison.Ordinal))

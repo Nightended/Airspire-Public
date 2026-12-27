@@ -51,13 +51,17 @@ internal static class DiagnosticZip
         ("allocation", new(@"^ROOM allocation act=(\d+) floor=(-?\d+) ms=(\d+) main=(\d+) observer=(\d+)$"), "act floor ms main observer"),
         ("gcRequest", new(@"^ROOM request=(menu|transition|cleanup|exit|map|combat|event|lobby|resume|peer|run|floor0) act=(-?\d+) floor=(-?\d+) available=(-?\d+) managed=(\d+) forced=(True|False) us=(\d+)$"), "reason act floor available managed forced us"),
         ("gcResult", new(@"^ROOM recovery=(menu|transition|cleanup|exit|map|combat|event|lobby|resume|peer|run|floor0) act=(-?\d+) floor=(-?\d+) majorDelta=(-?\d+) heapDelta=(-?\d+) availableDelta=(-?\d+)$"), "reason act floor majorDelta heapDelta availableDelta"),
-        ("trim", new(@"^ROOM trim=(mods|menu|lobby|resume|peer|run|floor0|map|event|exit|transition|cleanup) before=(-?\d+) after=(-?\d+) available=(-?\d+) remaining=(-?\d+) reported=(-?\d+) us=(\d+)$"), "stage before after available remaining reported us"),
+        ("trim", new(@"^ROOM trim=(mods|menu|lobby|resume|peer|run|floor0|map|event|exit|transition|cleanup|quiet) before=(-?\d+) after=(-?\d+) available=(-?\d+) remaining=(-?\d+) reported=(-?\d+) us=(\d+)$"), "stage before after available remaining reported us"),
         ("menuPressure", new(@"^ROOM menu-demand available=(\d+)$"), "availableBytes"),
         ("runtime", new(@"^RUNTIME phase=(start|prepared|menu) version=([0-9]+\.[0-9]+\.[0-9]+) compiled=(True|False) updates=(True|False) mods=(\d+) ms=(\d+) managed=(\d+) footprint=(-?\d+) available=(-?\d+)$"),
             "phase version compiled updates mods elapsedMs managedBytes footprintBytes availableBytes"),
         ("startup", new(@"^STARTUP (locale|index-ready)$"), "phase"),
         ("harmony", new(@"^DLL MOD phase=(registered|scripts-staged|scripts-ready|metadata-ready|saved-scan|scene-instantiated|root-added|tree-ready|pre-menu|models-ready|verified|batch-start|batch-flush|batch-end|generating|initialized|registration-failed) ms=([0-9]+) generated=([0-9]+) generatedBytes=([0-9]+) pending=([0-9]+) redirects=([0-9]+) updates=([0-9]+) deltaBytes=([0-9]+) managedBytes=([0-9]+) footprintBytes=(-?[0-9]+) availableBytes=(-?[0-9]+)$"),
             "phase elapsedMs generated generatedBytes pending redirects updates deltaBytes managedBytes footprintBytes availableBytes"),
+        ("loadPressure", new(@"^LOAD misses=(\d+) packetGrowth=(\d+)$"), "misses packetGrowth"),
+        ("reserve", new(@"^LAN reserve=(replay|checksum) bytes=(32768)$"), "writer bytes"),
+        ("framePeak", new(@"^FRAME peak floor=(-?\d+) combat=(True|False) us=(\d+) mainBytes=(\d+) gc0=(\d+)$"), "floor combat us mainBytes gc0"),
+        ("roomWarm", new(@"^WARM room reason=(done|warning|menu|release|error) attempted=(\d+) retained=(\d+) available=(-?\d+)$"), "reason attempted retained available"),
         ("frames", new(@"^PERF mode=((?:pair|base|off)(?:\+dll)?(?:\+textures)?) combat=(True|False) frames=(\d+) elapsedUs=(\d+) fps=(\d+\.\d) p95Us=(\d+) p99Us=(\d+) maxUs=(\d+) slow50=(\d+) gc=(\d+),(\d+),(\d+) managed=(\d+) footprint=(-?\d+) available=(-?\d+)(?: mainAllocated=(\d+))?$"),
             "mode combat frames elapsedUs fps p95Us p99Us maxUs slow50 gc0 gc1 gc2 managedBytes footprintBytes availableBytes mainAllocated"),
         ("room", new(@"^ROOM phase=(entered|leaving|transition|pressure|settled|before-gc|before-cleanup|after-cleanup|completed) seq=(\d+) floor=(-?\d+) pressure=([0-4]) footprint=(-?\d+) available=(-?\d+) managed=(\d+) delta=(-?\d+) managedDelta=(-?\d+) priorAlive8=([0-8]) major=(\d+) nodes=(\d+) orphans=(-?\d+) resources=(-?\d+) textureBytes=(-?\d+)$"),
@@ -107,7 +111,7 @@ internal static class DiagnosticZip
             var message = line[(space + 1)..];
             foreach (var (name, pattern, fields) in BootPatterns)
             {
-                if (filter == 5 && name is not ("allocation" or "gcRequest" or "gcResult" or "fontUse" or "font" or "targetSize" or "entry" or "trim" or "menuPressure" or "frames" or "room" or "collection" or "cards" or "sparks" or "scenePatch" or "map" or "interrupted")) continue;
+                if (filter == 5 && name is not ("allocation" or "gcRequest" or "gcResult" or "fontUse" or "font" or "targetSize" or "entry" or "trim" or "menuPressure" or "loadPressure" or "reserve" or "roomWarm" or "framePeak" or "frames" or "room" or "collection" or "cards" or "sparks" or "scenePatch" or "map" or "interrupted")) continue;
                 if (filter == 4 && name is not ("runtime" or "launch" or "timing" or "verify" or "mount" or "firstDraw" or "power")) continue;
                 if (filter == 1 && name is not ("overlay" or "mount" or "queue" or "queueIdle" or "warmBatch" or "warmCache")) continue;
                 if (filter == 2 && name is not ("network" or "release" or "runtime" or "harmony" or "mods" or "textures" or "restart" or "patchAccess" or "modPreflight" or "wrappers" or "packets")) continue;
