@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata;
@@ -17,7 +18,7 @@ internal static partial class DllModAudit
     private static readonly Regex PortableFile = new(@"\Adll-([A-Za-z0-9_][A-Za-z0-9_.-]{0,62})-([A-F0-9]{64})\.zip\z");
     private static readonly Version GameApi = Version.Parse(InputCheck.GameVersion[1..]);
     private sealed record Package(Manifest Info, byte[] Json, byte[] Image, byte[] Pack, string[] Paths,
-        Version BinaryVersion, Dictionary<string, Version> References);
+        Version BinaryVersion, Dictionary<string, Version> References, Dictionary<string, byte[]> Sidecars);
 
     internal static bool IsPortable(string name) => PortableFile.IsMatch(name);
     internal static string PortableId(string name) => PortableFile.Match(name).Groups[1].Value;
@@ -48,23 +49,81 @@ internal static partial class DllModAudit
         finally { File.Delete(pending); }
     }
 
+    private static bool SafePackagePath(string path)
+    {
+        string[] parts = path.Split('/');
+        return parts.Length <= 12 && parts.All(part => part.Length is > 0 and <= 128 &&
+            part == part.Trim() && !part.EndsWith('.') && part.IsNormalized() &&
+            !part.Any(c => char.IsControl(c) || "\\:*?\"<>|".Contains(c)) &&
+            !Regex.IsMatch(part, @"\A(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\.|\z)",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
+    }
+
+    private static string CanonicalField(string key) => key switch
+    {
+        "Id" or "mod_id" or "modId" => "id",
+        "version" or "Version" or "mod_version" => "version",
+        "hasDll" or "HasDll" => "has_dll",
+        "hasPck" or "HasPck" => "has_pck",
+        "pckName" or "PckName" => "pck_name",
+        "minGameVersion" => "min_game_version",
+        "maxGameVersion" => "max_game_version",
+        "affectsGameplay" => "affects_gameplay",
+        "display_name" => "name",
+        _ => key
+    };
+
+    // An unrelated settings JSON may contain an id. Require a payload declaration.
+    private static (ZipArchiveEntry Entry, byte[] Json) FindManifest(IEnumerable<ZipArchiveEntry> files)
+    {
+        var found = new List<(ZipArchiveEntry Entry, byte[] Json)>();
+        foreach (var file in files)
+        {
+            if (!file.Name.EndsWith(".json", StringComparison.OrdinalIgnoreCase) || file.Length is 0 or > 16384) continue;
+            var data = ReadManifest(file);
+            JsonDocument doc;
+            try { doc = JsonDocument.Parse(data); }
+            catch (JsonException) { continue; }
+            using (doc)
+            {
+                var value = doc.RootElement;
+                if (value.ValueKind != JsonValueKind.Object) continue;
+                var fields = value.EnumerateObject().Select(x => CanonicalField(x.Name)).ToArray();
+                if (!fields.Contains("id") || !(fields.Contains("has_dll") || fields.Contains("has_pck"))) continue;
+                using var output = new MemoryStream();
+                using (var writer = new Utf8JsonWriter(output))
+                {
+                    writer.WriteStartObject();
+                    foreach (var prop in value.EnumerateObject())
+                    {
+                        writer.WritePropertyName(CanonicalField(prop.Name));
+                        prop.Value.WriteTo(writer);
+                    }
+                    writer.WriteEndObject();
+                }
+                found.Add((file, output.ToArray()));
+            }
+        }
+        if (found.Count == 0) throw new InvalidDataException("No Mod manifest with id and has_dll found.");
+        if (found.Count > 1) throw new InvalidDataException("Multiple Mod manifests: " +
+            string.Join(", ", found.Take(6).Select(candidate => candidate.Entry.FullName)));
+        return found[0];
+    }
+
     private static Package ReadPortable(Stream input, bool arm64)
     {
         using var zip = LocalMods.OpenArchive(input);
-        var entries = ReadEntries(zip);
-        var jsons = entries.Values.Where(x => x.FullName.EndsWith(".json", StringComparison.OrdinalIgnoreCase)).ToArray();
-        if (jsons.Length != 1) throw new InvalidDataException("Choose one Mod per ZIP (JSON + DLL, optional PCK).");
-        var entry = jsons[0];
-        string id = Path.GetFileNameWithoutExtension(entry.FullName);
-        if (!Regex.IsMatch(id, @"\A[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}\z") || id.EndsWith('.') ||
+        var entries = ReadEntries(zip, portable: true);
+        var (entry, json) = FindManifest(entries.Values);
+        using var doc = JsonDocument.Parse(json);
+        string id = Value(doc.RootElement, "id");
+        if (!Regex.IsMatch(id, @"\A[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}\z") || !SafePackagePath(id) ||
             Regex.IsMatch(id, @"\A(BaseLib|QuickRestart|quickRestart2|sts2|0Harmony|HarmonyLib|GodotSharp|Airspire.*|mscorlib|netstandard|(?:System|Microsoft|MonoMod)(?:\..*)?)\z",
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
             throw new InvalidDataException("Invalid or reserved DLL id: " + id);
-        string prefix = entry.FullName[..^5];
-        var json = ReadManifest(entry);
+        string folder = entry.FullName[..^entry.Name.Length];
         using var config = new MemoryStream(json, false);
         var info = Parse(config, id);
-        using var doc = JsonDocument.Parse(json);
         var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var field in doc.RootElement.EnumerateObject())
             if (!keys.Add(field.Name) || field.Name is not ("id" or "name" or "author" or "version" or "description" or
@@ -85,15 +144,39 @@ internal static partial class DllModAudit
                         throw new InvalidDataException("Invalid DLL dependency field: " + field.Name);
             }
         }
-        if (doc.RootElement.TryGetProperty("pck_name", out var pckName) &&
-            (pckName.ValueKind != JsonValueKind.String || pckName.GetString() != id))
-            throw new InvalidDataException("Mismatched PCK name.");
+        string packName = id;
+        if (doc.RootElement.TryGetProperty("pck_name", out var pckName))
+        {
+            packName = Value(doc.RootElement, "pck_name");
+            if (!SafePackagePath(packName) || packName.Contains('/'))
+                throw new InvalidDataException("Invalid PCK name.");
+        }
         if ((info.MinGame != null && CompareVersion(GameApi, info.MinGame) < 0) ||
             (info.MaxGame != null && CompareVersion(GameApi, info.MaxGame) > 0))
             throw new InvalidDataException(id + " requires a different game version.");
-        if (!entries.TryGetValue(prefix + ".dll", out var binary) || entries.Count != (info.NeedsPack ? 3 : 2) ||
-            info.NeedsPack != entries.ContainsKey(prefix + ".pck"))
-            throw new InvalidDataException(id + ": expected matching JSON, DLL and declared PCK only.");
+        if (!entries.TryGetValue(folder + id + ".dll", out var binary))
+            throw new InvalidDataException(id + ": missing matching DLL.");
+        entries.TryGetValue(folder + packName + ".pck", out var packEntry);
+        if (info.NeedsPack != (packEntry != null))
+            throw new InvalidDataException(id + ": PCK declaration mismatch.");
+        var sidecars = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        long sidecarBytes = 0;
+        foreach (var file in entries.Values)
+        {
+            if (file == entry || file == binary || file == packEntry) continue;
+            if (!file.FullName.StartsWith(folder, StringComparison.Ordinal))
+                throw new InvalidDataException("Unowned file outside Mod folder: " + file.FullName);
+            string path = file.FullName[folder.Length..];
+            string top = path.Split('/')[0];
+            if (new[] { ".json", ".dll", ".pck" }.Any(ext => top.Equals(id + ext, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidDataException("Conflicting Mod file: " + path);
+            if (Path.GetExtension(path).ToLowerInvariant() is not
+                ("" or ".json" or ".txt" or ".md" or ".ini" or ".cfg" or ".toml" or ".yaml" or ".yml" or
+                ".xml" or ".csv" or ".png" or ".webp" or ".jpg" or ".jpeg" or ".ogg" or ".wav" or ".translation"))
+                throw new InvalidDataException("Unsupported Mod file: " + path);
+            if ((sidecarBytes += file.Length) > 16 << 20) throw new InvalidDataException("Mod data exceeds 16 MiB.");
+            sidecars.Add(path, file.Length == 0 ? Array.Empty<byte>() : Read(file, 16 << 20));
+        }
         var image = Read(binary, 12 << 20);
         using var pe = new PEReader(new MemoryStream(image, false));
         var headers = pe.PEHeaders;
@@ -127,9 +210,9 @@ internal static partial class DllModAudit
         foreach (var reference in references)
             if (reference.Key.StartsWith("System.", StringComparison.Ordinal) && reference.Value.Major > 9)
                 throw new InvalidDataException(id + ": requires newer .NET.");
-        var (pack, paths) = info.NeedsPack ? ReadPairPack(Read(entries[prefix + ".pck"], LocalMods.MaxArchive))
+        var (pack, paths) = info.NeedsPack ? ReadPairPack(Read(packEntry!, LocalMods.MaxArchive))
             : (Array.Empty<byte>(), Array.Empty<string>());
-        return new Package(info, json, image, pack, paths, md.GetAssemblyDefinition().Version, references);
+        return new Package(info, json, image, pack, paths, md.GetAssemblyDefinition().Version, references, sidecars);
     }
 
     internal static RuntimeModule[] ResolvePortable(string root, string[] names, bool baseLib, bool quick,
@@ -151,7 +234,7 @@ internal static partial class DllModAudit
             string id = item.Info.Id;
             if (id != match.Groups[1].Value || !packages.TryAdd(id, item) || game?.Keys.Contains(id, StringComparer.OrdinalIgnoreCase) == true)
                 throw new InvalidDataException("Duplicate or conflicting DLL: " + id);
-            if ((total += item.Image.Length + item.Pack.Length) > LocalMods.MaxArchive)
+            if ((total += item.Image.Length + item.Pack.Length + item.Sidecars.Values.Sum(data => data.Length)) > LocalMods.MaxArchive)
                 throw new InvalidDataException("Combined DLL Mod limit: 64 MiB.");
         }
         var versions = new Dictionary<string, Version>(StringComparer.Ordinal);
@@ -181,7 +264,7 @@ internal static partial class DllModAudit
             }
             visiting.Remove(info.Id);
             versions.Add(info.Id, info.Version);
-            order.Add(new RuntimeModule(info.Id, package.Json, package.Image, package.Pack, package.Paths));
+            order.Add(new RuntimeModule(info.Id, package.Json, package.Image, package.Pack, package.Paths, package.Sidecars));
         }
         foreach (var item in packages.Values) Visit(item);
         return order.ToArray();

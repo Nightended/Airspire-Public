@@ -129,6 +129,37 @@ internal static class InputTests
             catch (InvalidDataException) { return; }
             throw new Exception("Invalid DLL package or dependency accepted");
         }
+        var sample = Install("Sample");
+        string source = Path.Combine(root, "Sample.zip");
+        string variant = Path.Combine(root, "variant.zip");
+        void Variant(params string[] paths)
+        {
+            File.Copy(source, variant, true);
+            using var zip = ZipFile.Open(variant, ZipArchiveMode.Update);
+            zip.GetEntry("Sample/Sample.json")!.Delete();
+            void Add(string path, string value)
+            {
+                using var writer = new StreamWriter(zip.CreateEntry(path).Open());
+                writer.Write(value);
+            }
+            const string manifest = "{\"id\":\"Sample\",\"version\":\"1.0\",\"hasDll\":true,\"hasPck\":false}";
+            Add("Sample/manifest.json", manifest);
+            foreach (string path in paths) Add(path, path.EndsWith("other.json") ? manifest : "{\"id\":\"setting\"}");
+        }
+        Variant("Sample/BUILD_INFO.json", "Sample/config/en/menu.json", "Sample/LICENSE", "Sample/defaults.json");
+        DllModAudit.InstallPortable(root, variant);
+        var alternate = DllModAudit.PortableInstalled(root).Single(x => x != sample);
+        var runtime = DllModAudit.ResolvePortable(root, new[] { alternate }, false, false, true).Single();
+        if (runtime.Sidecars?.Count != 4 || !runtime.Sidecars.ContainsKey("config/en/menu.json") ||
+            !System.Text.Encoding.UTF8.GetString(runtime.Manifest).Contains("has_dll"))
+            throw new Exception("Lost Mod metadata or sidecars");
+        foreach (var path in new[] { "Sample/other.json", "Sample/../secret", "Sample/evil.dll",
+            "Sample/data/evil.dylib", "Sample/AUX.txt", "Sample/Sample.json", "out.txt", "Sample/config/a.json" })
+        {
+            Variant("Sample/config/A.json", path);
+            Reject(() => DllModAudit.InstallPortable(root, variant));
+        }
+        if (DllModAudit.PortableInstalled(root).Count() != 2) throw new Exception("Invalid import published");
         var a = Install("Tools", "Library");
         var b = Install("Library", "BaseLib", Machine.Amd64);
         var pair = new[] { a, b };

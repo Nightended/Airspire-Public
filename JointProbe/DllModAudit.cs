@@ -24,7 +24,8 @@ internal static partial class DllModAudit
     private sealed record Manifest(string Id, Version Version, Version? MinGame, Version? MaxGame,
         bool NeedsPack, List<Dependency> Dependencies);
     internal sealed record Result(string Modules, string Report);
-    internal sealed record RuntimeModule(string Id, byte[] Manifest, byte[] Image, byte[] Pack, string[] Resources);
+    internal sealed record RuntimeModule(string Id, byte[] Manifest, byte[] Image, byte[] Pack, string[] Resources,
+        Dictionary<string, byte[]>? Sidecars = null);
 
     internal static string PairPath(string root) => Path.Combine(LocalMods.Store(root), PairName);
 
@@ -175,9 +176,10 @@ internal static partial class DllModAudit
         return InspectEntries(entries, gameRefs, gameTypes, engineApi, hotReload);
     }
 
-    private static Dictionary<string, ZipArchiveEntry> ReadEntries(ZipArchive zip)
+    private static Dictionary<string, ZipArchiveEntry> ReadEntries(ZipArchive zip, bool portable = false)
     {
         var entries = new Dictionary<string, ZipArchiveEntry>(StringComparer.OrdinalIgnoreCase);
+        var paths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         long bytes = 0;
         foreach (var entry in zip.Entries)
         {
@@ -186,10 +188,24 @@ internal static partial class DllModAudit
             int type = (entry.ExternalAttributes >> 16) & 0xf000;
             if (name.Length is < 1 or > 200 || (entry.ExternalAttributes & (int)FileAttributes.ReparsePoint) != 0 ||
                 (type != 0 && type != (directory ? 0x4000 : 0x8000)) ||
-                !PackagePath.IsMatch(directory ? name + "placeholder" : name) ||
+                !(portable ? SafePackagePath(directory ? name[..^1] : name) :
+                    PackagePath.IsMatch(directory ? name + "placeholder" : name)) ||
                 name.Split('/').Any(segment => segment is "." or "..") ||
                 entry.Length < 0 || entry.Length > LocalMods.MaxArchive || (bytes += entry.Length) > LocalMods.MaxArchive)
                 throw new InvalidDataException("Invalid DLL Mod ZIP layout.");
+            if (portable)
+            {
+                string prefix = "";
+                foreach (string part in name.TrimEnd('/').Split('/'))
+                {
+                    prefix += part;
+                    string identity = prefix == name ? name : prefix + "/";
+                    if (paths.TryGetValue(prefix, out var previous) && previous != identity)
+                        throw new InvalidDataException("Conflicting Mod paths: " + prefix);
+                    paths[prefix] = identity;
+                    prefix += "/";
+                }
+            }
             if (directory)
             {
                 if (entry.Length != 0) throw new InvalidDataException("Invalid DLL Mod ZIP layout.");
