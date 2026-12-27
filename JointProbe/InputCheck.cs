@@ -365,9 +365,15 @@ internal static class LabProfile
     }
 
     internal const string SnapshotPrefix = "Airspire-auto-v-";
-    internal static bool IsBackup(string name) =>
-        (name.StartsWith(BackupPrefix, StringComparison.Ordinal) || name.StartsWith(SnapshotPrefix, StringComparison.Ordinal))
-        && Guid.TryParseExact(name[BackupPrefix.Length..],"N",out _);
+    internal enum SnapshotKind { Launch, Exit, Manual }
+    internal static bool IsBackup(string name)
+    {
+        bool snapshot = name.StartsWith(SnapshotPrefix, StringComparison.Ordinal);
+        if (!snapshot && !name.StartsWith(BackupPrefix, StringComparison.Ordinal)) return false;
+        string id = name[BackupPrefix.Length..];
+        if (snapshot && id.Length > 32 && id[32..] is "-exit" or "-manual") id = id[..32];
+        return id.Length == 32 && Guid.TryParseExact(id, "N", out _);
+    }
 
     // Only the previous active profile is parked here, never the newly staged copy.
     internal static void RecoverRestore(string root)
@@ -406,13 +412,17 @@ internal static class LabProfile
         return hash.GetHashAndReset();
     }
 
-    internal static void Snapshot(string root)
+    internal static bool Snapshot(string root, SnapshotKind kind = SnapshotKind.Launch)
     {
-        if (!HasDefault(root)) return;
+        if (!HasDefault(root))
+        {
+            if (kind == SnapshotKind.Manual) throw new InvalidDataException("No current save to back up");
+            return false;
+        }
         var previous = Backups(root).FindAll(x => x.Name.StartsWith(SnapshotPrefix, StringComparison.Ordinal));
         var current = new DirectoryInfo(Path.Combine(root, "default"));
         var digest = Fingerprint(current);
-        if (previous.Count != 0 && CryptographicOperations.FixedTimeEquals(digest, Fingerprint(previous[0]))) return;
+        if (previous.Count != 0 && CryptographicOperations.FixedTimeEquals(digest, Fingerprint(previous[0]))) return false;
         string id = Guid.NewGuid().ToString("N");
         string stage = Path.Combine(root, "Airspire-snapshot-copy-" + id);
         try
@@ -420,10 +430,12 @@ internal static class LabProfile
             CopyTree(current, stage);
             if (!CryptographicOperations.FixedTimeEquals(digest, Fingerprint(new DirectoryInfo(stage))))
                 throw new InvalidDataException("Snapshot verification failed");
-            Directory.Move(stage, Path.Combine(root, SnapshotPrefix + id));
+            string suffix = kind switch { SnapshotKind.Exit => "-exit", SnapshotKind.Manual => "-manual", _ => "" };
+            Directory.Move(stage, Path.Combine(root, SnapshotPrefix + id + suffix));
         }
         finally { if (Directory.Exists(stage)) Directory.Delete(stage, true); }
         for (int i = 4; i < previous.Count; i++) previous[i].Delete(true);
+        return true;
     }
 
     internal static List<DirectoryInfo> Backups(string root)
@@ -435,15 +447,18 @@ internal static class LabProfile
         return list;
     }
 
-    internal static long BackupSize(DirectoryInfo folder)
+    internal static long BackupSize(DirectoryInfo folder) => BackupSize(folder, out _);
+
+    internal static long BackupSize(DirectoryInfo folder, out int count)
     {
+        count = 0;
         long bytes = 0;
         var options = new EnumerationOptions {
             RecurseSubdirectories = true,
             IgnoreInaccessible = false,
             AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.Device
         };
-        foreach (var file in folder.EnumerateFiles("*", options)) bytes += file.Length;
+        foreach (var file in folder.EnumerateFiles("*", options)) { bytes += file.Length; count++; }
         return bytes;
     }
 
@@ -474,11 +489,58 @@ internal static class LabProfile
         RecoverRestore(root);
         bool current=HasDefault(root);
         string staging=Path.Combine(root,"Airspire-restore-"+Guid.NewGuid().ToString("N"));
-        string active=Path.Combine(root,"default");
         CopyTree(new DirectoryInfo(Path.Combine(root,name)),staging);
+        PublishProfile(root, staging, current);
+    }
+
+    private static void PublishProfile(string root, string staging, bool current)
+    {
+        string active = Path.Combine(root, "default");
         if (current) Directory.Move(active, Path.Combine(root, "Airspire-pending-previous"));
         try { Directory.Move(staging,active); }
         finally { RecoverRestore(root); }
+    }
+
+    // The iOS game uses local account 1. Only profileN slots move between its two buckets.
+    // Build the entire replacement next to default so an interrupted rename uses Restore's recovery.
+    internal static int TransferSlots(string root, bool fromModded)
+    {
+        RecoverRestore(root);
+        if (!HasDefault(root)) throw new InvalidDataException("No source profiles");
+        var active = new DirectoryInfo(Path.Combine(root, "default"));
+        string stage = Path.Combine(root, "Airspire-transfer-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var before = Fingerprint(active);
+            CopyTree(active, stage);
+            if (!CryptographicOperations.FixedTimeEquals(before, Fingerprint(new DirectoryInfo(stage))))
+                throw new InvalidDataException("Profile changed");
+            string account = Path.Combine(stage, "1");
+            string modded = Path.Combine(account, "modded");
+            string source = fromModded ? modded : account;
+            string target = fromModded ? account : modded;
+            int copied = 0;
+            if (!Directory.Exists(source)) throw new InvalidDataException("No source profiles");
+            foreach (var slot in new DirectoryInfo(source).GetDirectories("profile*"))
+            {
+                if (!slot.Name.StartsWith("profile", StringComparison.Ordinal) || slot.Name.Length == 7 ||
+                    !Array.TrueForAll(slot.Name[7..].ToCharArray(), char.IsAsciiDigit)) continue;
+                if (BackupSize(slot) == 0) throw new InvalidDataException("Empty source profile");
+                string destination = Path.Combine(target, slot.Name);
+                // Only replace the staged copy. Keep unrelated slots and account settings.
+                if (Directory.Exists(destination)) Directory.Delete(destination, true);
+                CopyTree(slot, destination);
+                if (!CryptographicOperations.FixedTimeEquals(Fingerprint(slot), Fingerprint(new DirectoryInfo(destination))))
+                    throw new InvalidDataException("Profile copy verification failed");
+                copied++;
+            }
+            if (copied == 0) throw new InvalidDataException("No source profiles");
+            if (!CryptographicOperations.FixedTimeEquals(before, Fingerprint(active)))
+                throw new InvalidDataException("Profile changed");
+            PublishProfile(root, stage, true);
+            return copied;
+        }
+        finally { if (Directory.Exists(stage)) Directory.Delete(stage, true); }
     }
 
     internal static string ArchiveDefault(string root)

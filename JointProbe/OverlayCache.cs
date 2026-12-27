@@ -67,6 +67,19 @@ internal static class OverlayCache
             throw new InvalidDataException("Overlay file type");
     }
 
+    internal static void ClearTextures(string userRoot)
+    {
+        string directory = Path.Combine(userRoot, "airspire-overlay-cache");
+        if (!Directory.Exists(directory)) return;
+        if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException("Overlay cache link");
+        string pack = Path.Combine(directory, "textures.pck");
+        string[] files = { pack + ".stamp", pack, pack + ".partial", pack + ".stamp.partial" };
+        foreach (string path in files)
+            if (File.Exists(path) || Directory.Exists(path)) Regular(path);
+        foreach (string path in files) RemovePartial(path);
+    }
+
     internal static void RemovePartial(string path)
     {
         if (!File.Exists(path)) return;

@@ -9,7 +9,8 @@ internal readonly record struct LaunchOptions(bool PauseBeforeMenu, bool MenuPar
     bool AnimatedBackdropOff, bool WarmEffects, bool StagedPreload, int RequestLimit, bool PerfHud,
     GameLayout Layout = GameLayout.Adaptive, bool NativeGraphics = false, bool TouchAssist = false, int ReaderScale = 120,
     bool Snapshots = false, bool ConfirmCards = true, bool ConfirmRelics = true, bool CardGestures = false,
-    bool PowerSaving = false, bool HighFps = false, bool BuiltinRestart = true, bool RecordFrames = false, bool FastModStartup = true, bool ExtraAstc = true, bool SparkPool = false, bool RoomMemory = true)
+    bool PowerSaving = false, bool HighFps = false, bool BuiltinRestart = true, bool RecordFrames = false, bool FastModStartup = true, bool ExtraAstc = true, bool SparkPool = false, bool RoomMemory = true,
+    bool TwoFingerReader = false, int HoldMs = 500)
 {
     internal static LaunchOptions Default => new(true, true, false, true, true, 2, false);
 }
@@ -71,7 +72,9 @@ internal sealed class LaunchProfiles
                 config.GetValue(id, "fast_mod_startup", config.GetValue(id, "fast_baselib", true)).AsBool(),
                 config.GetValue(id, "extra_astc", true).AsBool(),
                 config.GetValue(id, "spark_pool", false).AsBool(),
-                config.GetValue(id, "room_memory", true).AsBool())));
+                config.GetValue(id, "room_memory", true).AsBool(),
+                config.GetValue(id, "two_finger_reader", false).AsBool(),
+                config.GetValue(id, "hold_ms", 500).AsInt32() switch { 350 => 350, 750 => 750, _ => 500 })));
         }
 
         string active = config.GetValue(Selection, "active", "default").AsString();
@@ -133,6 +136,8 @@ internal sealed class LaunchProfiles
             config.SetValue(item.Id, "extra_astc", options.ExtraAstc);
             config.SetValue(item.Id, "spark_pool", options.SparkPool);
             config.SetValue(item.Id, "room_memory", options.RoomMemory);
+            config.SetValue(item.Id, "two_finger_reader", options.TwoFingerReader);
+            config.SetValue(item.Id, "hold_ms", options.HoldMs);
         }
 
         string temporary = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";

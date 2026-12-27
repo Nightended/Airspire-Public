@@ -85,6 +85,16 @@ internal static class PreloadCacheTests
             WritePack(partial,"scene.tscn");
             OverlayCache.Publish(partial,path,"recipe A",Validate,true);
             if (!Hit("recipe A")) throw new Exception("Overlay rebuild failed");
+            var cache = directory.CreateSubdirectory("airspire-overlay-cache");
+            string textures = Path.Combine(cache.FullName, "textures.pck");
+            string scenes = Path.Combine(cache.FullName, "scenes.pck");
+            File.WriteAllText(scenes, "keep");
+            foreach (string suffix in new[] { "", ".stamp", ".partial", ".stamp.partial" })
+                File.WriteAllText(textures + suffix, "generated");
+            OverlayCache.ClearTextures(directory.FullName);
+            OverlayCache.ClearTextures(directory.FullName);
+            if (cache.GetFileSystemInfos().Length != 1 || File.ReadAllText(scenes) != "keep" || !Hit("recipe A"))
+                throw new Exception("Texture cleanup scope");
         }
         finally { directory.Delete(true); }
     }

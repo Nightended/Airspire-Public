@@ -292,14 +292,15 @@ internal static class InputTests
                 using var writer = new StreamWriter(zip.CreateEntry(path).Open());
                 writer.Write(value);
             }
-            const string manifest = "{\"id\":\"Sample\",\"version\":\"1.0\",\"hasDll\":true,\"hasPck\":false}";
+            const string manifest = "{\"id\":\"Sample\",\"name\":\"Sample title\",\"author\":\"Test author\",\"version\":\"1.0\",\"hasDll\":true,\"hasPck\":false}";
             Add("Sample/manifest.json", manifest);
             foreach (string path in paths) Add(path, path.EndsWith("other.json") ? manifest : "{\"id\":\"setting\"}");
         }
         Variant("Sample/BUILD_INFO.json", "Sample/config/en/menu.json", "Sample/LICENSE", "Sample/defaults.json");
         DllModAudit.InstallPortable(root, variant);
         var alternate = DllModAudit.PortableInstalled(root).Single(x => x != sample);
-        if (DllModAudit.VersionLabel(root, alternate) != "1.0") throw new Exception("Version label");
+        if (DllModAudit.VersionLabel(root, alternate, out _, out _, out var title, out var author) != "1.0" ||
+            title != "Sample title" || author != "Test author") throw new Exception("Mod card metadata");
         var runtime = DllModAudit.ResolvePortable(root, new[] { alternate }, false, false, true).Single();
         if (ModCompatibility.FailedRegistration("[ERROR] [JmcModLib v1.10.0] AttributeRouter failed while scanning [JmcModLib v1.10.0]") != "JmcModLib" ||
             ModCompatibility.FailedRegistration("AttributeRouter failed while scanning [../bad]") != null ||
@@ -735,6 +736,57 @@ internal static class InputTests
         finally { Directory.Delete(staging, true); }
     }
 
+    private static void CheckSlotTransfer(string root)
+    {
+        string account = Path.Combine(root, "default", "1");
+        string normal = Path.Combine(account, "profile1", "saves", "progress.save");
+        string mod = Path.Combine(account, "modded", "profile1", "saves", "progress.save");
+        string other = Path.Combine(account, "modded", "profile2", "saves", "progress.save");
+        void Write(string path, string value)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, value);
+        }
+        Write(normal, "normal");
+        Write(mod, "old mod");
+        Write(other, "untouched");
+        Write(Path.Combine(account, "profile-not-a-slot", "skip"), "skip");
+        Write(Path.Combine(account, "settings.save"), "settings");
+        if (LabProfile.TransferSlots(root, false) != 1 || File.ReadAllText(mod) != "normal" ||
+            File.ReadAllText(normal) != "normal" || File.ReadAllText(other) != "untouched" ||
+            Directory.Exists(Path.Combine(account, "modded", "profile-not-a-slot")))
+            throw new Exception("Normal to Mod slot transfer");
+        var original = LabProfile.Backups(root).Single();
+        Write(mod, "mod progress");
+        if (LabProfile.TransferSlots(root, true) != 2 || File.ReadAllText(normal) != "mod progress" ||
+            File.ReadAllText(mod) != "mod progress" || File.ReadAllText(Path.Combine(account, "settings.save")) != "settings")
+            throw new Exception("Mod to normal slot transfer");
+        LabProfile.Restore(root, original.Name);
+        if (File.ReadAllText(normal) != "normal" || File.ReadAllText(mod) != "old mod")
+            throw new Exception("Slot transfer rollback");
+        if (!LabProfile.Snapshot(root, LabProfile.SnapshotKind.Manual) ||
+            LabProfile.Snapshot(root, LabProfile.SnapshotKind.Exit)) throw new Exception("Snapshot deduplication");
+        Write(normal, "changed");
+        if (!LabProfile.Snapshot(root, LabProfile.SnapshotKind.Exit)) throw new Exception("Exit snapshot");
+        var snapshots = LabProfile.Backups(root);
+        var manual = snapshots.Single(x => x.Name.EndsWith("-manual", StringComparison.Ordinal));
+        if (!snapshots.Exists(x => x.Name.EndsWith("-exit", StringComparison.Ordinal)) ||
+            LabProfile.IsBackup(manual.Name + "/..")) throw new Exception("Snapshot kind");
+        string exported = SaveZip.PrepareExport(root, manual.Name);
+        using (var zip = ZipFile.OpenRead(exported))
+            if (zip.GetEntry("default/1/profile1/saves/progress.save") == null)
+                throw new Exception("Manual snapshot ZIP export");
+        SaveZip.RemoveTemporaryZip(exported);
+        LabProfile.Restore(root, manual.Name);
+        if (File.ReadAllText(normal) != "normal") throw new Exception("Snapshot recovery");
+        Directory.CreateDirectory(Path.Combine(account, "profile3"));
+        int count = LabProfile.Backups(root).Count;
+        try { LabProfile.TransferSlots(root, false); throw new Exception("Empty slot accepted"); }
+        catch (InvalidDataException) { }
+        if (File.ReadAllText(mod) != "old mod" || LabProfile.Backups(root).Count != count)
+            throw new Exception("Partial slot transfer");
+    }
+
     internal static void Run()
     {
         var temp = Directory.CreateTempSubdirectory("airspire-check-");
@@ -766,6 +818,7 @@ internal static class InputTests
             CheckSaveZip(docs);
             CheckDiagnosticZip(docs);
             CheckLocalMods(docs);
+            CheckSlotTransfer(Path.Combine(docs, "transfer-test"));
             CheckPortable(docs);
             CheckSavedProperties();
         CheckRooms();

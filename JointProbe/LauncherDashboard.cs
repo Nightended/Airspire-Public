@@ -191,6 +191,9 @@ public partial class ManagedProbe
         _unlock.Text = L(queued ? "Cancel unlock" : "Unlock all");
         _unlock.TooltipText = _canStartGame || queued ? "" : L("Import and check the game files first.");
         _unlock.Disabled = !_canStartGame && !queued;
+        _saveUnlock.Text = _unlock.Text;
+        _saveUnlock.Disabled = _unlock.Disabled;
+        _saveUnlock.TooltipText = _unlock.TooltipText;
     }
 
     private void ConfirmUnlockAll()
@@ -284,7 +287,7 @@ public partial class ManagedProbe
         _settingsTitle = DashboardLabel("", 28);
         _settingsPage.AddChild(_settingsTitle);
         var tabs = new GridContainer { Columns = 4 };
-        tabs.AddThemeConstantOverride("h_separation", 6);
+        tabs.AddThemeConstantOverride("h_separation", 0);
         tabs.AddThemeConstantOverride("v_separation", 6);
         _settingsPage.AddChild(tabs);
         foreach (var (section, title) in new[] {
@@ -297,89 +300,295 @@ public partial class ManagedProbe
             _settingsTabs[(int)section] = HomeAction(tabs, title, () => ShowSettings(section));
             _settingsTabs[(int)section].Name = section + "Tab";
         }
-        var display = SettingsGroup(LauncherSettings.Display, "Display");
-        AddChoice(display, "Graphics", new[] { "Balanced", "Native clarity" },
-            () => _displayOptions.NativeGraphics ? 1 : 0, i => _displayOptions with { NativeGraphics = i == 1 });
-        if (SupportsTabletLayout)
-        {
-            var layouts = Enum.GetValues<GameLayout>();
-            AddChoice(display, "Aspect", Array.ConvertAll(layouts, layout => layout switch {
-                GameLayout.Tablet4By3 => "4:3", GameLayout.Wide16By9 => "16:9", _ => "Auto"
-            }),
-                () => Array.IndexOf(layouts, _displayOptions.Layout), i => _displayOptions with { Layout = layouts[i] });
-        }
-        AddChoice(display, "Frame limit", new[] { "Keep default", "60 FPS" },
-            () => _displayOptions.HighFps ? 1 : 0, i => _displayOptions with { HighFps = i == 1 });
-        SettingSwitch(display, "Idle and thermal limits", o => o.PowerSaving, (o,b) => o with { PowerSaving = b });
-        AddPresetLink(display);
-        var controls = SettingsGroup(LauncherSettings.Controls, "Controls");
-        AddChoice(controls, "Input", new[] { "Touch assist", "Original input" },
-            () => _displayOptions.TouchAssist ? 0 : 1, i => _displayOptions with { TouchAssist = i == 0 });
-        SettingSwitch(controls, "Confirm reward cards", o => o.ConfirmCards, (o,b) => o with { ConfirmCards = b }, true);
-        SettingSwitch(controls, "Confirm shop relics", o => o.ConfirmRelics, (o,b) => o with { ConfirmRelics = b }, true);
-        SettingSwitch(controls, "Card tap and hold", o => o.CardGestures, (o,b) => o with { CardGestures = b }, true);
-        SettingsHint(controls, "Tap a card for a raised preview. Hold for 0.5 s for details.");
-        int[] scales = { 100, 120, 140 };
-        AddChoice(controls, "Reader", Array.ConvertAll(scales, scale => scale + "%"),
-            () => Array.IndexOf(scales, _displayOptions.ReaderScale), i => _displayOptions with { ReaderScale = scales[i] },
-            () => _displayOptions.TouchAssist);
-        SettingSwitch(controls, "Built-in quick restart", o => o.BuiltinRestart, (o,b) => o with { BuiltinRestart = b });
-        SettingsHint(controls, "Single-player pause menu. External QuickRestart takes priority.");
-        AddPresetLink(controls);
+        BuildDisplaySettings();
+        BuildControlSettings();
 
-        var saves = SettingsGroup(LauncherSettings.Saves, "Save management");
+        BuildSaveSettings();
+        BuildSystemSettings();
+    }
+
+    private Button _saveUnlock;
+    private Label _snapshotSummary;
+    private int _snapshotCount, _snapshotFiles;
+    private string _latestSnapshot = "";
+
+    private void BuildSaveSettings()
+    {
+        var saves = SettingsGroup(LauncherSettings.Saves, "");
+        saves.GetParent<PanelContainer>().AddThemeStyleboxOverride("panel", CardStyle(Colors.Transparent, 0));
+        var columns = new GridContainer { Name = "SaveColumns" };
+        columns.AddThemeConstantOverride("h_separation", 12);
+        columns.AddThemeConstantOverride("v_separation", 12);
+        columns.Resized += () => columns.Columns = columns.Size.X >= 730 ? 2 : 1;
+        saves.AddChild(columns);
+        var local = SettingsSection(columns, "Saves", "Import, export, unlock and copy local saves.", "SaveDisk");
+        var snapshots = SettingsSection(columns, "Local snapshots", "Keep five distinct snapshots. Backups are separate.", "Camera");
+
+        Button ActionPill(Container parent, string label, string icon, Action action, bool primary = false)
+        {
+            var button = HomeAction(parent, label, action);
+            button.Icon = TileIcon(icon);
+            button.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            button.AddThemeFontSizeOverride("font_size", 15);
+            var fill = CardStyle(primary ? new Color("#1c5035") : new Color("#1f2330"), 22, 6);
+            fill.BorderColor = primary ? fill.BgColor : new Color("#a5d4bb");
+            button.AddThemeStyleboxOverride("normal", fill);
+            button.AddThemeColorOverride("font_color", AccentColor);
+            return button;
+        }
+        var zip = new HBoxContainer();
+        local.AddChild(zip);
+        ActionPill(zip, "Export save", "Import save", () => ExportSaveZip(null));
+        ActionPill(zip, "Import save", "Export save", ImportSaveZip, true);
+        _saveUnlock = ActionPill(local, "Unlock all", "Unlock all", ConfirmUnlockAll);
+        ActionPill(local, "Normal → Mod saves", "Transfer", () => ConfirmSlotCopy(false));
+        ActionPill(local, "Mod → Normal saves", "Transfer", () => ConfirmSlotCopy(true));
+        SettingsHint(local, "Copies slots within this app. Use ZIP files to transfer between apps.");
+        _saveNotice = DashboardLabel("", 15, AccentColor);
+        local.AddChild(_saveNotice);
+
+        var automatic = LauncherSwitch(false);
+        SettingsRow(snapshots, "Automatic snapshots", "Before launch and after a clean in-game exit.", "Camera", automatic);
+        automatic.Toggled += on => {
+            if (!LauncherBusy) _displayOptions = _displayOptions with { Snapshots = on };
+            RefreshLaunchSummary();
+        };
+        _refreshChoices.Add(() => automatic.SetPressedNoSignal(_displayOptions.Snapshots));
+        _snapshotSummary = DashboardLabel("", 15, MutedColor);
+        snapshots.AddChild(_snapshotSummary);
         _profiles = new OptionButton {
-            Name = "SaveProfiles", FitToLongestItem = false, CustomMinimumSize = new Vector2(0, 44),
+            Name = "SaveProfiles", FitToLongestItem = false, CustomMinimumSize = new Vector2(0, 48),
             TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis
         };
         _profiles.ItemSelected += _ => RefreshSaveSettings();
-        saves.AddChild(_profiles);
+        snapshots.AddChild(_profiles);
         _saveSelection = DashboardLabel("", 14, MutedColor);
-        saves.AddChild(_saveSelection);
-        var saveActions = new HFlowContainer();
-        saves.AddChild(saveActions);
-        HomeAction(saveActions, "Back up save", () => {
+        snapshots.AddChild(_saveSelection);
+        var actions = new HBoxContainer();
+        snapshots.AddChild(actions);
+        ActionPill(actions, "Create now", "Camera", () => {
+            if (LauncherBusy) return;
+            string root = ProjectSettings.GlobalizePath("user://");
+            StartLocalOperation(() => LabProfile.Snapshot(root, LabProfile.SnapshotKind.Manual)
+                ? "Snapshot created." : "No changes since the last snapshot.");
+        });
+        _restoreSave = ActionPill(actions, "Restore backup", "Import save", () => {
+            if (LauncherBusy || _profiles.Selected <= 0) return;
+            int index = _profiles.Selected;
+            ConfirmSaveRestore(_profiles.GetItemMetadata(index).AsString(), _profiles.GetItemText(index), boot: false);
+        }, true);
+        ActionPill(snapshots, "Back up save", "SaveDisk", () => {
             if (LauncherBusy) return;
             string root = ProjectSettings.GlobalizePath("user://");
             StartLocalOperation(() => { LabProfile.BackupDefault(root); return "Save backup created."; });
         });
-        _restoreSave = HomeAction(saveActions, "Restore backup", () => {
-            if (LauncherBusy || _profiles.Selected <= 0) return;
-            int index = _profiles.Selected;
-            ConfirmSaveRestore(_profiles.GetItemMetadata(index).AsString(), _profiles.GetItemText(index), boot: false);
+        var export = ActionPill(snapshots, "Export selected backup", "Import save", () => {
+            if (_profiles.Selected > 0) ExportSaveZip(_profiles.GetItemMetadata(_profiles.Selected).AsString());
         });
-        HomeAction(saveActions, "Import save", ImportSaveZip);
-        HomeAction(saveActions, "Export ZIP", () =>
-            ExportSaveZip(_profiles.Selected > 0 ? _profiles.GetItemMetadata(_profiles.Selected).AsString() : null));
-        _saveNotice = DashboardLabel("", 14, MutedColor);
-        saves.AddChild(_saveNotice);
-        SettingSwitch(saves, "Snapshots before launch (keep 5)", o => o.Snapshots, (o,b) => o with { Snapshots = b });
-        SettingsHint(saves, "Backups use the current app only. Use ZIP export and import to transfer a copy between apps.");
+        _profiles.ItemSelected += index => export.Disabled = index <= 0;
+        _refreshChoices.Add(() => export.Disabled = _profiles.Selected <= 0);
         AddPresetLink(saves);
+    }
 
-        var system = SettingsGroup(LauncherSettings.System, "System");
-        _languageChoice = new OptionButton { Name = "LauncherLanguage", FitToLongestItem = false, CustomMinimumSize = new Vector2(0, 44) };
+    private void ConfirmSlotCopy(bool fromModded)
+    {
+        if (LauncherBusy) return;
+        string root = ProjectSettings.GlobalizePath("user://");
+        var prompt = new ConfirmationDialog {
+            Title = L(fromModded ? "Mod → Normal saves" : "Normal → Mod saves"),
+            DialogAutowrap = true, OkButtonText = L("Copy slots"), CancelButtonText = L("Cancel"),
+            DialogText = L("Replace matching slots in the destination? The source and other slots stay intact. The previous save will be kept as a backup.") +
+                (fromModded ? "\n" + L("Mod-specific runs may not load in the original game.") : "")
+        };
+        prompt.Canceled += prompt.QueueFree;
+        prompt.Confirmed += () => {
+            prompt.QueueFree();
+            if (LauncherBusy) return;
+            StartLocalOperation(() => {
+                LabProfile.TransferSlots(root, fromModded);
+                return "Slots copied. Previous save backed up.";
+            });
+        };
+        AddChild(prompt);
+        prompt.PopupCenteredClamped(new Vector2I(440, 280), 0.9f);
+    }
+
+    private (bool Staged, bool Warm) _resumePreload = (true, false);
+
+    private void BuildSystemSettings()
+    {
+        var system = SettingsGroup(LauncherSettings.System, "");
+        system.GetParent<PanelContainer>().AddThemeStyleboxOverride("panel", CardStyle(Colors.Transparent, 0));
+        GridContainer Grid(Container parent, string name)
+        {
+            var grid = new GridContainer { Name = name };
+            grid.AddThemeConstantOverride("h_separation", 10);
+            grid.AddThemeConstantOverride("v_separation", 8);
+            grid.Resized += () => grid.Columns = grid.Size.X >= 690 ? 2 : 1;
+            parent.AddChild(grid);
+            return grid;
+        }
+        CheckButton Flag(Container parent, string label, string icon, string hint = "")
+        {
+            var flag = LauncherSwitch(false);
+            SettingsRow(parent, label, hint, icon, flag);
+            return flag;
+        }
+        void Toggle(Container parent, string label, string icon, Func<LaunchOptions,bool> read,
+            Func<LaunchOptions,bool,LaunchOptions> set, string hint = "")
+        {
+            var toggle = Flag(parent, label, icon, hint);
+            toggle.Toggled += on => {
+                if (!LauncherBusy) _displayOptions = set(_displayOptions, on);
+                RefreshLaunchSummary();
+            };
+            _refreshChoices.Add(() => toggle.SetPressedNoSignal(read(_displayOptions)));
+        }
+        OptionButton Menu(Container parent, string label, string icon, string name)
+        {
+            var menu = new OptionButton { Name = name, Flat = true, FitToLongestItem = false,
+                CustomMinimumSize = new Vector2(0, 44), SizeFlagsHorizontal = SizeFlags.ExpandFill,
+                TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis };
+            menu.AddThemeFontSizeOverride("font_size", 14);
+            menu.AddThemeColorOverride("font_color", AccentColor);
+            SettingsRow(parent, label, "", icon, menu);
+            return menu;
+        }
+        Button Link(Container parent, string title, string icon, Action open)
+        {
+            var button = HomeAction(parent, title, open);
+            button.Icon = TileIcon(icon);
+            button.AddThemeFontSizeOverride("font_size", 15);
+            var style = CardStyle(new Color("#1f2330"), 22, 6);
+            style.BorderColor = new Color("#92cbb1");
+            button.AddThemeStyleboxOverride("normal", style);
+            button.AddThemeColorOverride("font_color", AccentColor);
+            return button;
+        }
+
+        var general = SettingsSection(system, "System", "Startup, performance and game files.", "System");
+        var basic = Grid(general, "SystemRows");
+        _languageChoice = Menu(basic, "Language", "Text", "LauncherLanguage");
         _languageChoice.AddItem("简体中文", 0);
         _languageChoice.AddItem("English", 1);
         _languageChoice.Select(_language.IsChinese ? 0 : 1);
         _languageChoice.ItemSelected += SelectLanguage;
-        var language = DashboardLabel("", 16);
-        _launcherHeadings.Add((language, "Language"));
-        system.AddChild(language);
-        system.AddChild(_languageChoice);
-        _launchOptions = new GridContainer { Name = "LaunchOptions", Columns = 1 };
-        _launchOptions.AddThemeConstantOverride("h_separation", 10);
-        _launchOptions.AddThemeConstantOverride("v_separation", 4);
-        system.AddChild(_launchOptions);
+        var fps = Menu(basic, "Frame limit", "Display", "SystemFps");
+        fps.AddItem(L("Keep default"));
+        fps.AddItem("60 FPS");
+        fps.ItemSelected += i => {
+            if (!LauncherBusy) _displayOptions = _displayOptions with { HighFps = i == 1 };
+            RefreshLaunchSummary();
+        };
+        _performanceHudToggle = Flag(basic, "Perf HUD", "Frame performance",
+            "Show available process memory and frames per second during play.");
+        Toggle(basic, "Built-in quick restart", "Controls", o => o.BuiltinRestart, (o,b) => o with { BuiltinRestart = b },
+            "Single-player pause menu. External QuickRestart takes priority.");
+
+        var preload = Flag(general, "Preload and warm up", "Sparkle", "Switch both off or restore your last combination.");
+        GridContainer options = null;
+        var more = Link(general, "Preload details", "Settings", () => options.Visible = !options.Visible);
+        options = Grid(general, "LaunchOptions");
+        options.Visible = false;
+        _preload = Flag(options, "Staged preload", "Versions");
+        _preloadLimit = Menu(options, "Concurrency", "System", "ConcurrencyPicker");
+        _preloadLimit.AddItem(L("1 request"), 1);
+        _preloadLimit.AddItem(L("2 requests"), 2);
+        _warm = Flag(options, "Warm all effects", "Sparkle");
+        _delayDraw = Flag(options, "Pause before menu", "Display");
+        _noParticles = Flag(options, "Menu particles off", "Sparkle");
+        _noBackground = Flag(options, "Animated backdrop off", "Display");
+        preload.Toggled += on => {
+            if (!LauncherBusy)
+            {
+                if (!on) _resumePreload = (_preload.ButtonPressed, _warm.ButtonPressed);
+                _preload.SetPressedNoSignal(on && _resumePreload.Staged);
+                _warm.SetPressedNoSignal(on && _resumePreload.Warm);
+            }
+            RefreshLaunchSummary();
+        };
+        _refreshChoices.Add(() => {
+            fps.SetItemText(0, L("Keep default"));
+            fps.Select(_displayOptions.HighFps ? 1 : 0);
+            preload.SetPressedNoSignal(_preload.ButtonPressed || _warm.ButtonPressed);
+            more.Text = L(options.Visible ? "Hide preload details" : "Preload details");
+        });
+        more.Pressed += () => more.Text = L(options.Visible ? "Hide preload details" : "Preload details");
+
+        var memory = Grid(general, "MemoryRows");
+        Toggle(memory, "Room memory management", "System", o => o.RoomMemory, (o,b) => o with { RoomMemory = b });
+        Toggle(memory, "Extended ASTC textures", "Versions", o => o.ExtraAstc, (o,b) => o with { ExtraAstc = b });
         if (ModLab)
-            SettingSwitch(system, "Fast DLL Mod startup", o => o.FastModStartup, (o,b) => o with { FastModStartup = b });
-        SettingSwitch(system, "Room memory management", o => o.RoomMemory, (o,b) => o with { RoomMemory = b });
-        if (ModLab) SettingSwitch(system, "Reuse combat hit sparks", o => o.SparkPool, (o,b) => o with { SparkPool = b });
-        SettingSwitch(system, "Extended ASTC textures", o => o.ExtraAstc, (o,b) => o with { ExtraAstc = b });
-        SettingSwitch(system, "Record frame performance", o => o.RecordFrames, (o,b) => o with { RecordFrames = b });
-        SettingsHint(system, "Record FPS, frame times, memory and GC every 5 seconds in the boot log.");
-        AddPresetLink(system);
-        HomeAction(system, "Log viewer", ShowLogs);
+        {
+            Toggle(memory, "Fast DLL Mod startup", "Mods", o => o.FastModStartup, (o,b) => o with { FastModStartup = b });
+            Toggle(memory, "Reuse combat hit sparks", "Sparkle", o => o.SparkPool, (o,b) => o with { SparkPool = b });
+        }
+        var cacheStatus = DashboardLabel("", 14, AccentColor);
+        cacheStatus.Visible = false;
+        Link(general, "Clear texture cache", "Versions", () => ConfirmTextureCacheClear(cacheStatus));
+        general.AddChild(cacheStatus);
+        Link(general, "Game files", "Game files", ShowLocalFiles);
+        AddPresetLink(general);
+
+        if (ModLab)
+        {
+            var lan = SettingsSection(system, "LAN play", "Compare selected Mods and versions before joining.", "Players");
+            Link(lan, "Selected Mod versions", "Mods", ShowSelectedMods);
+            Link(lan, "Local Mods", "Game files", ShowMods);
+        }
+        var logs = SettingsSection(system, "Logs", "Review events and export diagnostics.", "Export logs");
+        Toggle(logs, "Record frame performance", "Frame performance", o => o.RecordFrames,
+            (o,b) => o with { RecordFrames = b }, "Record FPS, frame times, memory and GC every 5 seconds in the boot log.");
+        var actions = Grid(logs, "LogActions");
+        Link(actions, "Log viewer", "Presets", ShowLogs);
+        Link(actions, "Export logs", "Export logs", ExportDiagnosticZip);
+    }
+
+    private void ShowSelectedMods()
+    {
+        if (LauncherBusy) return;
+        var page = new AcceptDialog { Title = L("Selected Mod versions"), OkButtonText = L("Close") };
+        var body = LauncherColumn();
+        body.AddChild(DashboardLabel(InputCheck.CurrentVersion(OS.GetEnvironment("AIRSPIRE_DOCUMENTS")), 16, AccentColor));
+        if (!HasMods) body.AddChild(DashboardLabel(L("Off"), 16));
+        if (BaseLibSelected) body.AddChild(DashboardLabel(DllModPairSelected ? DllModAudit.PairTitle : "BaseLib 3.4.10", 16));
+        string root = ProjectSettings.GlobalizePath("user://");
+        foreach (string file in PortableSelection)
+        {
+            string version;
+            try { version = "v" + DllModAudit.VersionLabel(root, file); }
+            catch (Exception) { version = L("Record unavailable"); }
+            body.AddChild(DashboardLabel(DllModAudit.PortableId(file) + "  ·  " + version + "  ·  " + file[^68..^60], 16));
+        }
+        foreach (string file in _textureMods) body.AddChild(DashboardLabel(file[..^4], 16));
+        page.Confirmed += page.QueueFree;
+        page.Canceled += page.QueueFree;
+        OpenLauncherPage(page, body, 560, 440);
+    }
+
+    private void ConfirmTextureCacheClear(Label status)
+    {
+        if (LauncherBusy) return;
+        var dialog = new ConfirmationDialog {
+            Title = L("Clear texture cache"), DialogAutowrap = true,
+            DialogText = L("Only generated textures will be removed. The next launch will rebuild them and may take longer."),
+            OkButtonText = L("Clear texture cache"), CancelButtonText = L("Cancel")
+        };
+        dialog.Canceled += dialog.QueueFree;
+        dialog.Confirmed += () => {
+            dialog.QueueFree();
+            if (LauncherBusy) return;
+            try
+            {
+                OverlayCache.ClearTextures(ProjectSettings.GlobalizePath("user://"));
+                status.Text = L("Texture cache cleared.");
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+            { status.Text = L("Could not clear texture cache."); }
+            status.Visible = true;
+        };
+        AddChild(dialog);
+        dialog.PopupCenteredClamped(new Vector2I(410, 220), 0.9f);
     }
 
     private void ShowLogs()
@@ -411,25 +620,164 @@ public partial class ManagedProbe
         OpenLauncherPage(dialog, body, 650, 520);
     }
 
-    private readonly List<Action> _refreshChoices = new();
-
-    private void SettingSwitch(Container parent, string label, Func<LaunchOptions,bool> read,
-        Func<LaunchOptions,bool,LaunchOptions> set, bool needsTouch = false)
+    private void BuildDisplaySettings()
     {
-        var toggle = new CheckButton { CustomMinimumSize = new Vector2(0, 48),
-            TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis };
-        BindHome(toggle, label);
-        parent.AddChild(toggle);
-        toggle.Toggled += value => {
-            if (!LauncherBusy) _displayOptions = set(_displayOptions, value);
-            toggle.SetPressedNoSignal(read(_displayOptions));
+        var display = SettingsGroup(LauncherSettings.Display, "");
+        display.GetParent<PanelContainer>().AddThemeStyleboxOverride("panel", CardStyle(Colors.Transparent, 0));
+        VBoxContainer Section(string title)
+        {
+            var body = DashboardCard(display, title);
+            var style = CardStyle(new Color("#1f2330"), 18, 12);
+            style.BorderColor = new Color("#535a6b");
+            body.GetParent<PanelContainer>().AddThemeStyleboxOverride("panel", style);
+            return body;
+        }
+        var presets = Section("Render presets");
+        var render = new GridContainer { Name = "RenderPresets", Columns = 4 };
+        presets.AddChild(render);
+        SettingsHint(presets, "Display presets");
+        var screen = new GridContainer { Name = "ScreenPresets", Columns = 3 };
+        presets.AddChild(screen);
+        void FitCards()
+        {
+            render.Columns = render.Size.X >= (_language.IsChinese ? 300 : 440) ? 4 : 2;
+            screen.Columns = screen.Size.X >= (_language.IsChinese ? 220 : 300) ? 3 : 1;
+        }
+        render.Resized += FitCards;
+        _refreshChoices.Add(FitCards);
+        var details = Section("Display details");
+
+        void Card(GridContainer grid, string title, string caption, string icon,
+            Func<LaunchOptions, bool> matches, Func<LaunchOptions, LaunchOptions> select, Action customize = null)
+        {
+            var button = LauncherButton("");
+            button.CustomMinimumSize = new Vector2(44, 86);
+            button.Icon = TileIcon(icon);
+            button.IconAlignment = HorizontalAlignment.Center;
+            button.VerticalIconAlignment = VerticalAlignment.Top;
+            button.AddThemeFontSizeOverride("font_size", 14);
+            button.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            grid.AddChild(button);
+            button.Pressed += () => {
+                if (LauncherBusy) return;
+                if (customize != null) { customize(); return; }
+                _displayOptions = select(_displayOptions);
+                RefreshLaunchSummary();
+            };
+            _refreshChoices.Add(() => {
+                bool active = matches(_displayOptions);
+                button.Text = L(title) + "\n" + L(caption);
+                PaintButton(button, selected: active);
+                var fill = CardStyle(new Color(active ? "#1e342a" : "#292f3e"), 12, 4);
+                fill.BorderColor = active ? new Color("#527963") : fill.BgColor;
+                button.AddThemeStyleboxOverride("normal", fill);
+                button.AddThemeStyleboxOverride("hover", fill);
+            });
+        }
+        // Only change the settings described by each group. Keep unrelated launch options intact.
+        int RenderIndex(LaunchOptions o) => (o.NativeGraphics, o.HighFps, o.PowerSaving) switch {
+            (false, false, false) => 0, (true, false, false) => 1, (false, false, true) => 2, _ => 3
+        };
+        Card(render, "Recommended", "Balanced", "Sparkle", o => RenderIndex(o) == 0,
+            o => o with { NativeGraphics = false, HighFps = false, PowerSaving = false });
+        Card(render, "Quality", "Native clarity", "Display", o => RenderIndex(o) == 1,
+            o => o with { NativeGraphics = true, HighFps = false, PowerSaving = false });
+        Card(render, "Economy", "Thermal limits", "System", o => RenderIndex(o) == 2,
+            o => o with { NativeGraphics = false, HighFps = false, PowerSaving = true });
+
+        var rows = new GridContainer { Name = "DisplayRows" };
+        rows.AddThemeConstantOverride("h_separation", 10);
+        rows.AddThemeConstantOverride("v_separation", 8);
+        rows.Resized += () => rows.Columns = rows.Size.X >= 690 ? 2 : 1;
+        details.AddChild(rows);
+        HBoxContainer Row(string title, string icon)
+        {
+            var panel = new PanelContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+            panel.AddThemeStyleboxOverride("panel", CardStyle(new Color("#292f3e"), 12, 7));
+            rows.AddChild(panel);
+            var line = new HBoxContainer { CustomMinimumSize = new Vector2(0, 44) };
+            panel.AddChild(line);
+            line.AddChild(new TextureRect { Texture = TileIcon(icon), StretchMode = TextureRect.StretchModeEnum.KeepCentered });
+            var label = DashboardLabel("", 15);
+            label.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+            _launcherHeadings.Add((label, title));
+            line.AddChild(label);
+            return line;
+        }
+        OptionButton Picker(string title, string icon, string[] values, Func<LaunchOptions, int> index,
+            Func<LaunchOptions, int, LaunchOptions> edit)
+        {
+            var menu = new OptionButton { FitToLongestItem = false, Flat = true, Name = title + "Picker",
+                CustomMinimumSize = new Vector2(0, 44), SizeFlagsHorizontal = SizeFlags.ExpandFill,
+                TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis };
+            menu.AddThemeColorOverride("font_color", AccentColor);
+            menu.AddThemeFontSizeOverride("font_size", 14);
+            foreach (string value in values) menu.AddItem(L(value));
+            Row(title, icon).AddChild(menu);
+            menu.ItemSelected += i => {
+                if (!LauncherBusy) _displayOptions = edit(_displayOptions, (int)i);
+                RefreshLaunchSummary();
+            };
+            _refreshChoices.Add(() => {
+                for (int i = 0; i < values.Length; i++) menu.SetItemText(i, L(values[i]));
+                menu.Select(index(_displayOptions));
+            });
+            return menu;
+        }
+        void ReadOnly(string title, string icon, Func<string> read)
+        {
+            var value = DashboardLabel("", 14, MutedColor);
+            value.HorizontalAlignment = HorizontalAlignment.Right;
+            value.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+            Row(title, icon).AddChild(value);
+            _refreshChoices.Add(() => value.Text = read());
+        }
+        var quality = Picker("Graphics", "Display", new[] { "Balanced", "Native clarity" },
+            o => o.NativeGraphics ? 1 : 0, (o,i) => o with { NativeGraphics = i == 1 });
+        Picker("Frame limit", "Frame performance", new[] { "Keep default", "60 FPS" },
+            o => o.HighFps ? 1 : 0, (o,i) => o with { HighFps = i == 1 });
+        var limits = LauncherSwitch(false);
+        Row("Idle and thermal limits", "System").AddChild(limits);
+        limits.Toggled += on => {
+            if (!LauncherBusy) _displayOptions = _displayOptions with { PowerSaving = on };
             RefreshLaunchSummary();
         };
-        _refreshChoices.Add(() => {
-            toggle.Disabled = needsTouch && !_displayOptions.TouchAssist;
-            toggle.SetPressedNoSignal(read(_displayOptions));
+        _refreshChoices.Add(() => limits.SetPressedNoSignal(_displayOptions.PowerSaving));
+        Card(render, "Custom", "Adjust", "Settings", o => RenderIndex(o) == 3, null, quality.GrabFocus);
+
+        if (SupportsTabletLayout)
+        {
+            var layouts = Enum.GetValues<GameLayout>();
+            Picker("Aspect", "Display", Array.ConvertAll(layouts, layout => layout switch {
+                GameLayout.Tablet4By3 => "4:3", GameLayout.Wide16By9 => "16:9", _ => "Auto"
+            }), o => Array.IndexOf(layouts, o.Layout), (o,i) => o with { Layout = layouts[i] });
+        }
+        var input = Picker("Input", "Controls", new[] { "Original input", "Touch assist" },
+            o => o.TouchAssist ? 1 : 0, (o,i) => o with { TouchAssist = i == 1 });
+        int[] scales = { 100, 120, 140 };
+        var reader = Picker("Reader", "Text", Array.ConvertAll(scales, scale => scale + "%"),
+            o => Array.IndexOf(scales, o.ReaderScale), (o,i) => o with { ReaderScale = scales[i] });
+        _refreshChoices.Add(() => reader.Disabled = !_displayOptions.TouchAssist);
+        Card(screen, "Original", "Original input", "Display", o => !o.TouchAssist,
+            o => o with { TouchAssist = false });
+        Card(screen, "Mobile", "Reader 120%", "Controls", o => o.TouchAssist && o.ReaderScale == 120,
+            o => o with { TouchAssist = true, ReaderScale = 120 });
+        Card(screen, "Custom", "Adjust", "Settings", o => o.TouchAssist && o.ReaderScale != 120, null, input.GrabFocus);
+        ReadOnly("Base resolution", "Display", () =>
+            SupportsTabletLayout && _displayOptions.Layout == GameLayout.Tablet4By3 ? "1680 × 1260" : "1920 × 1080");
+        ReadOnly("Orientation", "Controls", () => L(SupportsTabletLayout ? "System" : "Landscape"));
+        string driver = RenderingServer.GetCurrentRenderingDriverName();
+        ReadOnly("Renderer", "Versions", () => driver == "metal" ? "Metal" : string.IsNullOrEmpty(driver) ? "—" : driver);
+        ReadOnly("MSAA", "System", () => L("Off"));
+        ReadOnly("VSync", "Frame performance", () => DisplayServer.WindowGetVsyncMode() switch {
+            DisplayServer.VSyncMode.Disabled => L("off"), DisplayServer.VSyncMode.Enabled => L("on"),
+            _ => DisplayServer.WindowGetVsyncMode().ToString()
         });
+        SettingsHint(details, "Reader size applies to touch previews only.");
+        AddPresetLink(display);
     }
+
+    private readonly List<Action> _refreshChoices = new();
 
     private void SettingsHint(Container parent, string title)
     {
@@ -444,25 +792,133 @@ public partial class ManagedProbe
         HomeAction(parent, "Launch presets", () => ShowLaunchConfigs());
     }
 
-    private void AddChoice(Container parent, string title, string[] names, Func<int> selected,
-        Func<int, LaunchOptions> change, Func<bool> enabled = null)
+    private VBoxContainer SettingsSection(Container parent, string title, string caption, string icon)
     {
-        SettingsHint(parent, title);
-        var row = new HBoxContainer { Name = title + "Choices" };
-        parent.AddChild(row);
-        for (int index = 0; index < names.Length; index++)
+        var body = DashboardCard(parent, "");
+        var style = CardStyle(new Color("#1f2330"), 18, 12);
+        style.BorderColor = new Color("#535a6b");
+        body.GetParent<PanelContainer>().AddThemeStyleboxOverride("panel", style);
+        var header = new HBoxContainer();
+        header.AddThemeConstantOverride("separation", 10);
+        body.AddChild(header);
+        var badge = new PanelContainer { CustomMinimumSize = new Vector2(46, 46), SizeFlagsVertical = SizeFlags.ShrinkCenter };
+        badge.AddThemeStyleboxOverride("panel", CardStyle(new Color("#1d5035"), 23));
+        badge.AddChild(new TextureRect { Texture = TileIcon(icon), StretchMode = TextureRect.StretchModeEnum.KeepCentered });
+        header.AddChild(badge);
+        Describe(header, title, caption, 19);
+        return body;
+    }
+
+    private void Describe(Container parent, string title, string caption, int size)
+    {
+        var text = LauncherColumn();
+        text.AddThemeConstantOverride("separation", 3);
+        parent.AddChild(text);
+        var label = DashboardLabel("", size);
+        text.AddChild(label);
+        _launcherHeadings.Add((label, title));
+        if (caption.Length > 0) SettingsHint(text, caption);
+    }
+
+    private void SettingsRow(Container parent, string title, string caption, string icon, Button widget, Func<LaunchOptions,bool> enabled = null)
+    {
+        var panel = new PanelContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        panel.AddThemeStyleboxOverride("panel", CardStyle(new Color("#292f3e"), 14, 10));
+        parent.AddChild(panel);
+        var line = new HBoxContainer { CustomMinimumSize = new Vector2(0, 46) };
+        line.AddThemeConstantOverride("separation", 8);
+        panel.AddChild(line);
+        line.AddChild(new TextureRect { Texture = TileIcon(icon), StretchMode = TextureRect.StretchModeEnum.KeepCentered });
+        Describe(line, title, caption, 16);
+        line.AddChild(widget);
+        if (enabled == null) return;
+        _refreshChoices.Add(() => {
+            widget.Disabled = !enabled(_displayOptions);
+            panel.Modulate = widget.Disabled ? new Color(1, 1, 1, 0.62f) : Colors.White;
+        });
+    }
+
+    private void BuildControlSettings()
+    {
+        var controls = SettingsGroup(LauncherSettings.Controls, "");
+        controls.GetParent<PanelContainer>().AddThemeStyleboxOverride("panel", CardStyle(Colors.Transparent, 0));
+
+        var input = SettingsSection(controls, "Input", "Choose how to play.", "Controls");
+        var modes = new HBoxContainer { Name = "InputChoices" };
+        modes.AddThemeConstantOverride("separation", 8);
+        input.AddChild(modes);
+        foreach (bool touch in new[] { true, false })
         {
-            int choice = index;
-            var button = HomeAction(row, names[index], () => {
+            var button = LauncherButton("");
+            button.Icon = TileIcon(touch ? "Controls" : "Gamepad");
+            button.IconAlignment = HorizontalAlignment.Center;
+            button.VerticalIconAlignment = VerticalAlignment.Top;
+            button.CustomMinimumSize = new Vector2(44, 92);
+            button.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            button.AddThemeFontSizeOverride("font_size", 15);
+            modes.AddChild(button);
+            button.Pressed += () => {
                 if (LauncherBusy) return;
-                _displayOptions = change(choice);
+                _displayOptions = _displayOptions with { TouchAssist = touch };
                 RefreshLaunchSummary();
-            });
+            };
             _refreshChoices.Add(() => {
-                button.Disabled = enabled != null && !enabled();
-                PaintButton(button, selected: selected() == choice);
+                button.Text = touch ? L("Touch optimized") + "\n" + L("Confirm and preview")
+                    : L("Original input") + "\n" + L("Gamepad or mouse");
+                bool active = _displayOptions.TouchAssist == touch;
+                PaintButton(button, selected: active);
+                var fill = CardStyle(new Color(active ? "#1e342a" : "#292f3e"), 12, 6);
+                fill.BorderColor = active ? new Color("#527963") : fill.BgColor;
+                button.AddThemeStyleboxOverride("normal", fill);
+                button.AddThemeStyleboxOverride("hover", fill);
             });
         }
+        var details = SettingsSection(controls, "Touch details", "Original input keeps these options inactive.", "Settings");
+        var rows = new GridContainer { Name = "TouchRows" };
+        rows.AddThemeConstantOverride("h_separation", 10);
+        rows.AddThemeConstantOverride("v_separation", 8);
+        rows.Resized += () => rows.Columns = rows.Size.X >= 690 ? 2 : 1;
+        details.AddChild(rows);
+        void Toggle(Container parent, string title, string caption, string icon,
+            Func<LaunchOptions,bool> read, Func<LaunchOptions,bool,LaunchOptions> set)
+        {
+            var toggle = LauncherSwitch(false);
+            SettingsRow(parent, title, caption, icon, toggle, o => parent != rows || o.TouchAssist);
+            toggle.Toggled += on => {
+                if (!LauncherBusy) _displayOptions = set(_displayOptions, on);
+                RefreshLaunchSummary();
+            };
+            _refreshChoices.Add(() => toggle.SetPressedNoSignal(read(_displayOptions)));
+        }
+        void Picker(string title, string icon, int[] values, string unit, Func<LaunchOptions,int> read,
+            Func<LaunchOptions,int,LaunchOptions> set, Func<LaunchOptions,bool> enabled)
+        {
+            var menu = new OptionButton { Flat = true, SizeFlagsVertical = SizeFlags.ShrinkCenter,
+                CustomMinimumSize = new Vector2(0, 44) };
+            menu.AddThemeColorOverride("font_color", AccentColor);
+            foreach (int value in values) menu.AddItem(value + unit, value);
+            SettingsRow(rows, title, "", icon, menu, enabled);
+            menu.ItemSelected += i => {
+                if (!LauncherBusy) _displayOptions = set(_displayOptions, values[(int)i]);
+                RefreshLaunchSummary();
+            };
+            _refreshChoices.Add(() => menu.Select(menu.GetItemIndex(read(_displayOptions))));
+        }
+        Toggle(rows, "Confirm reward cards", "Use the game’s checkmark to take a card.", "Confirm",
+            o => o.ConfirmCards, (o,b) => o with { ConfirmCards = b });
+        Toggle(rows, "Confirm shop relics", "Review the relic before paying.", "Confirm",
+            o => o.ConfirmRelics, (o,b) => o with { ConfirmRelics = b });
+        Toggle(rows, "Card tap and hold", "Tap a hand card to preview. Hold and release for details.", "Controls",
+            o => o.CardGestures, (o,b) => o with { CardGestures = b });
+        Toggle(rows, "Two-finger inspect", "Hold a hand card, tap with another finger, then release to read.", "Gesture",
+            o => o.TwoFingerReader, (o,b) => o with { TwoFingerReader = b });
+        Picker("Hold duration", "Controls", new[] { 350, 500, 750 }, " ms", o => o.HoldMs,
+            (o,i) => o with { HoldMs = i }, o => o.TouchAssist && o.CardGestures);
+        Picker("Reader", "Text", new[] { 100, 120, 140 }, "%", o => o.ReaderScale,
+            (o,i) => o with { ReaderScale = i }, o => o.TouchAssist);
+        Toggle(controls, "Built-in quick restart", "Single-player pause menu. External QuickRestart takes priority.",
+            "System", o => o.BuiltinRestart, (o,b) => o with { BuiltinRestart = b });
+        AddPresetLink(controls);
     }
 
     private VBoxContainer SettingsGroup(LauncherSettings section, string title)
@@ -478,6 +934,8 @@ public partial class ManagedProbe
     {
         bool selected = _profiles.Selected > 0;
         _restoreSave.Disabled = !selected;
+        _snapshotSummary.Text = string.Format(L("Snapshots: {0}/5"), _snapshotCount) +
+            (_snapshotCount == 0 ? "" : "\n" + _latestSnapshot + (_snapshotFiles < 0 ? "" : " · " + string.Format(L("{0} files"), _snapshotFiles)));
         _saveNotice.Text = _language.Detail(_saveMessage);
         _saveNotice.Visible = _saveNotice.Text.Length != 0;
         _saveSelection.Text = selected
@@ -503,7 +961,15 @@ public partial class ManagedProbe
         {
             bool active = i == (int)section;
             _settingsGroups[i].Visible = active;
-            PaintButton(_settingsTabs[i], selected: active);
+            var tab = _settingsTabs[i];
+            PaintButton(tab, selected: active);
+            tab.AddThemeFontSizeOverride("font_size", _language.IsChinese ? 16 : 13);
+            var fill = CardStyle(active ? new Color("#292f3e") : LauncherBackground, 0, 3);
+            fill.BorderColor = new Color("#616879");
+            if (i == 0) fill.CornerRadiusTopLeft = fill.CornerRadiusBottomLeft = 22;
+            if (i == _settingsTabs.Length - 1) fill.CornerRadiusTopRight = fill.CornerRadiusBottomRight = 22;
+            tab.AddThemeStyleboxOverride("normal", fill);
+            tab.AddThemeStyleboxOverride("hover", fill);
         }
         RefreshSaveSettings();
         foreach (var refresh in _refreshChoices) refresh();
@@ -547,7 +1013,6 @@ public partial class ManagedProbe
             foreach (Button tile in grid.GetChildren())
                 tile.CustomMinimumSize = new Vector2(44, wide ? 100 : 72);
         }
-        _launchOptions.Columns = safe.Size.X >= 570 ? 2 : 1;
     }
 
     private Button HomeAction(Container parent, string label, Action action = null, bool bind = true)
@@ -571,9 +1036,34 @@ public partial class ManagedProbe
         return button;
     }
 
+    private static CheckButton LauncherSwitch(bool selected)
+    {
+        var button = new CheckButton { ButtonPressed = selected, CustomMinimumSize = new Vector2(56, 44),
+            SizeFlagsVertical = SizeFlags.ShrinkCenter };
+        foreach (bool on in new[] { true, false })
+        {
+            using var image = new Image();
+            string track = on ? "#a5d4bb" : "#515769";
+            string thumb = on ? "#003921" : "#d5d9e4";
+            string svg = $"<svg xmlns='http://www.w3.org/2000/svg' width='50' height='30'><rect width='50' height='30' rx='15' fill='{track}'/><circle cx='{(on ? 35 : 15)}' cy='15' r='12' fill='{thumb}'/></svg>";
+            if (image.LoadSvgFromString(svg) == Error.Ok)
+                button.AddThemeIconOverride(on ? "checked" : "unchecked", ImageTexture.CreateFromImage(image));
+        }
+        return button;
+    }
+
     private static Texture2D TileIcon(string action)
     {
         string path = action switch {
+            "Players" => "M16 8A4 4 0 1 1 8 8A4 4 0 1 1 16 8 M5 20Q5 14 12 14Q19 14 19 20Z M3 9V10M21 9V10M2 18V16L4 14M22 18V16L20 14",
+            "SaveDisk" => "M4 3H17L21 7V21H3V3Z M7 3V9H16V3 M15 15A3 3 0 1 1 9 15A3 3 0 1 1 15 15",
+            "Camera" => "M3 7H7L9 4H15L17 7H21V20H3Z M16 13A4 4 0 1 1 8 13A4 4 0 1 1 16 13",
+            "Transfer" => "M3 8H20L15 3 M21 16H4L9 21",
+            "Gamepad" => "M7 6H17Q20 6 21 11L22 17Q22 21 18 18L15 15H9L6 18Q2 21 2 17L3 11Q4 6 7 6Z M6 11H10M8 9V13M15 12H15.5M18 10H18.5",
+            "Confirm" => "M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12 M7 12L11 16L17 9",
+            "Gesture" => "M3 5Q13 1 6 12T13 13Q22 3 20 14Q18 23 14 19T22 13",
+            "Sparkle" => "M10 3L12 10L19 12L12 14L10 21L8 14L1 12L8 10Z M19 2V8M16 5H22",
+            "Text" => "M3 6V4H15V6M9 4V20 M14 11H22M18 11V20",
             "Home" => "M3 11L12 3L21 11V21H15V14H9V21H3Z",
             "Mods" => "M3 6H9C7 0 17 0 15 6H20V11C14 9 14 19 20 17V21H3Z",
             "Versions" => "M2 8L12 3L22 8L12 13Z M2 12L12 17L22 12 M2 16L12 21L22 16",

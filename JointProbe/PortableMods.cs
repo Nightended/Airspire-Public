@@ -44,9 +44,10 @@ internal static partial class DllModAudit
         File.Delete(path); // Never recursively remove a shared Mod root, working tree or save.
     }
 
-    internal static string VersionLabel(string root, string name) => VersionLabel(root, name, out _, out _);
+    internal static string VersionLabel(string root, string name) => VersionLabel(root, name, out _, out _, out _, out _);
 
-    internal static string VersionLabel(string root, string name, out bool archiveOnly, out string[] requires)
+    internal static string VersionLabel(string root, string name, out bool archiveOnly, out string[] requires,
+        out string title, out string author)
     {
         if (!IsPortable(name)) throw new InvalidDataException("Invalid DLL package name.");
         using var input = LocalMods.Open(Path.Combine(LocalMods.Store(root), name));
@@ -58,6 +59,16 @@ internal static partial class DllModAudit
         using var config = new MemoryStream(json, false);
         var info = Parse(config, id);
         requires = info.Dependencies.Select(d => d.Id).ToArray();
+        using var doc = JsonDocument.Parse(json);
+        string Caption(string key, string fallback)
+        {
+            if (!doc.RootElement.TryGetProperty(key, out var field) || field.ValueKind != JsonValueKind.String)
+                return fallback;
+            string text = (field.GetString() ?? "").Trim();
+            return text.Length is > 0 and <= 128 && !text.Any(char.IsControl) ? text : fallback;
+        }
+        title = Caption("name", id);
+        author = Caption("author", "");
         return info.Version.ToString();
     }
 

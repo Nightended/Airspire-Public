@@ -17,7 +17,6 @@ public partial class ManagedProbe : Control
     private readonly RoundTrip _round = new();
     private string _proxy = "SKIP";
     private ScrollContainer _homeScroll;
-    private GridContainer _launchOptions;
     private VBoxContainer _diagnostics;
     private Label _diagnosticStatus;
 
@@ -86,27 +85,6 @@ public partial class ManagedProbe : Control
         Resized += LayoutLauncher;
         Callable.From(LayoutLauncher).CallDeferred();
 
-        CheckButton Option(string text)
-        {
-            var box = new CheckButton {
-                Text = text, CustomMinimumSize = new Vector2(0, 44), SizeFlagsHorizontal = SizeFlags.ExpandFill
-            };
-            BindHome(box, text);
-            _launchOptions.AddChild(box);
-            return box;
-        }
-        _delayDraw = Option("Pause before menu");
-        _noParticles = Option("Menu particles off");
-        _noBackground = Option("Animated backdrop off");
-        _warm = Option("Warm all effects");
-        _preload = Option("Staged preload");
-        _preloadLimit = new OptionButton {
-            CustomMinimumSize = new Vector2(0, 44), SizeFlagsHorizontal = SizeFlags.ExpandFill
-        };
-        _preloadLimit.AddItem("1 request",1);
-        _preloadLimit.AddItem("2 requests",2);
-        _launchOptions.AddChild(_preloadLimit);
-        _performanceHudToggle = Option("Perf HUD");
         _launchProfiles = new LaunchProfiles(ProjectSettings.GlobalizePath("user://Airspire-launch.cfg"));
         try { _launchProfiles.Load(); }
         catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
@@ -255,6 +233,50 @@ public partial class ManagedProbe : Control
             ShowHomeStatus();
             return;
         }
+        if (!HasMods) { StartBootScan(); return; }
+
+        // Validate the final combination once, off the UI thread, before mounting anything.
+        string root = ProjectSettings.GlobalizePath("user://");
+        string bundle = Path.GetDirectoryName(OS.GetExecutablePath());
+        string documents = OS.GetEnvironment("AIRSPIRE_DOCUMENTS");
+        bool library = BaseLibSelected, quick = DllModPairSelected;
+        var extra = PortableSelection;
+        var textures = new System.Collections.Generic.List<string>(_textureMods);
+        foreach (string name in extra)
+        {
+            string reason = DllModAudit.HoldReason(name);
+            if (reason.Length == 0) continue;
+            _modMessage = DllModAudit.PortableId(name) + " · " + L(reason);
+            ShowMods();
+            return;
+        }
+        StartLocalOperation(() => {
+            ModCompatibility.Begin(root, library, quick, extra, textures);
+            try
+            {
+                LocalMods.CheckSelection(root, textures);
+                if (library || extra.Length > 0)
+                {
+                    var plan = new System.Collections.Generic.List<DllModAudit.RuntimeModule>();
+                    if (library) plan.AddRange(DllModAudit.ReadPair(DllModAudit.PairPath(root), quick));
+                    ModCompatibility.Advance(root, "dependencies");
+                    plan.AddRange(DllModAudit.ResolvePortable(root, extra, library, quick, true));
+                    DllModAudit.CheckRuntime(plan.ToArray(), DllModAudit.GameInventory(documents), bundle);
+                }
+                ModCompatibility.Advance(root, "ready");
+            }
+            catch (Exception ex) { ModCompatibility.Fail(root, ex); throw; }
+            return "";
+        }, _ => {
+            _returnToMods = false;
+            _modMessage = "";
+            StartBootScan();
+        }, modOperation: true);
+        _localFailureLabel = library || extra.Length > 0 ? "Mod dependency check failed" : "Check texture conflicts or package limits.";
+    }
+
+    private void StartBootScan()
+    {
         if (_nativeLab == null || !_nativeLab.Call("hide_assets_if_idle").AsBool() || _packAttempted)
         {
             _status.Text = L("Boot needs native plugins and a clean launch. Restart app.");
@@ -488,7 +510,8 @@ public partial class ManagedProbe : Control
         _noBackground.ButtonPressed, _warm.ButtonPressed, StagedPreload, PreloadRequestLimit, _performanceHudToggle.ButtonPressed,
         _displayOptions.Layout, _displayOptions.NativeGraphics, _displayOptions.TouchAssist, _displayOptions.ReaderScale,
         _displayOptions.Snapshots, _displayOptions.ConfirmCards, _displayOptions.ConfirmRelics, _displayOptions.CardGestures,
-        _displayOptions.PowerSaving, _displayOptions.HighFps, _displayOptions.BuiltinRestart, _displayOptions.RecordFrames, _displayOptions.FastModStartup, _displayOptions.ExtraAstc, _displayOptions.SparkPool, _displayOptions.RoomMemory);
+        _displayOptions.PowerSaving, _displayOptions.HighFps, _displayOptions.BuiltinRestart, _displayOptions.RecordFrames, _displayOptions.FastModStartup, _displayOptions.ExtraAstc, _displayOptions.SparkPool, _displayOptions.RoomMemory,
+        _displayOptions.TwoFingerReader, _displayOptions.HoldMs);
 
     private string LaunchConfigurationLabel() => L("Config") + " " + ProfileName(_launchProfiles.Active) +
         (ReadLaunchOptions() == _launchProfiles.Active.Options ? "" : L(" (edited)"));
@@ -501,6 +524,7 @@ public partial class ManagedProbe : Control
     private void ApplyLaunchOptions(LaunchOptions options)
     {
         _displayOptions = options;
+        _resumePreload = (options.StagedPreload || !options.WarmEffects, options.WarmEffects);
         _delayDraw.SetPressedNoSignal(options.PauseBeforeMenu);
         _noParticles.SetPressedNoSignal(options.MenuParticlesOff);
         _noBackground.SetPressedNoSignal(options.AnimatedBackdropOff);
@@ -540,7 +564,10 @@ public partial class ManagedProbe : Control
     public void AttachTouchAssist(Node game)
     {
         if (!_displayOptions.TouchAssist) return;
-        var assist = new TouchAssist { CardGestures = _displayOptions.CardGestures };
+        var assist = new TouchAssist {
+            CardGestures = _displayOptions.CardGestures, TwoFingerReader = _displayOptions.TwoFingerReader,
+            HoldMs = _displayOptions.HoldMs
+        };
         try
         {
             assist.Bind(game.GetType().Assembly, _displayOptions.ReaderScale, L, _bootLog.Write);
@@ -573,23 +600,33 @@ public partial class ManagedProbe : Control
     private void RefreshProfiles()
     {
         _profiles.Clear();
+        _snapshotCount = 0;
+        _latestSnapshot = "";
         _profiles.AddItem(L("Current save"));
         string root = ProjectSettings.GlobalizePath("user://");
         if (Directory.Exists(root))
             foreach (var dir in LabProfile.Backups(root))
             {
-                _profiles.AddItem(L(dir.Name.StartsWith(LabProfile.SnapshotPrefix, StringComparison.Ordinal) ? "Snapshot" : "Backup") + " " + BackupLabel(dir, LabProfile.BackupPrefix.Length));
+                bool snapshot = dir.Name.StartsWith(LabProfile.SnapshotPrefix, StringComparison.Ordinal);
+                string kind = !snapshot ? "Backup" : dir.Name.EndsWith("-exit", StringComparison.Ordinal) ? "On exit" :
+                    dir.Name.EndsWith("-manual", StringComparison.Ordinal) ? "Manual snapshot" : "Before launch";
+                string label = L(kind) + " " + BackupLabel(dir, LabProfile.BackupPrefix.Length, out int files);
+                if (snapshot && ++_snapshotCount == 1) { _latestSnapshot = label; _snapshotFiles = files; }
+                _profiles.AddItem(label);
                 _profiles.SetItemMetadata(_profiles.ItemCount - 1, dir.Name);
             }
         _profiles.Selected = 0;
     }
 
-    private string BackupLabel(DirectoryInfo dir, int prefixLength)
+    private string BackupLabel(DirectoryInfo dir, int prefixLength) => BackupLabel(dir, prefixLength, out _);
+
+    private string BackupLabel(DirectoryInfo dir, int prefixLength, out int files)
     {
+        files = -1;
         string label = dir.LastWriteTime.ToString("yyyy-MM-dd HH:mm") + "   " + dir.Name.Substring(prefixLength, 6);
         try
         {
-            long bytes = LabProfile.BackupSize(dir);
+            long bytes = LabProfile.BackupSize(dir, out files);
             return label + (bytes >= 1L << 30 ? $"   {bytes / (double)(1L << 30):0.##} GiB" :
                 bytes >= 1L << 20 ? $"   {bytes / (double)(1L << 20):0.##} MiB" :
                 bytes >= 1024 ? $"   {bytes / 1024.0:0.##} KiB" : $"   {bytes} B");
@@ -760,35 +797,125 @@ public partial class ManagedProbe : Control
         string root = ProjectSettings.GlobalizePath("user://");
         var page = new AcceptDialog { Title = L("Local Mods"), OkButtonText = L("Close") };
         var content = LauncherColumn();
-        var choices = new System.Collections.Generic.List<(string Id, CheckBox Box)>();
-        CheckBox Choice(string id, string text, bool selected)
+        page.AddThemeStyleboxOverride("panel", CardStyle(new Color("#101218"), 16, 10));
+        var choices = new System.Collections.Generic.List<(string Id, CheckButton Box, string Caption)>();
+        var rows = new System.Collections.Generic.List<(Control Card, string Key, string Search, bool Texture)>();
+        var dependencies = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var header = new HBoxContainer();
+        content.AddChild(header);
+        var count = DashboardLabel("", 15, AccentColor);
+        count.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        header.AddChild(count);
+        var master = LauncherSwitch(HasMods);
+        master.Text = L("Allow Mods");
+        header.AddChild(master);
+        var search = new LineEdit { PlaceholderText = L("Name, ID, author or dependency"),
+            ClearButtonEnabled = true, CustomMinimumSize = new Vector2(0, 46) };
+        search.AddThemeStyleboxOverride("normal", CardStyle(new Color("#292e3d"), 22, 12));
+        search.AddThemeFontSizeOverride("font_size", 15);
+        content.AddChild(search);
+        var actionsRow = new HBoxContainer();
+        content.AddChild(actionsRow);
+        var tools = LauncherColumn();
+        tools.Visible = false;
+        content.AddChild(tools);
+        var status = DashboardLabel("", 14, AccentColor);
+        content.AddChild(status);
+        status.Visible = false;
+        void Notify(string message)
         {
-            var box = new CheckBox { Text = text, ButtonPressed = selected, CustomMinimumSize = new Vector2(0,44),
-                TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis };
-            choices.Add((id, box));
-            content.AddChild(box);
+            status.Text = message;
+            status.Visible = message.Length > 0;
+            if (content.GetParent() is ScrollContainer scroll)
+                scroll.CallDeferred(ScrollContainer.MethodName.EnsureControlVisible, status);
+        }
+        var list = LauncherColumn();
+        content.AddChild(list);
+        var rules = LauncherColumn();
+        var history = LauncherColumn();
+        void RefreshCount()
+        {
+            int number = choices.FindAll(item => item.Box.ButtonPressed).Count;
+            count.Text = L("Selected") + "  " + number + " / " + choices.Count;
+            master.SetPressedNoSignal(number > 0);
+        }
+        CheckButton Choice(string id, string key, string title, string subtitle, bool selected,
+            string detail = "", string warning = "", bool texture = false)
+        {
+            var card = new PanelContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+            var stack = LauncherColumn();
+            stack.AddThemeConstantOverride("separation", 4);
+            card.AddChild(stack);
+            var line = new HBoxContainer();
+            stack.AddChild(line);
+            var info = LauncherColumn();
+            info.AddThemeConstantOverride("separation", 2);
+            line.AddChild(info);
+            var expand = new Button { Text = title, Flat = true, ToggleMode = true,
+                Alignment = HorizontalAlignment.Left, ClipText = true,
+                TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
+                CustomMinimumSize = new Vector2(0, 44), TooltipText = title };
+            expand.AddThemeFontSizeOverride("font_size", 18);
+            info.AddChild(expand);
+            info.AddChild(DashboardLabel(subtitle, 14, MutedColor));
+            var box = LauncherSwitch(selected);
+            box.TooltipText = key;
+            line.AddChild(box);
+            string caption = title + "\nID  " + key + "\n" + subtitle;
+            var details = DashboardLabel(title + "\nID  " + key + (detail.Length == 0 ? "" : "\n" + detail), 14);
+            details.Visible = false;
+            stack.AddChild(details);
+            expand.Toggled += on => details.Visible = on;
+            if (warning.Length > 0) stack.AddChild(DashboardLabel(warning, 14, new Color("#efbf84")));
+            var style = CardStyle(new Color("#1f2330"), 14, 10);
+            card.AddThemeStyleboxOverride("panel", style);
+            void Highlight(bool on) => style.BorderColor = new Color(on ? "#527963" : "#343945");
+            Highlight(selected);
+            box.Toggled += on => {
+                Highlight(on);
+                RefreshCount();
+                status.Visible = false;
+            };
+            choices.Add((id, box, caption + "\n" + detail));
+            rows.Add((card, key, caption + "\n" + detail, texture));
             return box;
         }
-        content.AddChild(DashboardLabel(L("Mods use the separate Mod Lab saves."), 15));
-        var status = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
-        CheckBox trust = null;
-        AddActionButton(content, "Disable all Mods", () => {
+        var previous = new System.Collections.Generic.HashSet<string>();
+        master.Toggled += on => {
+            if (on)
+            {
+                if (!choices.Exists(item => item.Box.ButtonPressed))
+                    foreach (var item in choices) item.Box.ButtonPressed = previous.Contains(item.Id);
+                if (previous.Count == 0)
+                {
+                    Notify(L("Choose Mods below."));
+                    return;
+                }
+                RefreshCount();
+                Notify(L("Selection restored."));
+                return;
+            }
+            previous.Clear();
+            foreach (var item in choices)
+                if (item.Box.ButtonPressed) previous.Add(item.Id);
             foreach (var item in choices) item.Box.ButtonPressed = false;
+            RefreshCount();
             _launchMod = null;
             PortableSelection = Array.Empty<string>();
             _textureMods.Clear();
             ShowHomeStatus();
-            status.Text = L("Off");
-        });
+            Notify(L("Off"));
+        };
         try
         {
             if (OS.HasFeature("ios") && System.IO.File.Exists(DllModAudit.PairPath(root)))
             {
-                var library = Choice(BaseOnly, "BaseLib 3.4.10", BaseLibSelected);
-                var restart = Choice(DllModAudit.PairName, "QuickRestart 2.0.0", DllModPairSelected);
+                var library = Choice(BaseOnly, "BaseLib", "BaseLib", "v3.4.10", BaseLibSelected);
+                var restart = Choice(DllModAudit.PairName, "QuickRestart", "QuickRestart", "v2.0.0", DllModPairSelected,
+                    L("QuickRestart requires BaseLib and a successful Harmony probe."));
                 library.Toggled += on => { if (!on) restart.ButtonPressed = false; };
                 restart.Toggled += on => { if (on) library.ButtonPressed = true; };
-                content.AddChild(DashboardLabel(L("QuickRestart requires BaseLib and a successful Harmony probe."), 14, MutedColor));
+                dependencies.Add("BaseLib");
             }
             if (OS.HasFeature("ios"))
             {
@@ -800,38 +927,35 @@ public partial class ManagedProbe : Control
                     string version;
                     bool archiveOnly = false;
                     string[] requires = Array.Empty<string>();
-                    try { version = DllModAudit.VersionLabel(root, file, out archiveOnly, out requires); }
-                    catch (Exception) { version = "?"; }
+                    string title, author;
+                    try { version = DllModAudit.VersionLabel(root, file, out archiveOnly, out requires, out title, out author); }
+                    catch (Exception) { version = "?"; title = id; author = ""; }
+                    dependencies.UnionWith(requires);
                     var rule = ModCompatibility.Rule(root, file);
-                    var choice = Choice(file, id + " · v" + version + " · " + file[^68..^60] + " · " + L("Rule " + rule),
-                        Array.IndexOf(PortableSelection, file) >= 0);
-                    if (archiveOnly)
-                        content.AddChild(DashboardLabel(L(DllModAudit.HoldReason(file)), 14, new Color("#efbf84")));
-                    if (requires.Length > 0)
-                        content.AddChild(DashboardLabel(L("Requires") + "  " + string.Join(", ", requires), 14, MutedColor));
+                    string detail = file[^68..^60] + " · " + L("Rule " + rule);
+                    if (requires.Length > 0) detail += "\n" + L("Requires") + "  " + string.Join(", ", requires);
+                    var choice = Choice(file, id, title, "v" + version + (author.Length > 0 ? "  ·  " + author : "  ·  " + id),
+                        Array.IndexOf(PortableSelection, file) >= 0, detail,
+                        archiveOnly ? L(DllModAudit.HoldReason(file)) : "");
                     choice.Toggled += on => {
-                        if (trust != null) trust.ButtonPressed = false;
                         if (!on) return;
                         foreach (var other in choices)
                             if (other.Id != file && DllModAudit.IsPortable(other.Id) &&
                                 string.Equals(id, DllModAudit.PortableId(other.Id), StringComparison.OrdinalIgnoreCase))
-                                other.Box.SetPressedNoSignal(false);
+                                other.Box.ButtonPressed = false;
                     };
                 }
                 if (any)
                 {
-                    content.AddChild(DashboardLabel(L("Select one version per Mod. Select an older version to roll back."), 14, MutedColor));
-                    content.AddChild(DashboardLabel(L("DLLs run with app permissions and can modify saves. Only enable trusted code."), 14, new Color("#efbf84")));
-                    trust = new CheckBox { Text = L("I trust the selected third-party DLLs"), CustomMinimumSize = new Vector2(0, 46) };
-                    content.AddChild(trust);
+                    rules.AddChild(DashboardLabel(L("Select one version per Mod. Select an older version to roll back."), 14, MutedColor));
                     var mode = new OptionButton { CustomMinimumSize = new Vector2(0, 46) };
                     string[] actions = { "auto", "sync", "models", "scene", "undo" };
                     foreach (var action in actions) mode.AddItem(L("Rule " + action));
-                    content.AddChild(DashboardLabel(L("Local rules affect one DLL version. Manual rules disable batch acceleration for this launch."), 14, MutedColor));
-                    content.AddChild(mode);
-                    AddActionButton(content, "Save or roll back local rule", () => {
+                    rules.AddChild(DashboardLabel(L("Local rules affect one DLL version. Manual rules disable batch acceleration for this launch."), 14, MutedColor));
+                    rules.AddChild(mode);
+                    AddActionButton(rules, "Save or roll back local rule", () => {
                         var picked = choices.FindAll(item => DllModAudit.IsPortable(item.Id) && item.Box.ButtonPressed);
-                        if (picked.Count != 1) { status.Text = L("Select one DLL version for this rule."); return; }
+                        if (picked.Count != 1) { Notify(L("Select one DLL version for this rule.")); return; }
                         string name = picked[0].Id;
                         string action = actions[mode.Selected];
                         page.Hide();
@@ -842,18 +966,17 @@ public partial class ManagedProbe : Control
                         }, modOperation: true);
                         _localFailureLabel = "Local rule unavailable";
                     });
-                    AddActionButton(content, "Remove one installed version", () => {
+                    AddActionButton(rules, "Remove one installed version", () => {
                         var picked = choices.FindAll(item => DllModAudit.IsPortable(item.Id) && item.Box.ButtonPressed);
-                        if (picked.Count != 1) { status.Text = L("Select one third-party DLL version to remove."); return; }
+                        if (picked.Count != 1) { Notify(L("Select one third-party DLL version to remove.")); return; }
                         var target = picked[0];
-                        if (Array.IndexOf(PortableSelection, target.Id) >= 0)
-                        { status.Text = L("Disable this version before removing it."); return; }
                         var confirm = new ConfirmationDialog {
                             Title = L("Remove one installed version"), DialogAutowrap = true,
-                            DialogText = target.Box.Text + "\n" + L("Keep settings, saves and other installed versions."),
+                            DialogText = target.Caption + "\n" + L("Keep settings, saves and other installed versions."),
                             OkButtonText = L("Remove version"), CancelButtonText = L("Cancel")
                         };
                         confirm.Confirmed += () => {
+                            target.Box.ButtonPressed = false;
                             confirm.QueueFree();
                             page.Hide();
                             page.QueueFree();
@@ -871,25 +994,87 @@ public partial class ManagedProbe : Control
             }
             foreach (string name in LocalMods.Installed(root))
             {
-                Choice(name, name[..^4], _textureMods.Contains(name));
+                Choice(name, name[..^21], name[..^21], name[^20..^4], _textureMods.Contains(name), texture: true);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
             _modMessage = Diagnose(ex);
         }
-        if (choices.Count == 0) content.AddChild(DashboardLabel(L("No installed Mods"), 15));
+        RefreshCount();
+        master.Disabled = choices.Count == 0;
+        var filters = new System.Collections.Generic.List<Action<string>>();
+        bool Library(string key) => dependencies.Contains(key) || key.EndsWith("Lib", StringComparison.OrdinalIgnoreCase)
+            || key.EndsWith("API", StringComparison.OrdinalIgnoreCase) || key.Equals("ModConfig", StringComparison.OrdinalIgnoreCase);
+        foreach (string group in new[] { "Libraries", "Content Mods", "Texture Mods" })
+        {
+            var members = rows.FindAll(row => (row.Texture ? "Texture Mods" : Library(row.Key) ? "Libraries" : "Content Mods") == group);
+            if (members.Count == 0) continue;
+            var heading = LauncherButton("");
+            heading.Flat = true;
+            heading.Alignment = HorizontalAlignment.Left;
+            heading.ToggleMode = true;
+            list.AddChild(heading);
+            var grid = new GridContainer();
+            grid.AddThemeConstantOverride("h_separation", 10);
+            grid.AddThemeConstantOverride("v_separation", 8);
+            grid.Resized += () => grid.Columns = grid.Size.X >= 660 && members.Count > 1 ? 2 : 1;
+            list.AddChild(grid);
+            foreach (var row in members) grid.AddChild(row.Card);
+            void Filter(string query)
+            {
+                int matches = 0;
+                foreach (var row in members)
+                {
+                    row.Card.Visible = row.Search.Contains(query, StringComparison.OrdinalIgnoreCase);
+                    if (row.Card.Visible) matches++;
+                }
+                heading.Visible = matches > 0;
+                heading.Text = (heading.ButtonPressed ? "▸  " : "▾  ") + L(group) + "  (" + matches + ")";
+                grid.Visible = matches > 0 && !heading.ButtonPressed;
+            }
+            filters.Add(Filter);
+            heading.Toggled += _ => Filter(search.Text.Trim());
+        }
+        var empty = DashboardLabel(L(rows.Count == 0 ? "No installed Mods" : "No matching Mods"), 15, MutedColor);
+        list.AddChild(empty);
+        void Search(string text)
+        {
+            string query = text.Trim();
+            foreach (var filter in filters) filter(query);
+            empty.Visible = !rows.Exists(row => row.Card.Visible);
+        }
+        search.TextChanged += Search;
+        Search("");
+        content.AddChild(DashboardLabel(L("Mods use the separate Mod Lab saves."), 14, MutedColor));
+        void Fold(string label, VBoxContainer body)
+        {
+            if (body.GetChildCount() == 0) { body.Free(); return; }
+            var toggle = LauncherButton("");
+            toggle.ToggleMode = true;
+            PaintButton(toggle);
+            void Display(bool open)
+            {
+                toggle.Text = (open ? "−  " : "+  ") + L(label);
+                body.Visible = open;
+            }
+            toggle.Toggled += Display;
+            Display(false);
+            content.AddChild(toggle);
+            content.AddChild(body);
+        }
+        Fold("Rules and removal", rules);
         try
         {
             var report = ModCompatibility.Describe(root, _language.IsChinese);
             if (report.Length > 0)
             {
-                content.AddChild(DashboardLabel(L("Last Mod compatibility check"), 17, AccentColor));
-                content.AddChild(DashboardLabel(report, 15, MutedColor));
+                history.AddChild(DashboardLabel(L("Last Mod compatibility check"), 17, AccentColor));
+                history.AddChild(DashboardLabel(report, 15, MutedColor));
             }
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
-        { content.AddChild(DashboardLabel(L("Record unavailable"), 15)); }
+        { history.AddChild(DashboardLabel(L("Record unavailable"), 15)); }
         try
         {
             if (new FileInfo(ModRecord) is { Exists: true, Length: < 8192 } record &&
@@ -899,85 +1084,40 @@ public partial class ManagedProbe : Control
                     (selection.Attributes & FileAttributes.ReparsePoint) == 0)
                 {
                     var saved = File.ReadAllLines(selection.FullName);
-                    AddActionButton(content, "Restore last selection", () => {
+                    AddActionButton(tools, "Restore last selection", () => {
                         if (Array.Exists(saved, id => !choices.Exists(entry => entry.Id == id)))
-                        { status.Text = L("Some Mods are missing."); return; }
+                        { Notify(L("Some Mods are missing.")); return; }
                         foreach (var item in choices) item.Box.ButtonPressed = Array.IndexOf(saved, item.Id) >= 0;
-                        status.Text = L("Selection restored. Apply to use.");
+                        Notify(L("Selection restored."));
                     });
                 }
                 var lines = File.ReadAllLines(ModRecord);
                 if (lines.Length > 1)
                 {
-                    content.AddChild(DashboardLabel(L("Last Mod launch") + "\n" + lines[0] + "\n" +
+                    history.AddChild(DashboardLabel(L("Last Mod launch") + "\n" + lines[0] + "\n" +
                         string.Join(" → ", Array.ConvertAll(lines[1..], line =>
                             line.StartsWith("Mounted ", StringComparison.Ordinal) ? L("Mounted") + line[7..] : L(line))), 14, MutedColor));
                     if (lines[^1] != "Menu reached")
-                        content.AddChild(DashboardLabel(L("Menu not confirmed. Mods are off on restart."), 15, new Color("#efbf84")));
+                        history.AddChild(DashboardLabel(L("Menu not confirmed. Mods are off on restart."), 15, new Color("#efbf84")));
                 }
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { status.Text = L("Record unavailable"); }
-        AddActionButton(content, "Use for next launch", () => {
-            var selected = choices.FindAll(x => x.Box.ButtonPressed);
-            var extra = selected.FindAll(x => DllModAudit.IsPortable(x.Id)).ConvertAll(x => x.Id).ToArray();
-            foreach (string name in extra)
-            {
-                string reason = DllModAudit.HoldReason(name);
-                if (reason.Length != 0) { status.Text = DllModAudit.PortableId(name) + " · " + L(reason); return; }
-            }
-            if (extra.Length > 0 && trust?.ButtonPressed != true)
-            { status.Text = L("Confirm that you trust these DLLs before enabling them."); return; }
-            var textures = selected.FindAll(x => x.Id != DllModAudit.PairName && x.Id != BaseOnly && !DllModAudit.IsPortable(x.Id)).ConvertAll(x => x.Id);
-            bool quick = selected.Exists(x => x.Id == DllModAudit.PairName);
-            bool library = quick || selected.Exists(x => x.Id == BaseOnly);
-            if (selected.Count > 0) ModCompatibility.Begin(root, library, quick, extra, textures);
-            try { LocalMods.CheckSelection(root, textures); }
-            catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
-            {
-                ModCompatibility.Fail(root, ex);
-                status.Text = L("Check texture conflicts or package limits.") + "\n" + ex.Message;
-                return;
-            }
-            string Apply()
-            {
-                _launchMod = quick ? DllModAudit.PairName : library ? BaseOnly : null;
-                PortableSelection = extra;
-                _textureMods.Clear();
-                _textureMods.AddRange(textures);
-                ShowHomeStatus();
-                return L("Next launch Mod") + "   " + LaunchModLabel() +
-                    (HasDllMods ? "\n" + L("Experimental DLL launch requires a successful Harmony probe for this build.") : "");
-            }
-            if (extra.Length == 0 && !library)
-            {
-                if (textures.Count > 0) ModCompatibility.Advance(root, "ready");
-                status.Text = Apply();
-                return;
-            }
-            string bundle = Path.GetDirectoryName(OS.GetExecutablePath());
-            string documents = OS.GetEnvironment("AIRSPIRE_DOCUMENTS");
-            page.Hide();
-            page.QueueFree();
-            StartLocalOperation(() => {
-                try
-                {
-                    var plan = new System.Collections.Generic.List<DllModAudit.RuntimeModule>();
-                    if (library) plan.AddRange(DllModAudit.ReadPair(DllModAudit.PairPath(root), quick));
-                    ModCompatibility.Advance(root, "dependencies");
-                    plan.AddRange(DllModAudit.ResolvePortable(root, extra, library, quick, true));
-                    DllModAudit.CheckRuntime(plan.ToArray(), DllModAudit.GameInventory(documents), bundle);
-                    ModCompatibility.Advance(root, "ready");
-                }
-                catch (Exception ex) { ModCompatibility.Fail(root, ex); throw; }
-                return "";
-            }, _ => {
-                _returnToMods = false;
-                _modMessage = Apply();
-                ShowMods();
-            }, modOperation: true);
-            _localFailureLabel = "Mod dependency check failed";
-        });
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Notify(L("Record unavailable")); }
+        Fold("Launch history", history);
+        // Keep the selection in memory only. Reopening the app still starts with Mods off.
+        void UpdateSelection()
+        {
+            var selected = choices.FindAll(item => item.Box.ButtonPressed);
+            _launchMod = selected.Exists(item => item.Id == DllModAudit.PairName) ? DllModAudit.PairName :
+                selected.Exists(item => item.Id == BaseOnly) ? BaseOnly : null;
+            PortableSelection = selected.FindAll(item => DllModAudit.IsPortable(item.Id)).ConvertAll(item => item.Id).ToArray();
+            _textureMods.Clear();
+            foreach (var item in selected)
+                if (item.Id != BaseOnly && item.Id != DllModAudit.PairName && !DllModAudit.IsPortable(item.Id))
+                    _textureMods.Add(item.Id);
+            ShowHomeStatus();
+        }
+        foreach (var item in choices) item.Box.Toggled += _ => UpdateSelection();
         void PickMod(string name)
         {
             if (OS.HasFeature("ios"))
@@ -992,7 +1132,7 @@ public partial class ManagedProbe : Control
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    status.Text = _language.Detail(Diagnose(ex));
+                    Notify(_language.Detail(Diagnose(ex)));
                 }
                 return;
             }
@@ -1006,36 +1146,44 @@ public partial class ManagedProbe : Control
             page.AddChild(dialog);
             dialog.PopupCentered(new Vector2I(590, 390));
         }
-        AddActionButton(content, "Import Mod ZIP", () => PickMod(LocalMods.ImportName));
-        AddActionButton(content, "Check DLL Mod ZIP", () => PickMod(DllModAudit.PickerName));
+        var import = AddActionButton(actionsRow, "Import Mod", () => PickMod(LocalMods.ImportName));
+        import.Icon = TileIcon("Export save");
+        PaintButton(import);
+        var more = AddActionButton(actionsRow, "Mod tools", () => tools.Visible = !tools.Visible);
+        more.Icon = TileIcon("Settings");
+        PaintButton(more);
+        AddActionButton(tools, "Check DLL Mod ZIP", () => PickMod(DllModAudit.PickerName));
         if (OS.HasFeature("ios"))
         {
-            AddActionButton(content, "Import third-party DLL ZIP", () => PickMod(DllModAudit.PortablePicker));
-            AddActionButton(content, "Import BaseLib + QuickRestart ZIP", () => PickMod(DllModAudit.PairName));
+            AddActionButton(tools, "Import third-party DLL ZIP", () => PickMod(DllModAudit.PortablePicker));
+            AddActionButton(tools, "Import BaseLib + QuickRestart ZIP", () => PickMod(DllModAudit.PairName));
             if (!_proofNeedsRestart && HasCurrentProof())
-                content.AddChild(DashboardLabel(L("Harmony verified for this build and OS."), 15, AccentColor));
-            AddActionButton(content, "Prove Harmony interpreter", () => {
+                tools.AddChild(DashboardLabel(L("Harmony verified for this build and OS."), 15, AccentColor));
+            AddActionButton(tools, "Prove Harmony interpreter", () => {
                 if (_proofNeedsRestart)
                 {
-                    status.Text = L("Restart Mod Lab before starting the game.");
+                    Notify(L("Restart Mod Lab before starting the game."));
                     return;
                 }
                 if (!System.IO.File.Exists(Path.Combine(OS.GetEnvironment("AIRSPIRE_DOCUMENTS"), "Airspire-Harmony.bin")))
                 {
-                    status.Text = L("Place Airspire-Harmony.bin in the Mod Lab folder.");
+                    Notify(L("Place Airspire-Harmony.bin in the Mod Lab folder."));
                     return;
                 }
                 Request(8, 11, out string report);
                 _proofNeedsRestart = !report.StartsWith("HARMONY BLOCKED / ", StringComparison.Ordinal);
-                _modMessage = report + (_proofNeedsRestart ? "\nRestart Mod Lab before starting the game." : "");
-                status.Text = _language.Detail(_modMessage);
+                Notify(_language.Detail(report + (_proofNeedsRestart ? "\nRestart Mod Lab before starting the game." : "")));
             });
         }
-        if (_modMessage.Length > 0) status.Text = _language.Detail(_modMessage);
-        content.AddChild(status);
+        if (_modMessage.Length > 0)
+        {
+            Notify(_language.Detail(_modMessage));
+            _modMessage = "";
+        }
+        foreach (var child in tools.GetChildren()) if (child is Button btn) PaintButton(btn);
         page.Confirmed += page.QueueFree;
         page.Canceled += page.QueueFree;
-        OpenLauncherPage(page, content, 510, 440);
+        OpenLauncherPage(page, content, 860, 820);
     }
 
     private void ReadModZip(string path, bool staged, string name)
@@ -1131,11 +1279,12 @@ public partial class ManagedProbe : Control
                 $" · {L("Touch assist")} {L(options.TouchAssist ? "on" : "off")} · {options.ReaderScale}%" +
                 $"\n{L("Frame limit")} {(options.HighFps ? "60 FPS" : L("Keep default"))}" +
                 $" · {L("Idle and thermal limits")} {L(options.PowerSaving ? "on" : "off")}" +
-                $"\n{L("Snapshots before launch (keep 5)")} {L(options.Snapshots ? "on" : "off")}";
+                $"\n{L("Automatic snapshots")} {L(options.Snapshots ? "on" : "off")}";
             if (options.TouchAssist)
                 preview.Text += $"\n{L("Confirm reward cards")} {L(options.ConfirmCards ? "on" : "off")}" +
                     $" · {L("Confirm shop relics")} {L(options.ConfirmRelics ? "on" : "off")}" +
-                    $" · {L("Card tap and hold")} {L(options.CardGestures ? "on" : "off")}";
+                    $" · {L("Card tap and hold")} {L(options.CardGestures ? "on" : "off")} ({options.HoldMs} ms)" +
+                    $" · {L("Two-finger inspect")} {L(options.TwoFingerReader ? "on" : "off")}";
         }
         choices.ItemSelected += _ => Preview();
 
@@ -1315,8 +1464,16 @@ public partial class ManagedProbe : Control
                 StartLocalOperation(() => { LabProfile.Restore(root, name); return "Save backup restored."; });
                 return;
             }
-            try { LabProfile.Restore(root,name); _profiles.Selected=0; LaunchVerified(); }
-            catch (Exception ex) { BootError(ex); }
+            bool snapshot = _displayOptions.Snapshots;
+            StartLocalOperation(() => {
+                LabProfile.Restore(root, name);
+                if (snapshot) LabProfile.Snapshot(root);
+                return "";
+            }, _ => {
+                _profiles.Selected = 0;
+                try { LaunchVerified(); }
+                catch (Exception ex) { BootError(ex); }
+            });
         };
         AddChild(prompt);
         prompt.PopupCentered();
@@ -2004,6 +2161,8 @@ public partial class ManagedProbe : Control
         }
     }
 
+    private Task<bool> _exitSnapshot;
+
     public override void _Process(double delta)
     {
         if (_pickerPath != null)
@@ -2020,8 +2179,23 @@ public partial class ManagedProbe : Control
         UpdatePerformanceHud();
         if (_repairTarget && !_suspended) ApplyBudgetTarget(GetTree().Root);
         if (!_suspended) _frames?.Tick(Time.GetTicksUsec(), _inCombat);
-        if (BootVerified && _bootLog != null && _bootLog.TakeTestQuitRequest() && OS.HasFeature("ios"))
+        if (BootVerified && _bootLog != null && OS.HasFeature("ios") && (_exitSnapshot != null || _bootLog.TakeTestQuitRequest()))
         {
+            if (_exitSnapshot != null)
+            {
+                if (!_exitSnapshot.IsCompleted) return;
+                try { _bootLog.WriteQuit("QUIT snapshot created=" + _exitSnapshot.GetAwaiter().GetResult()); }
+                catch (Exception ex) { _bootLog.WriteQuit("QUIT snapshot failed " + ex.GetType().Name); }
+                _exitSnapshot = null;
+            }
+            else if (!_bootLog.SaveError && _displayOptions.Snapshots)
+            {
+                string root = ProjectSettings.GlobalizePath("user://");
+                _bootStatus.Text = L("Saving snapshot…");
+                _bootStatus.Show();
+                _exitSnapshot = Task.Run(() => LabProfile.Snapshot(root, LabProfile.SnapshotKind.Exit));
+                return;
+            }
             if (_bootLog.SaveError)
             {
                 _bootLog.WriteQuit("QUIT blocked by reported save error");
@@ -2234,7 +2408,8 @@ public partial class ManagedProbe : Control
 
     public override void _ExitTree()
     {
-        GetTree().Root.SizeChanged -= QueueTargetRepair;
+        _detachTargetRepair?.Invoke();
+        _detachTargetRepair = null;
         _detachExit?.Invoke();
         _detachExit = null;
         _combatResources?.Dispose();

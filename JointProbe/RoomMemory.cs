@@ -49,6 +49,7 @@ public partial class ManagedProbe
         if (_lateTarget) { _lateTarget = false; QueueTargetRepair(); }
     }
 
+    private Action _detachTargetRepair;
     private void QueueTargetRepair() => _repairTarget = true;
 
     private void PrepareBudget(Window root)
@@ -73,7 +74,9 @@ public partial class ManagedProbe
         }
         if (_displayOptions.NativeGraphics) return;
         _budgetRender = true;
+        _detachTargetRepair?.Invoke();
         root.SizeChanged += QueueTargetRepair;
+        _detachTargetRepair = () => root.SizeChanged -= QueueTargetRepair;
         ApplyBudgetTarget(root);
     }
 

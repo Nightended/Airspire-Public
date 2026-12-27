@@ -19,7 +19,10 @@ internal partial class TouchAssist : CanvasLayer
     private int _scale;
     private double _untilRefresh;
     private bool _cancelPress;
-    internal bool CardGestures;
+    internal bool CardGestures, TwoFingerReader;
+    internal int HoldMs = 500;
+    private bool _inspectOnRelease;
+    private int _primaryTouch = -1;
     private Control _pressedCard, _previewCard;
     private Label _preview;
     private Vector2 _pressPosition;
@@ -99,6 +102,7 @@ internal partial class TouchAssist : CanvasLayer
     {
         _hand = (Control)_handInstance.GetValue(null);
         bool usable = HandUsable();
+        if (!usable) _pressedCard = null;
         if (!usable && _reader != null) _reader.Hide();
         bool playing = usable && ActivePlay() != null;
         if (!usable || playing || !IsInstanceValid(_previewCard) || !_previewCard.IsVisibleInTree())
@@ -173,6 +177,18 @@ internal partial class TouchAssist : CanvasLayer
 
     public override void _Input(InputEvent input)
     {
+        // Touch indices need not start at zero. The emulated press arms tracking for a hand card.
+        if (TwoFingerReader && _pressedCard != null && input is InputEventScreenTouch finger)
+        {
+            if (finger.Canceled) { _pressedCard = null; return; }
+            if (finger.Pressed)
+            {
+                if (_primaryTouch < 0) _primaryTouch = finger.Index;
+                else if (finger.Index != _primaryTouch) _inspectOnRelease = true;
+            }
+            // Let gameplay receive the mouse-up before opening the reader.
+            return;
+        }
         if (_pressedCard != null && input is InputEventMouseMotion motion &&
             motion.Position.DistanceTo(_pressPosition) > 32) _pressedCard = null;
         // Godot dispatches the emulated mouse event before the corresponding screen touch.
@@ -187,23 +203,25 @@ internal partial class TouchAssist : CanvasLayer
                 return;
             }
             _cancelPress = false;
-            if (!HandUsable()) return;
+            if (!HandUsable()) { _pressedCard = null; return; }
             var play = ActivePlay();
-            if (CardGestures && touch.Pressed)
+            if ((CardGestures || TwoFingerReader) && touch.Pressed)
             {
+                _primaryTouch = -1;
+                _inspectOnRelease = false;
                 _pressPosition = touch.Position;
                 _pressedAt = Time.GetTicksMsec();
                 _pressedCard = play == null ? HandCardAt(touch.Position) : null;
                 if (_preview.Visible && _pressedCard == _previewCard) _pressedCard = null;
                 _preview.Hide();
             }
-            if (CardGestures && !touch.Pressed && _pressedCard != null)
+            if (!touch.Pressed && _pressedCard != null)
             {
                 var card = _pressedCard;
                 _pressedCard = null;
-                if (!touch.Canceled && touch.Position.DistanceTo(_pressPosition) <= 32)
+                if (play == null && (CardGestures || _inspectOnRelease) && !touch.Canceled && touch.Position.DistanceTo(_pressPosition) <= 32)
                 {
-                    bool details = Time.GetTicksMsec() - _pressedAt >= 500;
+                    bool details = _inspectOnRelease || Time.GetTicksMsec() - _pressedAt >= (ulong)HoldMs;
                     Callable.From(() => Try(() => PreviewCard(card, details))).CallDeferred();
                 }
             }
