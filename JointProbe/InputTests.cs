@@ -154,6 +154,14 @@ internal static class InputTests
         if (runtime.Sidecars?.Count != 4 || !runtime.Sidecars.ContainsKey("config/en/menu.json") ||
             !System.Text.Encoding.UTF8.GetString(runtime.Manifest).Contains("has_dll"))
             throw new Exception("Lost Mod metadata or sidecars");
+        var emptyBundle = Directory.CreateDirectory(Path.Combine(root, "empty-bundle")).FullName;
+        Reject(() => DllModAudit.CheckRuntime(new[] { runtime }, new Dictionary<string, Version>(), emptyBundle));
+        Reject(() => DllModAudit.CheckRuntime(new[] { runtime },
+            new Dictionary<string, Version> { ["sts2"] = new Version(0,9) }, emptyBundle));
+        DllModAudit.CheckRuntime(new[] { runtime },
+            new Dictionary<string, Version> { ["sts2"] = new Version(1,0,0,0) }, emptyBundle);
+        Reject(() => DllModAudit.CheckRuntime(new[] { runtime, runtime },
+            new Dictionary<string, Version> { ["sts2"] = new Version(1,0,0,0) }, emptyBundle));
         var first = new DllModAudit.WorkingTree(root, runtime);
         first.Publish();
         File.WriteAllText(Path.Combine(first.Folder, "defaults.json"), "user");

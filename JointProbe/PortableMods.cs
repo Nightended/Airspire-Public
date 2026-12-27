@@ -323,6 +323,96 @@ internal static partial class DllModAudit
         return new Package(info, json, image, pack, paths, md.GetAssemblyDefinition().Version, references, sidecars);
     }
 
+    // Read PE metadata only. Never resolve a user assembly by executing it in the UI.
+    private static (string Name, Version Version) Identity(Stream stream)
+    {
+        using var pe = new PEReader(stream, PEStreamOptions.LeaveOpen);
+        var md = pe.GetMetadataReader();
+        var definition = md.GetAssemblyDefinition();
+        return (md.GetString(definition.Name), definition.Version);
+    }
+
+    internal static Dictionary<string, Version> GameInventory(string documents)
+    {
+        var result = new Dictionary<string, Version>(StringComparer.OrdinalIgnoreCase);
+        using (var game = InputCheck.OpenPinnedGameAssembly(documents))
+            result.Add("sts2", Identity(game).Version);
+        using (var file = LocalMods.Open(Path.Combine(documents, InputCheck.DependenciesFile)))
+        {
+            if (file.Length != 4813952 || !Convert.ToHexString(SHA256.HashData(file)).Equals(
+                "3cbd15185fffae90d464c9c6f1faad564869ac498c56b36978ac211d456b2cd4", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Invalid AirspireDeps.zip");
+            file.Position = 0;
+            using var zip = new ZipArchive(file, ZipArchiveMode.Read);
+            foreach (var entry in zip.Entries)
+            {
+                using var stream = new MemoryStream(Read(entry, LocalMods.MaxArchive), false);
+                var assembly = Identity(stream);
+                result.Add(assembly.Name, assembly.Version);
+            }
+        }
+        string harmony = Path.Combine(documents, "Airspire-Harmony.bin");
+        if (!File.Exists(harmony)) throw new InvalidDataException("Place Airspire-Harmony.bin in the Mod Lab folder.");
+        using var bridge = LocalMods.Open(harmony);
+        if (!Convert.ToHexString(SHA256.HashData(bridge)).Equals(HarmonySha, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("HARMONY BLOCKED / Replace Airspire-Harmony.bin with this build's version.");
+        bridge.Position = 0;
+        result["0Harmony"] = Identity(bridge).Version;
+        return result;
+    }
+
+    internal static Dictionary<string, Version> ImageInventory(Dictionary<string, byte[]> images)
+    {
+        var result = new Dictionary<string, Version>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in images)
+        {
+            using var stream = new MemoryStream(item.Value, false);
+            result.Add(item.Key, Identity(stream).Version);
+        }
+        return result;
+    }
+
+    internal static void CheckRuntime(RuntimeModule[] modules, Dictionary<string, Version> inventory, string bundle)
+    {
+        inventory = new Dictionary<string, Version>(inventory, StringComparer.OrdinalIgnoreCase);
+        var resources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var libraries = Directory.EnumerateFiles(bundle, "*.dll").ToDictionary(
+            path => Path.GetFileNameWithoutExtension(path), StringComparer.OrdinalIgnoreCase);
+        foreach (var mod in modules)
+        {
+            foreach (var path in mod.Resources)
+                if (!resources.Add(path)) throw new InvalidDataException("Duplicate Mod resource: " + path);
+            using var stream = new MemoryStream(mod.Image, false);
+            if (libraries.ContainsKey(mod.Id) || !inventory.TryAdd(mod.Id, Identity(stream).Version))
+                throw new InvalidDataException("Duplicate or conflicting DLL: " + mod.Id);
+        }
+        var gaps = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var mod in modules)
+        {
+            using var pe = new PEReader(new MemoryStream(mod.Image, false));
+            foreach (var (name, required) in References(pe.GetMetadataReader()))
+            {
+                if (!inventory.TryGetValue(name, out var version))
+                {
+                    // Match CodeProbe.Scope's shared-runtime resolution policy.
+                    if (libraries.TryGetValue(name, out var path) &&
+                        (name is "GodotSharp" or "netstandard" or "mscorlib" or "System" ||
+                         name.StartsWith("System.", StringComparison.Ordinal) ||
+                         name.StartsWith("Microsoft.", StringComparison.Ordinal)))
+                    {
+                        using var file = File.OpenRead(path);
+                        var actual = Identity(file);
+                        if (actual.Name == name) inventory[name] = version = actual.Version;
+                    }
+                }
+                if (version == null || version < required)
+                    gaps.Add($"{mod.Id} → {name} >= {required} ({version?.ToString() ?? "missing"})");
+            }
+        }
+        if (gaps.Count > 0)
+            throw new InvalidDataException("Missing or incompatible assemblies:\n" + string.Join("\n", gaps.Take(12)));
+    }
+
     internal static RuntimeModule[] ResolvePortable(string root, string[] names, bool baseLib, bool quick,
         bool arm64, Dictionary<string, byte[]>? game = null)
     {
@@ -362,11 +452,14 @@ internal static partial class DllModAudit
                     dependency.Minimum != null && CompareVersion(actual, dependency.Minimum) < 0)
                     throw new InvalidDataException(info.Id + " requires " + dependency.Id + " " + dependency.Minimum);
             }
-            foreach (var (name, version) in package.References)
+            foreach (var (name, version) in package.References.OrderBy(pair => pair.Key, StringComparer.Ordinal))
             {
-                if (packages.TryGetValue(name, out var provider) &&
-                    (!versions.ContainsKey(name) || provider.BinaryVersion < version || !info.Dependencies.Any(d => d.Id == name)))
-                    throw new InvalidDataException(info.Id + ": missing or incompatible dependency " + name);
+                if (packages.TryGetValue(name, out var provider))
+                {
+                    Visit(provider);
+                    if (provider.BinaryVersion < version)
+                        throw new InvalidDataException(info.Id + ": incompatible dependency " + name);
+                }
                 if (name == "BaseLib" && !baseLib || name == "QuickRestart" && !quick)
                     throw new InvalidDataException(info.Id + " requires " + name);
             }
@@ -374,7 +467,7 @@ internal static partial class DllModAudit
             versions.Add(info.Id, info.Version);
             order.Add(new RuntimeModule(info.Id, package.Json, package.Image, package.Pack, package.Paths, package.Sidecars));
         }
-        foreach (var item in packages.Values) Visit(item);
+        foreach (var name in names) Visit(packages[PortableId(name)]);
         return order.ToArray();
     }
 }

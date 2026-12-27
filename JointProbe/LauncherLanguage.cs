@@ -48,6 +48,9 @@ internal sealed class LauncherLanguage
 
     private static readonly (string Prefix, string Chinese)[] Prefixes = {
         ("REJECTED   ", "校验失败："), ("PACK ERROR   ", "资源包错误："),
+        ("Multiple Mod manifests: ", "检测到多个模组清单，请分别导入："),
+        ("Unsupported Mod file: ", "暂不支持该附加文件："),
+        ("Unowned file outside Mod folder: ", "模组目录外有未归属的文件："),
         ("MISSING ", "缺少 "), ("Missing ", "缺少 "), ("Cannot read ", "无法读取 "),
         ("Cannot copy ", "无法复制 "),
         ("SIZE ", "文件大小不符："), ("Expected ", "预期大小 "),
@@ -131,6 +134,8 @@ internal sealed class LauncherLanguage
         ["Missing required settings or card clone patch. Check Airspire-Code.txt."] = "缺少设置或卡牌复制补丁，请查看 Airspire-Code.txt。",
         ["Patches incomplete"] = "补丁不完整",
         ["Select one version per Mod. Select an older version to roll back."] = "同一模组只能选择一个版本。勾选旧版本即可回退，切换后需重新确认信任。",
+        ["Missing or incompatible assemblies:"] = "缺少以下依赖或其版本不兼容，请检查启用组合与启动器版本。",
+        ["Mod dependency check failed"] = "模组依赖检查未通过",
         ["Restore last selection"] = "勾选上次组合",
         ["Some Mods are missing."] = "部分模组已缺失，请重新检查组合。",
         ["Mounted"] = "已挂载",

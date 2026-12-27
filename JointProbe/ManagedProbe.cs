@@ -855,17 +855,23 @@ public partial class ManagedProbe : Control
                 return L("Next launch Mod") + "   " + LaunchModLabel() +
                     (HasDllMods ? "\n" + L("Experimental DLL launch requires a successful Harmony probe for this build.") : "");
             }
-            if (extra.Length == 0) { status.Text = Apply(); return; }
+            if (extra.Length == 0 && !library) { status.Text = Apply(); return; }
+            string bundle = Path.GetDirectoryName(OS.GetExecutablePath());
+            string documents = OS.GetEnvironment("AIRSPIRE_DOCUMENTS");
             page.Hide();
             page.QueueFree();
             StartLocalOperation(() => {
-                DllModAudit.ResolvePortable(root, extra, library, quick, false);
+                var plan = new System.Collections.Generic.List<DllModAudit.RuntimeModule>();
+                if (library) plan.AddRange(DllModAudit.ReadPair(DllModAudit.PairPath(root), quick));
+                plan.AddRange(DllModAudit.ResolvePortable(root, extra, library, quick, true));
+                DllModAudit.CheckRuntime(plan.ToArray(), DllModAudit.GameInventory(documents), bundle);
                 return "";
             }, _ => {
                 _returnToMods = false;
                 _modMessage = Apply();
                 ShowMods();
             }, modOperation: true);
+            _localFailureLabel = "Mod dependency check failed";
         });
         void PickMod(string name)
         {

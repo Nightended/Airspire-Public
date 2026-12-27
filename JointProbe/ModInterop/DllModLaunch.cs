@@ -64,6 +64,9 @@ internal sealed class DllModLaunch
         var modules = pair.Concat(DllModAudit.ResolvePortable(root, extra, baseLib, includeQuickRestart,
             OS.HasFeature("ios"), images)).ToArray();
         if (modules.Length == 0) throw new InvalidDataException("Empty DLL selection.");
+        DllModAudit.CheckRuntime(modules, DllModAudit.ImageInventory(images),
+            Path.GetDirectoryName(OS.GetExecutablePath())!);
+        log($"DLL MOD dependencies verified modules={modules.Length}");
         PatchGame(images["sts2"], includeQuickRestart, baseLib, extra.Length != 0);
         log("DLL MOD prepared " + string.Join(",", modules.Select(m => m.Id)));
         return Stage(modules, root);
