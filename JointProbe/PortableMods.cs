@@ -15,10 +15,17 @@ using System.Text.RegularExpressions;
 internal static partial class DllModAudit
 {
     internal const string PortablePicker = "Airspire-Portable-Mod.zip";
-    private static readonly Regex PortableFile = new(@"\Adll-([A-Za-z0-9_][A-Za-z0-9_.-]{0,62})-([A-F0-9]{64})\.zip\z");
+    private static readonly Regex PortableFile = new(@"\Adll-(?:(?<blocked>!desktop!|!newer!))?([A-Za-z0-9_][A-Za-z0-9_.-]{0,62})-([A-F0-9]{64})\.zip\z");
     private static readonly Version GameApi = Version.Parse(InputCheck.GameVersion[1..]);
     private sealed record Package(Manifest Info, byte[] Json, byte[] Image, byte[] Pack, string[] Paths,
-        Version BinaryVersion, Dictionary<string, Version> References, Dictionary<string, byte[]> Sidecars);
+        Version BinaryVersion, Dictionary<string, Version> References, Dictionary<string, byte[]> Sidecars, string Hold = "");
+
+    internal static string HoldReason(string name) => PortableFile.Match(name).Groups["blocked"].Value switch
+    {
+        "!desktop!" => "Stored only (desktop runtime)",
+        "!newer!" => "Stored only (requires newer .NET)",
+        _ => ""
+    };
 
     internal static bool IsPortable(string name) => PortableFile.IsMatch(name);
     internal static string PortableId(string name) => PortableFile.Match(name).Groups[1].Value;
@@ -36,39 +43,125 @@ internal static partial class DllModAudit
         File.Delete(path); // Never recursively remove a shared Mod root, working tree or save.
     }
 
-    internal static string VersionLabel(string root, string name)
+    internal static string VersionLabel(string root, string name) => VersionLabel(root, name, out _, out _);
+
+    internal static string VersionLabel(string root, string name, out bool archiveOnly, out string[] requires)
     {
         if (!IsPortable(name)) throw new InvalidDataException("Invalid DLL package name.");
         using var input = LocalMods.Open(Path.Combine(LocalMods.Store(root), name));
         using var zip = LocalMods.OpenArchive(input);
-        var (_, json) = FindManifest(ReadEntries(zip, true).Values);
-        using var doc = JsonDocument.Parse(json);
-        return ParseVersion(doc.RootElement, "version")?.ToString() ?? "?";
+        var entries = ReadEntries(zip, true);
+        var (_, json) = FindManifest(entries.Values);
+        string id = PortableId(name);
+        archiveOnly = HoldReason(name).Length != 0;
+        using var config = new MemoryStream(json, false);
+        var info = Parse(config, id);
+        requires = info.Dependencies.Select(d => d.Id).ToArray();
+        return info.Version.ToString();
+    }
+
+    internal static bool ContainsDll(string source)
+    {
+        using var file = LocalMods.Open(source);
+        using var zip = LocalMods.OpenArchive(file);
+        return zip.Entries.Any(entry => entry.Name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase));
     }
 
     internal static string InstallPortable(string root, string source)
     {
         string store = LocalMods.Store(root);
-        string pending = Path.Combine(store, Guid.NewGuid().ToString("N") + ".tmp");
+        var temporary = new List<string>();
+        var staged = new List<(string Path, string Destination, string Digest)>();
+        var published = new List<string>();
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var labels = new List<string>();
+        string Temp()
+        {
+            string name = Path.Combine(store, Guid.NewGuid().ToString("N") + ".tmp");
+            temporary.Add(name);
+            return name;
+        }
+        void StageFile(string path)
+        {
+            using var file = LocalMods.Open(path);
+            string digest = Convert.ToHexString(SHA256.HashData(file));
+            file.Position = 0;
+            var item = ReadPortable(file, false, importing: true);
+            string id = item.Info.Id;
+            if (!ids.Add(id)) throw new InvalidDataException("Duplicate Mod: " + id);
+            string name = $"dll-{item.Hold}{id}-{digest}.zip";
+            if (!IsPortable(name)) throw new InvalidDataException("Invalid DLL id.");
+            staged.Add((path, Path.Combine(store, name), digest));
+            labels.Add(item.Hold.Length == 0 ? id : HoldReason(name) + ": " + id);
+        }
         try
         {
+            string original = Temp();
             using (var input = LocalMods.Open(source))
-            using (var output = new FileStream(pending, FileMode.CreateNew)) input.CopyTo(output);
-            string id, digest;
-            using (var file = LocalMods.Open(pending))
+            using (var output = new FileStream(original, FileMode.CreateNew)) input.CopyTo(output);
+            using (var file = LocalMods.Open(original))
+            using (var zip = LocalMods.OpenArchive(file))
             {
-                digest = Convert.ToHexString(SHA256.HashData(file));
-                file.Position = 0;
-                id = ReadPortable(file, false).Info.Id;
+                var files = ReadEntries(zip, true).Values;
+                var manifests = FindManifests(files);
+                if (manifests.Count == 1) StageFile(original);
+                else
+                {
+                    var folders = manifests.Select(m => m.Entry.FullName[..^m.Entry.Name.Length]).ToArray();
+                    if (folders.Length > 8 || folders.Any(f => f.Length == 0 ||
+                        folders.Count(g => f.StartsWith(g, StringComparison.OrdinalIgnoreCase)) != 1))
+                        throw new InvalidDataException("Use separate folders for each Mod (up to 8).");
+                    if (files.Any(f => !folders.Any(d => f.FullName.StartsWith(d, StringComparison.Ordinal))))
+                        throw new InvalidDataException("Unowned file outside Mod folders.");
+                    foreach (string folder in folders)
+                    {
+                        string part = Temp();
+                        using (var target = ZipFile.Open(part, ZipArchiveMode.Create))
+                        foreach (var entry in files.Where(e => e.FullName.StartsWith(folder, StringComparison.Ordinal))
+                            .OrderBy(e => e.FullName, StringComparer.Ordinal))
+                        {
+                            // Strip the wrapper and stabilize hashes across reimports.
+                            var copy = target.CreateEntry(entry.FullName[folder.Length..], CompressionLevel.Fastest);
+                            copy.LastWriteTime = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+                            using var input = entry.Open();
+                            using var output = copy.Open();
+                            var buffer = new byte[32768];
+                            long remaining = entry.Length;
+                            while (remaining > 0)
+                            {
+                                int n = input.Read(buffer, 0, (int)Math.Min(remaining, buffer.Length));
+                                if (n == 0) throw new InvalidDataException("Incomplete Mod entry.");
+                                output.Write(buffer, 0, n);
+                                remaining -= n;
+                            }
+                            if (input.ReadByte() != -1) throw new InvalidDataException("Oversized Mod entry.");
+                        }
+                        StageFile(part);
+                    }
+                }
             }
-            string name = $"dll-{id}-{digest}.zip";
-            if (!IsPortable(name)) throw new InvalidDataException("Invalid DLL id.");
-            // An update is a new immutable version. Keep the previous selection
-            // pinned until the user explicitly trusts and selects the new digest.
-            File.Move(pending, Path.Combine(store, name), true);
-            return id;
+            // Publish only after every member passed. A failed move must never
+            // remove a previous version or an already installed identical file.
+            foreach (var item in staged)
+            {
+                if (File.Exists(item.Destination))
+                {
+                    using var old = LocalMods.Open(item.Destination);
+                    if (Convert.ToHexString(SHA256.HashData(old)) != item.Digest)
+                        throw new InvalidDataException("DLL package changed. Import it again.");
+                    continue;
+                }
+                File.Move(item.Path, item.Destination);
+                published.Add(item.Destination);
+            }
+            return string.Join("\n", labels);
         }
-        finally { File.Delete(pending); }
+        catch
+        {
+            foreach (string path in published) File.Delete(path);
+            throw;
+        }
+        finally { foreach (string path in temporary) File.Delete(path); }
     }
 
     // Originals are immutable, content-addressed archives. A launch materializes a
@@ -192,7 +285,7 @@ internal static partial class DllModAudit
     };
 
     // An unrelated settings JSON may contain an id. Require a payload declaration.
-    private static (ZipArchiveEntry Entry, byte[] Json) FindManifest(IEnumerable<ZipArchiveEntry> files)
+    private static List<(ZipArchiveEntry Entry, byte[] Json)> FindManifests(IEnumerable<ZipArchiveEntry> files)
     {
         var found = new List<(ZipArchiveEntry Entry, byte[] Json)>();
         foreach (var file in files)
@@ -223,12 +316,18 @@ internal static partial class DllModAudit
             }
         }
         if (found.Count == 0) throw new InvalidDataException("No Mod manifest with id and has_dll found.");
+        return found;
+    }
+
+    private static (ZipArchiveEntry Entry, byte[] Json) FindManifest(IEnumerable<ZipArchiveEntry> files)
+    {
+        var found = FindManifests(files);
         if (found.Count > 1) throw new InvalidDataException("Multiple Mod manifests: " +
             string.Join(", ", found.Take(6).Select(candidate => candidate.Entry.FullName)));
         return found[0];
     }
 
-    private static Package ReadPortable(Stream input, bool arm64)
+    private static Package ReadPortable(Stream input, bool arm64, bool importing = false)
     {
         using var zip = LocalMods.OpenArchive(input);
         var entries = ReadEntries(zip, portable: true);
@@ -277,6 +376,32 @@ internal static partial class DllModAudit
         entries.TryGetValue(folder + packName + ".pck", out var packEntry);
         if (info.NeedsPack != (packEntry != null))
             throw new InvalidDataException(id + ": PCK declaration mismatch.");
+        // Dispatch packages use a separate desktop loader and private DLLs.
+        // Validate them for inventory only. Never stage their files or run
+        // their bootstrap, including on selection from a saved profile.
+        bool archiveOnly = entries.TryGetValue(folder + id + ".runtime.config", out var descriptor);
+        var libraries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string runtime = "";
+        if (archiveOnly)
+        {
+            if (!importing) throw new InvalidDataException("Stored only (desktop runtime): " + id);
+            using var settings = JsonDocument.Parse(ReadManifest(descriptor!));
+            void Require(string name)
+            {
+                if (!SafePackagePath(name) || name.Contains('/') || !name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals(id + ".dll", StringComparison.OrdinalIgnoreCase) ||
+                    !libraries.Add(name) || !entries.ContainsKey(folder + name))
+                    throw new InvalidDataException("Invalid runtime dependency: " + name);
+            }
+            runtime = Value(settings.RootElement, "runtimeAssembly");
+            Require(runtime);
+            if (settings.RootElement.TryGetProperty("dependencies", out var dependenciesList))
+            {
+                if (dependenciesList.ValueKind != JsonValueKind.Array) throw new InvalidDataException("Invalid runtime dependencies.");
+                foreach (var dependency in dependenciesList.EnumerateArray())
+                    Require(dependency.ValueKind == JsonValueKind.String ? dependency.GetString()! : "");
+            }
+        }
         var sidecars = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         long sidecarBytes = 0;
         foreach (var file in entries.Values)
@@ -288,6 +413,24 @@ internal static partial class DllModAudit
             string top = path.Split('/')[0];
             if (new[] { ".json", ".dll", ".pck" }.Any(ext => top.Equals(id + ext, StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidDataException("Conflicting Mod file: " + path);
+            if (archiveOnly)
+            {
+                if (file == descriptor) continue;
+                if (libraries.Contains(path))
+                {
+                    using var data = new MemoryStream(Read(file, 12 << 20), false);
+                    using var library = new PEReader(data);
+                    if (!library.PEHeaders.IsDll || !library.HasMetadata ||
+                        library.PEHeaders.CorHeader is not { Flags: var flags } || (flags & CorFlags.ILOnly) == 0 ||
+                        library.GetMetadataReader().GetString(library.GetMetadataReader().GetAssemblyDefinition().Name) !=
+                            (path == runtime ? id : Path.GetFileNameWithoutExtension(path)))
+                        throw new InvalidDataException("Invalid runtime dependency: " + path);
+                    continue;
+                }
+                // Project and build files stay inside the inert ZIP.
+                if (Path.GetExtension(path).ToLowerInvariant() is ".cs" or ".csproj" or ".props" or ".targets" or ".ps1")
+                    continue;
+            }
             if (Path.GetExtension(path).ToLowerInvariant() is not
                 ("" or ".json" or ".txt" or ".md" or ".ini" or ".cfg" or ".toml" or ".yaml" or ".yml" or
                 ".xml" or ".csv" or ".png" or ".webp" or ".jpg" or ".jpeg" or ".ogg" or ".wav" or ".translation"))
@@ -303,8 +446,9 @@ internal static partial class DllModAudit
             clr.ManagedNativeHeaderDirectory.Size != 0 || clr.EntryPointTokenOrRelativeVirtualAddress != 0)
             throw new InvalidDataException(id + ": managed IL-only DLL required.");
         var md = pe.GetMetadataReader();
-        if (!md.IsAssembly || md.GetString(md.GetAssemblyDefinition().Name) != id || md.AssemblyFiles.Count != 0 ||
-            md.MethodDefinitions.Any(h => (md.GetMethodDefinition(h).Attributes & MethodAttributes.PinvokeImpl) != 0))
+        if (!md.IsAssembly || md.GetString(md.GetAssemblyDefinition().Name) != (archiveOnly ? id + ".Bootstrap" : id) ||
+            md.AssemblyFiles.Count != 0 || (!archiveOnly &&
+            md.MethodDefinitions.Any(h => (md.GetMethodDefinition(h).Attributes & MethodAttributes.PinvokeImpl) != 0)))
             throw new InvalidDataException(id + ": DLL identity mismatch, extra module or native import.");
         if (headers.CoffHeader.Machine == Machine.Amd64)
         {
@@ -325,12 +469,12 @@ internal static partial class DllModAudit
         var references = References(md);
         if (!references.ContainsKey("sts2") && !references.ContainsKey("0Harmony"))
             throw new InvalidDataException(id + ": no game or Harmony reference.");
-        foreach (var reference in references)
-            if (reference.Key.StartsWith("System.", StringComparison.Ordinal) && reference.Value.Major > 9)
-                throw new InvalidDataException(id + ": requires newer .NET.");
+        bool newer = references.Any(r => r.Key.StartsWith("System.", StringComparison.Ordinal) && r.Value.Major > 9);
+        if (newer && !importing) throw new InvalidDataException("Stored only (requires newer .NET): " + id);
         var (pack, paths) = info.NeedsPack ? ReadPairPack(Read(packEntry!, LocalMods.MaxArchive))
             : (Array.Empty<byte>(), Array.Empty<string>());
-        return new Package(info, json, image, pack, paths, md.GetAssemblyDefinition().Version, references, sidecars);
+        return new Package(info, json, image, pack, paths, md.GetAssemblyDefinition().Version, references, sidecars,
+            archiveOnly ? "!desktop!" : newer ? "!newer!" : "");
     }
 
     // Read PE metadata only. Never resolve a user assembly by executing it in the UI.

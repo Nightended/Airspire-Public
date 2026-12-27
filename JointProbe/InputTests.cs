@@ -268,6 +268,42 @@ internal static class InputTests
             !File.Exists(Path.Combine(restored.Folder, "local.cfg"))) throw new Exception("Removal escaped selected version");
         var a = Install("Tools", "Library");
         var b = Install("Library", "BaseLib", Machine.Amd64);
+        string batch = Path.Combine(root, "collection.zip");
+        string batchRoot = Directory.CreateDirectory(Path.Combine(root, "collection")).FullName;
+        void Collection(bool broken = false, bool duplicate = false)
+        {
+            File.Delete(batch);
+            using var zip = ZipFile.Open(batch, ZipArchiveMode.Create);
+            foreach (var id in new[] { "Tools", "Library" })
+            {
+                using var from = ZipFile.OpenRead(Path.Combine(root, (duplicate ? "Tools" : id) + ".zip"));
+                foreach (var entry in from.Entries)
+                {
+                    if (broken && id == "Library" && entry.Name.EndsWith(".dll")) continue;
+                    using var input = entry.Open();
+                    using var output = zip.CreateEntry("组合/" + id + "/" + entry.Name).Open();
+                    input.CopyTo(output);
+                }
+            }
+        }
+        Collection(broken: true);
+        Reject(() => DllModAudit.InstallPortable(batchRoot, batch));
+        Collection(duplicate: true);
+        Reject(() => DllModAudit.InstallPortable(batchRoot, batch));
+        if (DllModAudit.PortableInstalled(batchRoot).Any()) throw new Exception("Partial bundle installed");
+        Collection();
+        if (!DllModAudit.ContainsDll(batch)) throw new Exception("DLL collection not detected");
+        DllModAudit.InstallPortable(batchRoot, batch);
+        DllModAudit.InstallPortable(batchRoot, batch);
+        var imported = DllModAudit.PortableInstalled(batchRoot).Reverse().ToArray();
+        var selected = DllModAudit.ResolvePortable(batchRoot, imported, true, false, true);
+        if (imported.Length != 2 || selected[0].Id != "Library" || selected[1].Id != "Tools")
+            throw new Exception("Bundle ordering or repeat import failed");
+        Collection(broken: true);
+        Reject(() => DllModAudit.InstallPortable(batchRoot, batch));
+        if (!imported.SequenceEqual(DllModAudit.PortableInstalled(batchRoot).Reverse()) ||
+            Directory.EnumerateFiles(LocalMods.Store(batchRoot), "*.tmp").Any())
+            throw new Exception("Bundle failure changed prior installations");
         var pair = new[] { a, b };
         Reject(() => DllModAudit.ResolvePortable(root, pair, false, false, true));
         Reject(() => DllModAudit.ResolvePortable(root, new[] { a }, true, false, true));

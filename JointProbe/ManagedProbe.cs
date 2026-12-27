@@ -787,11 +787,17 @@ public partial class ManagedProbe : Control
                     any = true;
                     string id = DllModAudit.PortableId(file);
                     string version;
-                    try { version = DllModAudit.VersionLabel(root, file); }
+                    bool archiveOnly = false;
+                    string[] requires = Array.Empty<string>();
+                    try { version = DllModAudit.VersionLabel(root, file, out archiveOnly, out requires); }
                     catch (Exception) { version = "?"; }
                     var rule = ModCompatibility.Rule(root, file);
                     var choice = Choice(file, id + " · v" + version + " · " + file[^68..^60] + " · " + L("Rule " + rule),
                         Array.IndexOf(PortableSelection, file) >= 0);
+                    if (archiveOnly)
+                        content.AddChild(DashboardLabel(L(DllModAudit.HoldReason(file)), 14, new Color("#efbf84")));
+                    if (requires.Length > 0)
+                        content.AddChild(DashboardLabel(L("Requires") + "  " + string.Join(", ", requires), 14, MutedColor));
                     choice.Toggled += on => {
                         if (trust != null) trust.ButtonPressed = false;
                         if (!on) return;
@@ -904,6 +910,11 @@ public partial class ManagedProbe : Control
         AddActionButton(content, "Use for next launch", () => {
             var selected = choices.FindAll(x => x.Box.ButtonPressed);
             var extra = selected.FindAll(x => DllModAudit.IsPortable(x.Id)).ConvertAll(x => x.Id).ToArray();
+            foreach (string name in extra)
+            {
+                string reason = DllModAudit.HoldReason(name);
+                if (reason.Length != 0) { status.Text = DllModAudit.PortableId(name) + " · " + L(reason); return; }
+            }
             if (extra.Length > 0 && trust?.ButtonPressed != true)
             { status.Text = L("Confirm that you trust these DLLs before enabling them."); return; }
             var textures = selected.FindAll(x => x.Id != DllModAudit.PairName && x.Id != BaseOnly && !DllModAudit.IsPortable(x.Id)).ConvertAll(x => x.Id);
@@ -1021,10 +1032,11 @@ public partial class ManagedProbe : Control
         string root = ProjectSettings.GlobalizePath("user://");
         string documents = OS.GetEnvironment("AIRSPIRE_DOCUMENTS");
         var api = typeof(Node).Assembly.GetName().Version;
+        bool detectDll = ModLab && OS.HasFeature("ios") && name == LocalMods.ImportName;
         StartLocalOperation(() => {
             try
             {
-                if (name == DllModAudit.PortablePicker)
+                if (name == DllModAudit.PortablePicker || (detectDll && DllModAudit.ContainsDll(path)))
                     return "DLL imported (off)\n" + DllModAudit.InstallPortable(root, path);
                 if (name == DllModAudit.PairName)
                 {
