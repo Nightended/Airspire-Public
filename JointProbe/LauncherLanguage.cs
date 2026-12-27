@@ -130,6 +130,7 @@ internal sealed class LauncherLanguage
         ["Harmony patch access failed. Check Airspire-Boot.txt."] = "Harmony 补丁访问失败，请查看 Airspire-Boot.txt。",
         ["Missing required settings or card clone patch. Check Airspire-Code.txt."] = "缺少设置或卡牌复制补丁，请查看 Airspire-Code.txt。",
         ["Patches incomplete"] = "补丁不完整",
+        ["Select one version per Mod. Select an older version to roll back."] = "同一模组只能选择一个版本。勾选旧版本即可回退，切换后需重新确认信任。",
         ["Restore last selection"] = "勾选上次组合",
         ["Some Mods are missing."] = "部分模组已缺失，请重新检查组合。",
         ["Mounted"] = "已挂载",

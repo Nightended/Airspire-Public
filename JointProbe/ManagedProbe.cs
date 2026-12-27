@@ -773,10 +773,24 @@ public partial class ManagedProbe : Control
                 foreach (string file in DllModAudit.PortableInstalled(root))
                 {
                     any = true;
-                    Choice(file, DllModAudit.PortableId(file) + " · " + file[^68..^60], Array.IndexOf(PortableSelection, file) >= 0);
+                    string id = DllModAudit.PortableId(file);
+                    string version;
+                    try { version = DllModAudit.VersionLabel(root, file); }
+                    catch (Exception) { version = "?"; }
+                    var choice = Choice(file, id + " · v" + version + " · " + file[^68..^60],
+                        Array.IndexOf(PortableSelection, file) >= 0);
+                    choice.Toggled += on => {
+                        if (trust != null) trust.ButtonPressed = false;
+                        if (!on) return;
+                        foreach (var other in choices)
+                            if (other.Id != file && DllModAudit.IsPortable(other.Id) &&
+                                string.Equals(id, DllModAudit.PortableId(other.Id), StringComparison.OrdinalIgnoreCase))
+                                other.Box.SetPressedNoSignal(false);
+                    };
                 }
                 if (any)
                 {
+                    content.AddChild(DashboardLabel(L("Select one version per Mod. Select an older version to roll back."), 14, MutedColor));
                     content.AddChild(DashboardLabel(L("DLLs run with app permissions and can modify saves. Only enable trusted code."), 14, new Color("#efbf84")));
                     trust = new CheckBox { Text = L("I trust the selected third-party DLLs"), CustomMinimumSize = new Vector2(0, 46) };
                     content.AddChild(trust);

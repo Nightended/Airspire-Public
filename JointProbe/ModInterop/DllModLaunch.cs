@@ -22,7 +22,7 @@ internal sealed class DllModLaunch
     private const BindingFlags Static = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
     private sealed record StagedModule(string Id, byte[] Image);
     private readonly StagedModule[] _modules;
-    private readonly string _directory;
+    private readonly DllModAudit.WorkingTree[] _trees;
     private HarmonyUpdates? _updates;
     private SavedPropertyFilter? _savedFilter;
     private bool _delayValidation, _expectSettings, _expectClone, _settingsPatched, _clonePatched;
@@ -36,10 +36,10 @@ internal sealed class DllModLaunch
     private int ExpectedBase => HasBase ? 315 : 0;
     internal void Trace(string phase) => _updates!.Trace(phase);
 
-    private DllModLaunch(StagedModule[] modules, string directory)
+    private DllModLaunch(StagedModule[] modules, DllModAudit.WorkingTree[] trees)
     {
         _modules = modules;
-        _directory = directory;
+        _trees = trees;
     }
 
     private static string ProofFile => Path.Combine(ProjectSettings.GlobalizePath("user://"), ".airspire-dll-proof");
@@ -66,44 +66,32 @@ internal sealed class DllModLaunch
         if (modules.Length == 0) throw new InvalidDataException("Empty DLL selection.");
         PatchGame(images["sts2"], includeQuickRestart, baseLib, extra.Length != 0);
         log("DLL MOD prepared " + string.Join(",", modules.Select(m => m.Id)));
-        return Stage(modules);
+        return Stage(modules, root);
     }
 
-    internal static DllModLaunch Stage(DllModAudit.RuntimeModule[] modules)
+    internal static DllModLaunch Stage(DllModAudit.RuntimeModule[] modules, string? root = null)
     {
+        root ??= ProjectSettings.GlobalizePath("user://");
         var resources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var directory = Directory.CreateTempSubdirectory("AirspireDllPair-").FullName;
-        try
+        var trees = new List<DllModAudit.WorkingTree>();
+        foreach (var mod in modules)
         {
-            foreach (var mod in modules)
+            foreach (string path in mod.Resources)
+                if (!resources.Add(path) || Godot.FileAccess.FileExists("res://" + path) || ResourceLoader.HasCached("res://" + path))
+                    throw new InvalidDataException("DLL Mod resource conflicts with a loaded path: " + path);
+            var tree = new DllModAudit.WorkingTree(root, mod);
+            trees.Add(tree);
+            string folder = tree.Folder;
+            if (mod.Id == "BaseLib")
             {
-                foreach (string path in mod.Resources)
-                    if (!resources.Add(path) || Godot.FileAccess.FileExists("res://" + path) || ResourceLoader.HasCached("res://" + path))
-                        throw new InvalidDataException("DLL Mod resource conflicts with a loaded path: " + path);
-                string folder = Directory.CreateDirectory(Path.Combine(directory, mod.Id)).FullName;
-                if (mod.Id == "BaseLib")
-                {
-                    MarkDebug(mod.Image, 0x10d154);
-                    DeferScrollSetup(mod.Image);
-                }
-                File.WriteAllBytes(Path.Combine(folder, mod.Id + ".json"), mod.Manifest);
-                File.WriteAllBytes(Path.Combine(folder, mod.Id + ".dll"), mod.Image);
-                if (mod.Pack.Length != 0) File.WriteAllBytes(Path.Combine(folder, mod.Id + ".pck"), mod.Pack);
+                MarkDebug(mod.Image, 0x10d154);
+                DeferScrollSetup(mod.Image);
             }
+            File.WriteAllBytes(Path.Combine(folder, mod.Id + ".json"), mod.Manifest);
+            File.WriteAllBytes(Path.Combine(folder, mod.Id + ".dll"), mod.Image);
+            if (mod.Pack.Length != 0) File.WriteAllBytes(Path.Combine(folder, mod.Id + ".pck"), mod.Pack);
         }
-        catch
-        {
-            foreach (var mod in modules)
-            {
-                string folder = Path.Combine(directory, mod.Id);
-                if (!Directory.Exists(folder)) continue;
-                foreach (string suffix in new[] { ".json", ".dll", ".pck" }) File.Delete(Path.Combine(folder, mod.Id + suffix));
-                Directory.Delete(folder);
-            }
-            Directory.Delete(directory);
-            throw;
-        }
-        return new DllModLaunch(modules.Select(mod => new StagedModule(mod.Id, mod.Image)).ToArray(), directory);
+        return new DllModLaunch(modules.Select(mod => new StagedModule(mod.Id, mod.Image)).ToArray(), trees.ToArray());
     }
 
     // The caller holds the verified v0.115.0 image after Airspire's normal iOS edits.
@@ -338,8 +326,8 @@ internal sealed class DllModLaunch
         HarmonyProof.CheckSharedStateReferences(scope, log);
         AppContext.SetData("MonoMod.DMDType", "cecil");
         _harmony = scope.LoadFromAssemblyName(new AssemblyName("0Harmony"));
-        var assemblies = _modules.Select(mod => scope.LoadFromAssemblyPath(
-            Path.Combine(_directory, mod.Id, mod.Id + ".dll"))).ToArray();
+        var assemblies = _modules.Select((mod, index) => scope.LoadFromAssemblyPath(
+            Path.Combine(_trees[index].Folder, mod.Id + ".dll"))).ToArray();
         // ModelOrder temporarily supplies the manifest before ModManager can
         // enumerate types. Include the audited extension in the same Init pass.
         var modelType = game.GetType("MegaCrit.Sts2.Core.Models.AbstractModel", true)!;
@@ -401,12 +389,13 @@ internal sealed class DllModLaunch
         if (mods.Count != 0) throw new InvalidDataException("Original ModManager already has a mod list.");
         var scan = manager.GetMethod("ReadModsInDirRecursive", Static)!;
         var source = Enum.ToObject(Find(game, "ModSource"), 1); // same local source as the pinned game's directory scan
-        foreach (var mod in _modules)
+        for (int i = 0; i < _modules.Length; i++)
         {
-            scan.Invoke(null, new[] { Path.Combine(_directory, mod.Id), source, null });
-            log("DLL MOD queued " + mod.Id);
+            scan.Invoke(null, new[] { _trees[i].Folder, source, null });
+            log("DLL MOD queued " + _modules[i].Id);
         }
         if (mods.Count != _modules.Length) throw new InvalidDataException("Original ModManager did not discover all selected DLLs.");
+        foreach (var tree in _trees) tree.Publish();
     }
 
     internal void Observe(Func<long> footprint, Func<long> available, Action<string>? boot = null) =>

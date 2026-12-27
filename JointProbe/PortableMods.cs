@@ -26,6 +26,16 @@ internal static partial class DllModAudit
         Directory.EnumerateFiles(LocalMods.Store(root), "dll-*.zip").Select(path => Path.GetFileName(path))
             .Where(IsPortable).OrderBy(name => name, StringComparer.Ordinal);
 
+    internal static string VersionLabel(string root, string name)
+    {
+        if (!IsPortable(name)) throw new InvalidDataException("Invalid DLL package name.");
+        using var input = LocalMods.Open(Path.Combine(LocalMods.Store(root), name));
+        using var zip = LocalMods.OpenArchive(input);
+        var (_, json) = FindManifest(ReadEntries(zip, true).Values);
+        using var doc = JsonDocument.Parse(json);
+        return ParseVersion(doc.RootElement, "version")?.ToString() ?? "?";
+    }
+
     internal static string InstallPortable(string root, string source)
     {
         string store = LocalMods.Store(root);
@@ -43,10 +53,108 @@ internal static partial class DllModAudit
             }
             string name = $"dll-{id}-{digest}.zip";
             if (!IsPortable(name)) throw new InvalidDataException("Invalid DLL id.");
+            // An update is a new immutable version. Keep the previous selection
+            // pinned until the user explicitly trusts and selects the new digest.
             File.Move(pending, Path.Combine(store, name), true);
             return id;
         }
         finally { File.Delete(pending); }
+    }
+
+    // Originals are immutable, content-addressed archives. A launch materializes a
+    // private working tree per ID. Unselected IDs and old ZIPs are never replaced.
+    internal sealed class WorkingTree
+    {
+        private readonly string owner, previous, current;
+        private readonly string id;
+        private readonly Dictionary<string, byte[]> data;
+        internal string Folder => Path.Combine(current, "files");
+
+        private static void CheckPath(string path)
+        {
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("Linked Mod path rejected.");
+        }
+
+        private static void CheckTree(string path, int depth = 0)
+        {
+            CheckPath(path);
+            if (depth > 14) throw new InvalidDataException("Mod directory too deep.");
+            foreach (string entry in Directory.EnumerateFileSystemEntries(path))
+            {
+                CheckPath(entry);
+                if (Directory.Exists(entry)) CheckTree(entry, depth+1);
+            }
+        }
+
+        internal WorkingTree(string root, RuntimeModule module)
+        {
+            id = module.Id;
+            data = module.Sidecars ?? new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+            if (!SafePackagePath(id) || id.Contains('/')) throw new InvalidDataException("Invalid Mod id.");
+            owner = Path.Combine(LocalMods.Store(root), "runtime-" + id);
+            Directory.CreateDirectory(owner);
+            CheckPath(owner);
+            previous = Path.Combine(owner, "previous");
+            current = Path.Combine(owner, "current");
+            // A crash before the commit marker leaves the last working tree intact.
+            foreach (var dir in new[] { previous, current })
+                if (Directory.Exists(dir)) CheckTree(dir);
+            if (Directory.Exists(current))
+            {
+                if (File.Exists(Path.Combine(current, "ready")))
+                {
+                    if (Directory.Exists(previous)) Directory.Delete(previous, true);
+                    Directory.Move(current, previous);
+                }
+                else Directory.Delete(current, true);
+            }
+            Directory.CreateDirectory(Folder);
+        }
+
+        private static bool Mutable(string name) => Path.GetExtension(name).ToLowerInvariant()
+            is ".json" or ".cfg" or ".ini" or ".toml" or ".xml" or ".yaml" or ".yml";
+
+        // Publish data only after the original recursive manifest scan. The game
+        // would otherwise attempt to parse a settings file as another manifest.
+        internal void Publish()
+        {
+            var defaults = new List<string>();
+            foreach (var pair in data)
+                if (Mutable(pair.Key)) defaults.Add(Convert.ToHexString(SHA256.HashData(pair.Value)) + " " + pair.Key);
+            string old = Path.Combine(previous, "files");
+            string index = Path.Combine(previous, "ready");
+            if (Directory.Exists(old) && File.Exists(index))
+            {
+                if (new FileInfo(index).Length > 65536) throw new InvalidDataException("Invalid Mod data index.");
+                var hashes = new HashSet<string>(File.ReadAllLines(index), StringComparer.Ordinal);
+                long bytes = 0;
+                int count = 0;
+                foreach (string file in Directory.EnumerateFiles(old, "*", SearchOption.AllDirectories))
+                {
+                    string path = Path.GetRelativePath(old, file).Replace(Path.DirectorySeparatorChar, '/');
+                    if (!Mutable(path) || path.Equals(id + ".json", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!SafePackagePath(path) || path.Length > 200 || ++count > 128 ||
+                        (bytes += new FileInfo(file).Length) > 16 << 20)
+                        throw new InvalidDataException("Invalid or oversized Mod configuration.");
+                    byte[] content = File.ReadAllBytes(file);
+                    if (!hashes.Contains(Convert.ToHexString(SHA256.HashData(content)) + " " + path))
+                        data[path] = content;
+                }
+            }
+            if (data.Count > 256 || data.Values.Sum(bytes => (long)bytes.Length) > 32 << 20)
+                throw new InvalidDataException("Mod data limit exceeded.");
+            foreach (var pair in data)
+            {
+                string path = Path.Combine(Folder, pair.Key);
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write);
+                stream.Write(pair.Value);
+            }
+            File.WriteAllLines(Path.Combine(current, "pending"), defaults);
+            File.Move(Path.Combine(current, "pending"), Path.Combine(current, "ready"));
+            data.Clear();
+        }
     }
 
     private static bool SafePackagePath(string path)

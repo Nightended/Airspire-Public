@@ -149,10 +149,27 @@ internal static class InputTests
         Variant("Sample/BUILD_INFO.json", "Sample/config/en/menu.json", "Sample/LICENSE", "Sample/defaults.json");
         DllModAudit.InstallPortable(root, variant);
         var alternate = DllModAudit.PortableInstalled(root).Single(x => x != sample);
+        if (DllModAudit.VersionLabel(root, alternate) != "1.0") throw new Exception("Version label");
         var runtime = DllModAudit.ResolvePortable(root, new[] { alternate }, false, false, true).Single();
         if (runtime.Sidecars?.Count != 4 || !runtime.Sidecars.ContainsKey("config/en/menu.json") ||
             !System.Text.Encoding.UTF8.GetString(runtime.Manifest).Contains("has_dll"))
             throw new Exception("Lost Mod metadata or sidecars");
+        var first = new DllModAudit.WorkingTree(root, runtime);
+        first.Publish();
+        File.WriteAllText(Path.Combine(first.Folder, "defaults.json"), "user");
+        File.WriteAllText(Path.Combine(first.Folder, "local.cfg"), "generated");
+        var interrupted = new DllModAudit.WorkingTree(root, runtime);
+        File.WriteAllText(Path.Combine(interrupted.Folder, "defaults.json"), "partial");
+        var update = DllModAudit.ResolvePortable(root, new[] { alternate }, false, false, true).Single();
+        update.Sidecars!["defaults.json"] = "new"u8.ToArray();
+        update.Sidecars["BUILD_INFO.json"] = "updated"u8.ToArray();
+        var restored = new DllModAudit.WorkingTree(root, update);
+        restored.Publish();
+        if (File.ReadAllText(Path.Combine(restored.Folder, "defaults.json")) != "user" ||
+            File.ReadAllText(Path.Combine(restored.Folder, "BUILD_INFO.json")) != "updated" ||
+            File.ReadAllText(Path.Combine(restored.Folder, "local.cfg")) != "generated" ||
+            DllModAudit.ResolvePortable(root, new[] { sample }, false, false, true).Length != 1)
+            throw new Exception("Mod config migration or rollback failed");
         foreach (var path in new[] { "Sample/other.json", "Sample/../secret", "Sample/evil.dll",
             "Sample/data/evil.dylib", "Sample/AUX.txt", "Sample/Sample.json", "out.txt", "Sample/config/a.json" })
         {
