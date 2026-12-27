@@ -308,7 +308,11 @@ internal static class LabProfile
             FileAttributes flags;
             try { flags = File.GetAttributes(Path.Combine(root,name)); }
             catch (FileNotFoundException) { continue; }
-            if (name != "default" || (flags & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != FileAttributes.Directory)
+            // Mods may create user://mods for their own data. Never traverse it,
+            // include it in a profile operation, or treat it as a selection.
+            bool directory = (flags & (FileAttributes.ReparsePoint | FileAttributes.Directory)) == FileAttributes.Directory;
+            if (name == "mods" && directory) continue;
+            if (name != "default" || !directory)
                 throw new InvalidDataException("Existing profile protected: " + name);
             found = true;
         }

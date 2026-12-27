@@ -122,12 +122,28 @@ internal static partial class CodeProbe
             !ClassDB.ClassExists("SpineSprite") || !ClassDB.ClassExists("FmodBankLoader"))
             throw new InvalidDataException("PACK OR PLUGINS");
         log("BOOT verifying dependencies");
+#if AIRSPIRE_HARMONY_PROOF
+        long baselineStart = System.Environment.TickCount64;
+        void Baseline(string phase)
+        {
+            var elapsed = System.Environment.TickCount64 - baselineStart;
+            string line = $"RUNTIME phase={phase} version={System.Environment.Version.ToString(3)} " +
+                $"compiled={System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled} " +
+                $"updates={System.Reflection.Metadata.MetadataUpdater.IsSupported} " +
+                $"mods={parent.PortableSelection.Length + (parent.BaseLibSelected ? 1 : 0) + (parent.DllModPairSelected ? 1 : 0)} " +
+                $"ms={elapsed} managed={GC.GetTotalMemory(false)} footprint={parent.BootFootprint()} available={parent.BootAvailable()}";
+            parent.BootTrace(line);
+            log(line);
+        }
+        Baseline("start");
+#endif
         bool interpreterBoot = OS.HasFeature("ios");
         int ordinaryLimit = parent.PreloadRequestLimit;
         if (parent.HasDllMods) parent.RecordModStage("Checking DLL selection");
         var game = Identity(docs,sdk,log,interpreterBoot,ordinaryLimit,parent.HasDllMods,parent.DllModPairSelected,parent.BaseLibSelected,parent.PortableSelection,parent.FastModStartup).Assembly;
         if (parent.HasDllMods) parent.RecordModStage("DLL selection staged");
 #if AIRSPIRE_HARMONY_PROOF
+        Baseline("prepared");
         dllModLaunch?.Observe(parent.BootFootprint, parent.BootAvailable, parent.BootTrace);
 #endif
         GD.Print("Airspire startup: PrewarmJit " + (interpreterBoot ? "skipped (verified)" : "unchanged"));
@@ -189,6 +205,7 @@ internal static partial class CodeProbe
             root.AddChild(gameNode);
 #if AIRSPIRE_HARMONY_PROOF
             dllModLaunch?.Trace("root-added");
+            dllModLaunch?.CheckRegistration(parent.FailedRegistration, log);
 #endif
         }
         finally { if (gameNode.GetParent() == null) gameNode.Free(); }
@@ -204,6 +221,9 @@ internal static partial class CodeProbe
         bool staging = interpreterBoot;
         int reportPhase = 0;
         parent.WatchStartup = () => {
+#if AIRSPIRE_HARMONY_PROOF
+            dllModLaunch?.CheckRegistration(parent.FailedRegistration, log);
+#endif
             if (!GodotObject.IsInstanceValid(gameNode) || !gameNode.IsInsideTree())
                 throw new InvalidDataException("GAME EXITED");
             // The pinned startup loads logo and menu essentials before the deferred
@@ -256,6 +276,10 @@ internal static partial class CodeProbe
             try
             {
                 task.GetAwaiter().GetResult();
+#if AIRSPIRE_HARMONY_PROOF
+                dllModLaunch?.CheckRegistration(parent.FailedRegistration, log);
+                dllModLaunch?.CheckInitializers(game, log, parent.RecordModStage);
+#endif
                 checkModels(true);
 #if AIRSPIRE_HARMONY_PROOF
                 dllModLaunch?.ModelsReady(log);
@@ -334,6 +358,9 @@ internal static partial class CodeProbe
             }
             log("PLATFORM Steam inactive at menu");
             if (interpreterBoot) parent.CheckMenuEffects(main);
+#if AIRSPIRE_HARMONY_PROOF
+            Baseline("menu");
+#endif
             log("MENU READY " + main.GetType().FullName + " id=" + main.GetInstanceId());
             return true;
         };

@@ -21,8 +21,10 @@ internal static class DiagnosticZip
         ("overlay", new(@"^OVERLAY (scenes|textures) (hit|miss) reason=.+ ms=([0-9]+)$"), "kind cache elapsedMs"),
         ("timing", new(@"^LAUNCH TIMING totalMs=([0-9]+) gameMs=([0-9]+)$"), "totalMs gameMs"),
         ("power", new(@"^POWER fps=([0-9]+) thermal=(-?[0-9]+)$"), "fps thermal"),
+        ("runtime", new(@"^RUNTIME phase=(start|prepared|menu) version=([0-9]+\.[0-9]+\.[0-9]+) compiled=(True|False) updates=(True|False) mods=(\d+) ms=(\d+) managed=(\d+) footprint=(-?\d+) available=(-?\d+)$"),
+            "phase version compiled updates mods elapsedMs managedBytes footprintBytes availableBytes"),
         ("startup", new(@"^STARTUP (locale|index-ready)$"), "phase"),
-        ("harmony", new(@"^DLL MOD phase=(registered|scripts-staged|scripts-ready|metadata-ready|saved-scan|scene-instantiated|root-added|tree-ready|pre-menu|models-ready|verified|batch-start|batch-flush|batch-end|generating) ms=([0-9]+) generated=([0-9]+) generatedBytes=([0-9]+) pending=([0-9]+) redirects=([0-9]+) updates=([0-9]+) deltaBytes=([0-9]+) managedBytes=([0-9]+) footprintBytes=(-?[0-9]+) availableBytes=(-?[0-9]+)$"),
+        ("harmony", new(@"^DLL MOD phase=(registered|scripts-staged|scripts-ready|metadata-ready|saved-scan|scene-instantiated|root-added|tree-ready|pre-menu|models-ready|verified|batch-start|batch-flush|batch-end|generating|initialized|registration-failed) ms=([0-9]+) generated=([0-9]+) generatedBytes=([0-9]+) pending=([0-9]+) redirects=([0-9]+) updates=([0-9]+) deltaBytes=([0-9]+) managedBytes=([0-9]+) footprintBytes=(-?[0-9]+) availableBytes=(-?[0-9]+)$"),
             "phase elapsedMs generated generatedBytes pending redirects updates deltaBytes managedBytes footprintBytes availableBytes"),
         ("frames", new(@"^PERF mode=((?:pair|base|off)(?:\+dll)?(?:\+textures)?) combat=(True|False) frames=(\d+) elapsedUs=(\d+) fps=(\d+\.\d) p95Us=(\d+) p99Us=(\d+) maxUs=(\d+) slow50=(\d+) gc=(\d+),(\d+),(\d+) managed=(\d+) footprint=(-?\d+) available=(-?\d+)(?: mainAllocated=(\d+))?$"),
             "mode combat frames elapsedUs fps p95Us p99Us maxUs slow50 gc0 gc1 gc2 managedBytes footprintBytes availableBytes mainAllocated"),
@@ -73,9 +75,9 @@ internal static class DiagnosticZip
             foreach (var (name, pattern, fields) in BootPatterns)
             {
                 if (filter == 5 && name is not ("frames" or "room" or "collection" or "cards" or "sparks" or "scenePatch" or "map" or "interrupted")) continue;
-                if (filter == 4 && name is not ("launch" or "timing" or "verify" or "mount" or "firstDraw" or "power")) continue;
+                if (filter == 4 && name is not ("runtime" or "launch" or "timing" or "verify" or "mount" or "firstDraw" or "power")) continue;
                 if (filter == 1 && name is not ("overlay" or "mount" or "queue" or "queueIdle" or "warmBatch" or "warmCache")) continue;
-                if (filter == 2 && name is not ("mods" or "textures" or "restart" or "patchAccess" or "modPreflight" or "wrappers" or "packets")) continue;
+                if (filter == 2 && name is not ("runtime" or "harmony" or "mods" or "textures" or "restart" or "patchAccess" or "modPreflight" or "wrappers" or "packets")) continue;
                 if (filter == 3 && name is not ("failure" or "memoryWarning" or "patchAccess" or "turn" or "interrupted")) continue;
                 var match = pattern.Match(message);
                 if (!match.Success) continue;

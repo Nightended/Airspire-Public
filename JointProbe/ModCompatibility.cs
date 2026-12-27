@@ -160,6 +160,20 @@ internal static class ModCompatibility
         }
     }
 
+    // Some initializers catch reflection failures and only log them. Accept a
+    // bounded target ID, never propagate arbitrary log text into the report.
+    internal static string? FailedRegistration(string line)
+    {
+        const string marker = "AttributeRouter failed while scanning [";
+        int at = line.IndexOf(marker, StringComparison.Ordinal);
+        if (at < 0) return null;
+        int start = at + marker.Length;
+        int end = line.IndexOf(']', start, Math.Min(128, line.Length - start));
+        if (end <= start) return null;
+        string id = line[start..end].Split(' ')[0];
+        return Identifier.IsMatch(id) ? id : null;
+    }
+
     internal static void Fail(string root, Exception error, string? owner = null)
     {
         Exception cause = error.GetBaseException();
@@ -180,7 +194,10 @@ internal static class ModCompatibility
                 if (r.Issue == "blocked" && !Owns(r)) return r;
                 if (r.Issue is not ("pending" or "ok" or "blocked")) return r;
                 if (identified && !Owns(r)) return r with { Issue = "blocked" };
-                string issue = cause is MissingMemberException or TypeLoadException ? "api" :
+                string[] gaps = message.Split('\n').Where(s => s.StartsWith(r.Id + " → ", StringComparison.Ordinal))
+                    .Select(s => s[(r.Id.Length + 3)..]).ToArray();
+                bool trimmed = gaps.Any(s => s.Contains("(missing type ", StringComparison.Ordinal));
+                string issue = trimmed || cause is MissingMemberException or TypeLoadException ? "api" :
                     cause is FileNotFoundException or DirectoryNotFoundException || message.Contains(InputCheck.DependenciesFile) ? "file" :
                     message.Contains("Harmony", StringComparison.OrdinalIgnoreCase) ? "harmony" :
                     message.Contains("Duplicate") || message.Contains("conflict") || message.Contains("Cyclic") ? "conflict" :
@@ -188,8 +205,7 @@ internal static class ModCompatibility
                     message.Contains("package changed") ? "file" : "failed";
                 string detail = issue switch
                 {
-                    "dependency" when message.Contains(" → ") => string.Join(", ", message.Split('\n')
-                        .Where(s => s.StartsWith(r.Id + " → ", StringComparison.Ordinal)).Select(s => s[(r.Id.Length + 3)..])),
+                    "api" or "dependency" when gaps.Length > 0 => string.Join(", ", gaps),
                     "file" when cause is FileNotFoundException missing => Path.GetFileName(missing.FileName) ?? "",
                     "file" when message.Contains(InputCheck.DependenciesFile) => InputCheck.DependenciesFile,
                     "harmony" => "Airspire-Harmony.bin",

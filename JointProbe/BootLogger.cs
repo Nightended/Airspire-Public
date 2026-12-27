@@ -19,6 +19,15 @@ public partial class BootLogger : Logger
         Milestone("COMBAT stopped cause=" + (material ? "card-material" : "other"));
     }
 
+    private string _failedRegistration;
+    public string FailedRegistration => Volatile.Read(ref _failedRegistration);
+    private void CheckRegistration(string message)
+    {
+        if (_startupIndexReady || FailedRegistration != null) return;
+        if (ModCompatibility.FailedRegistration(message) is string id)
+            Interlocked.CompareExchange(ref _failedRegistration, id, null);
+    }
+
     private int _patchFailures;
     public bool PatchAccessFailed => Volatile.Read(ref _patchFailures) != 0;
 
@@ -146,6 +155,7 @@ public partial class BootLogger : Logger
         if (error || message.Contains("[ERROR]"))
         {
             CheckTurn(message);
+            CheckRegistration(message);
             CheckPatchAccess(message);
             Play(message);
             return;
@@ -159,6 +169,7 @@ public partial class BootLogger : Logger
     {
         string detail = code + " " + rationale;
         CheckTurn(detail);
+        CheckRegistration(detail);
         CheckPatchAccess(detail);
         // Flush the original fatal first, even after long runs exhaust ordinary quotas.
         if (detail.Contains("FATAL:", System.StringComparison.Ordinal))

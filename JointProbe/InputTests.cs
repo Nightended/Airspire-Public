@@ -131,7 +131,12 @@ internal static class InputTests
             md.AddModule(0, name, md.GetOrAddGuid(Guid.NewGuid()), default, default);
             md.AddAssembly(name, version, default, default, 0, 0);
             foreach (string dependency in references)
-                md.AddAssemblyReference(md.GetOrAddString(dependency), version, default, default, 0, default);
+            {
+                var reference = md.AddAssemblyReference(md.GetOrAddString(dependency), version, default, default, 0, default);
+                if (dependency == "System.ObjectModel")
+                    md.AddTypeReference(reference, md.GetOrAddString("System.Collections.Specialized"),
+                        md.GetOrAddString("INotifyCollectionChanged"));
+            }
             var pe = new ManagedPEBuilder(new PEHeaderBuilder(machine: machine,
                 imageCharacteristics: Characteristics.Dll | Characteristics.ExecutableImage),
                 new MetadataRootBuilder(md), new BlobBuilder(), strongNameSignatureSize: 0);
@@ -215,6 +220,32 @@ internal static class InputTests
         var alternate = DllModAudit.PortableInstalled(root).Single(x => x != sample);
         if (DllModAudit.VersionLabel(root, alternate) != "1.0") throw new Exception("Version label");
         var runtime = DllModAudit.ResolvePortable(root, new[] { alternate }, false, false, true).Single();
+        if (ModCompatibility.FailedRegistration("[ERROR] [JmcModLib v1.10.0] AttributeRouter failed while scanning [JmcModLib v1.10.0]") != "JmcModLib" ||
+            ModCompatibility.FailedRegistration("AttributeRouter failed while scanning [../bad]") != null ||
+            ModCompatibility.FailedRegistration("AttributeRouter failed while scanning [") != null ||
+            ModCompatibility.FailedRegistration("ordinary reflection fallback") != null)
+            throw new Exception("Mod registration failure attribution");
+        DllModAudit.ProbeNotifications();
+        string contractDir = Directory.CreateDirectory(Path.Combine(root, "contracts")).FullName;
+        string contract = Path.Combine(contractDir, "System.ObjectModel.dll");
+        File.WriteAllBytes(contract, FakeDll("System.ObjectModel", Machine.I386).ToArray());
+        var consumer = runtime with { Image = FakeDll("Sample", Machine.I386, "System.ObjectModel").ToArray() };
+        try
+        {
+            DllModAudit.CheckRuntime(new[] { consumer }, new Dictionary<string, Version>(), contractDir);
+            throw new Exception("Trimmed collection contract accepted");
+        }
+        catch (InvalidDataException e) when (e.Message.Contains("Sample → System.ObjectModel (missing type System.Collections.Specialized.INotifyCollectionChanged)"))
+        {
+            ModCompatibility.Begin(root, true, false, new[] { alternate });
+            ModCompatibility.Fail(root, e);
+            ModCompatibility.Advance(root, "menu");
+            string problem = ModCompatibility.Describe(root, false);
+            if (!problem.Contains("Sample · selection · auto · Missing API") ||
+                !problem.Contains("BaseLib · selection · auto · Blocked")) throw new Exception(problem);
+        }
+        File.Copy(typeof(System.Collections.Specialized.INotifyCollectionChanged).Assembly.Location, contract, true);
+        DllModAudit.CheckRuntime(new[] { consumer }, new Dictionary<string, Version>(), contractDir);
         if (runtime.Sidecars?.Count != 4 || !runtime.Sidecars.ContainsKey("config/en/menu.json") ||
             !System.Text.Encoding.UTF8.GetString(runtime.Manifest).Contains("has_dll"))
             throw new Exception("Lost Mod metadata or sidecars");
@@ -467,13 +498,15 @@ internal static class InputTests
             stamp + "ROOM phase=PRIVATE\n" + stamp + frames[0].Split(" mainAllocated=")[0] + "\n";
         File.WriteAllText(boot, bootText);
         if (!DiagnosticZip.Preview(folder, 5).Contains("fps=20.0") || DiagnosticZip.Preview(folder, 0).Contains("PRIVATE") ||
-            !DiagnosticZip.Preview(folder, 1).Contains("queue") || DiagnosticZip.Preview(folder, 2) != "")
+            !DiagnosticZip.Preview(folder, 1).Contains("queue") || !DiagnosticZip.Preview(folder, 2).Contains("harmony phase=verified"))
             throw new Exception("Unexpected diagnostic preview");
         bootText += stamp + "MAP open=True enabled=False traveling=False col=-1 row=-1 act=1 floor=17\n" +
             stamp + "COMBAT stopped cause=card-material\n" +
             stamp + "COMBAT stopped cause=PRIVATE\n" +
             stamp + "COMBAT interrupted available=50000\n";
-        bootText += stamp + "DLL MOD preflight xml=verified inferred=4 overrides=0\n" +
+        bootText += stamp + "RUNTIME phase=prepared version=9.0.15 compiled=False updates=True mods=3 ms=419 managed=12 footprint=34 available=56\n" +
+            stamp + "RUNTIME phase=prepared version=PRIVATE compiled=False updates=True mods=3 ms=419 managed=12 footprint=34 available=56\n" +
+            stamp + "DLL MOD preflight xml=verified inferred=4 overrides=0\n" +
             stamp + "DLL MOD wrappers unresolved=0 sceneSaved=8 rollbackOwners=0\n" +
             stamp + "DLL MOD wrappers unresolved=0 sceneSaved=8 rollbackOwners=0 PRIVATE\n" +
             stamp + "DLL MOD packet methods=6 updates=1\n" +
@@ -486,6 +519,8 @@ internal static class InputTests
             !DiagnosticZip.Preview(folder, 3).Contains("interrupted available=50000") ||
             !DiagnosticZip.Preview(folder, 2).Contains("wrappers unresolved=0 sceneSaved=8") ||
             !DiagnosticZip.Preview(folder, 2).Contains("patchAccess") ||
+            !DiagnosticZip.Preview(folder, 2).Contains("runtime phase=prepared version=9.0.15") ||
+            !DiagnosticZip.Preview(folder, 4).Contains("mods=3 elapsedMs=419") ||
             !DiagnosticZip.Preview(folder, 3).Contains("target=clone"))
             throw new Exception("Missing runtime patch diagnostic");
         File.WriteAllText(memory, "BOOT unix_seconds footprint_bytes available_bytes\n" +
@@ -667,6 +702,19 @@ internal static class InputTests
             if (MenuTexturePlan.ValidBlockCache(sample,16)) throw new Exception("Bad cache accepted");
             string profile = Path.Combine(docs,"default");
             if (LabProfile.HasDefault(docs)) throw new Exception("Unexpected profile");
+            string modData = Path.Combine(docs, "mods");
+            File.WriteAllText(modData, "unrelated");
+            Reject("Existing profile protected", () => LabProfile.HasDefault(docs));
+            File.Delete(modData);
+            if (!OperatingSystem.IsWindows())
+            {
+                Directory.CreateSymbolicLink(modData, docs);
+                Reject("Existing profile protected", () => LabProfile.HasDefault(docs));
+                Directory.Delete(modData);
+            }
+            Directory.CreateDirectory(modData);
+            File.WriteAllText(Path.Combine(modData,"proof"),"mod data");
+            if (LabProfile.HasDefault(docs)) throw new Exception("Mod data is not a profile");
             Directory.CreateDirectory(profile);
             File.WriteAllText(Path.Combine(profile,"proof"),"retained");
             if (!LabProfile.HasDefault(docs)) throw new Exception("Missed default");
@@ -699,6 +747,9 @@ internal static class InputTests
             LabProfile.RecoverRestore(docs);
             if (File.ReadAllText(Path.Combine(profile, "proof")) != "6") throw new Exception("Interrupted restore");
             LabProfile.ArchiveDefault(docs);
+            if (File.ReadAllText(Path.Combine(modData,"proof")) != "mod data" ||
+                LabProfile.Backups(docs).Exists(d => Directory.Exists(Path.Combine(d.FullName,"mods"))))
+                throw new Exception("Profile operation touched mod data");
             File.WriteAllText(profile,"not a directory");
             Reject("Existing profile protected", () => LabProfile.ArchiveDefault(docs));
             File.Delete(profile);

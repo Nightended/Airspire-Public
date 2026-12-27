@@ -456,7 +456,10 @@ test "$(cat editor)" = fixture
             info["NSLocalNetworkUsageDescription"] = joint.LOCAL_NETWORK
             for lib in joint.MOD_NETWORK + joint.MOD_SUPPORT:
                 if lib != missing:
-                    (app / (lib + ".dll")).write_bytes(b"MZ network")
+                    data = b"MZ network"
+                    if lib == "System.ObjectModel":
+                        data = b"".join(name.encode() + b"\0" for name in joint.OBJECT_MODEL_TYPES)
+                    (app / (lib + ".dll")).write_bytes(data)
         (app / "Info.plist").write_bytes(plistlib.dumps(info))
         for lib in joint.BCL + joint.BASELINE:
             if lib != missing:
@@ -531,6 +534,14 @@ test "$(cat editor)" = fixture
     def test_mod_lab_requires_serialization_primitives(self):
         with self.assertRaisesRegex(ValueError, "missing Mono runtime files: System.Runtime.Serialization.Primitives"):
             joint.verify(self.work, self.package(missing="System.Runtime.Serialization.Primitives"))
+
+    @patch.dict("os.environ", AIRSPIRE_DEVICE_FAMILY="modlab")
+    def test_mod_lab_requires_collection_notifications(self):
+        with self.assertRaisesRegex(ValueError, "missing Mono runtime files: System.ObjectModel"):
+            joint.verify(self.work, self.package(missing="System.ObjectModel"))
+        with self.assertRaisesRegex(ValueError, "trimmed System.ObjectModel: INotifyCollectionChanged"):
+            joint.check_object_model(b"".join(name.encode() + b"\0" for name in joint.OBJECT_MODEL_TYPES
+                                              if name != "INotifyCollectionChanged"))
 
     def test_mod_lab_requires_config_converters(self):
         with patch.dict("os.environ", AIRSPIRE_DEVICE_FAMILY="modlab"):

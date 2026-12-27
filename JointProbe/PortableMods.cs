@@ -623,6 +623,41 @@ internal static partial class DllModAudit
         if (seen.Count != files.Count) throw new InvalidDataException("Unreferenced DLL in Mod package.");
     }
 
+    // The file can be present and have the right version but be missing types
+    // after linking. Inspect only framework metadata, never load an imported DLL.
+    internal static HashSet<string> ExportedTypes(Stream file)
+    {
+        using var pe = new PEReader(file, PEStreamOptions.LeaveOpen);
+        var md = pe.GetMetadataReader();
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var handle in md.TypeDefinitions)
+        {
+            var type = md.GetTypeDefinition(handle);
+            if ((type.Attributes & TypeAttributes.VisibilityMask) == TypeAttributes.Public)
+                names.Add(md.GetString(type.Namespace) + "." + md.GetString(type.Name));
+        }
+        foreach (var handle in md.ExportedTypes)
+        {
+            var type = md.GetExportedType(handle);
+            if (type.IsForwarder) names.Add(md.GetString(type.Namespace) + "." + md.GetString(type.Name));
+        }
+        return names;
+    }
+
+    internal static void ProbeNotifications()
+    {
+        var items = new System.Collections.ObjectModel.ObservableCollection<int>();
+        int changes = 0, count = 0;
+        ((System.Collections.Specialized.INotifyCollectionChanged)items).CollectionChanged += (_, e) => {
+            if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Add) changes++;
+        };
+        ((System.ComponentModel.INotifyPropertyChanged)items).PropertyChanged += (_, e) => {
+            if (e.PropertyName == "Count") count++;
+        };
+        items.Add(1);
+        if (changes != 1 || count != 1) throw new TypeLoadException("System.ObjectModel notifications unavailable");
+    }
+
     internal static void CheckRuntime(RuntimeModule[] modules, Dictionary<string, Version> inventory, string bundle, Action<string>? report = null)
     {
         inventory = new Dictionary<string, Version>(inventory, StringComparer.OrdinalIgnoreCase);
@@ -639,6 +674,7 @@ internal static partial class DllModAudit
                 throw new InvalidDataException("Duplicate or conflicting DLL: " + mod.Id);
         }
         var gaps = new SortedSet<string>(StringComparer.Ordinal);
+        var contracts = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         foreach (var mod in modules)
         {
             var available = new Dictionary<string, Version>(inventory, StringComparer.OrdinalIgnoreCase);
@@ -656,7 +692,26 @@ internal static partial class DllModAudit
             void CheckImage(byte[] image)
             {
                 using var pe = new PEReader(new MemoryStream(image, false));
-                foreach (var (name, required) in References(pe.GetMetadataReader()))
+                var reader = pe.GetMetadataReader();
+                foreach (var handle in reader.TypeReferences)
+                {
+                    var type = reader.GetTypeReference(handle);
+                    if (type.ResolutionScope.Kind != HandleKind.AssemblyReference) continue;
+                    var reference = reader.GetAssemblyReference((AssemblyReferenceHandle)type.ResolutionScope);
+                    string framework = reader.GetString(reference.Name);
+                    if (framework is not ("System.ObjectModel" or "System.Runtime.Serialization.Primitives" or
+                        "System.Runtime.Serialization.Xml" or "System.ComponentModel")) continue;
+                    if (!libraries.TryGetValue(framework, out var path)) continue; // version check below
+                    if (!contracts.TryGetValue(framework, out var types))
+                    {
+                        using var file = File.OpenRead(path);
+                        contracts.Add(framework, types = ExportedTypes(file));
+                    }
+                    string fullName = reader.GetString(type.Namespace) + "." + reader.GetString(type.Name);
+                    if (!types.Contains(fullName))
+                        gaps.Add($"{mod.Id} → {framework} (missing type {fullName})");
+                }
+                foreach (var (name, required) in References(reader))
                 {
                     if (name is "System.Net.Http" or "System.Net.WebSockets" or "System.Net.WebSockets.Client"
                         or "System.Net.Sockets" or "System.Net.NetworkInformation" or "Steamworks.NET")

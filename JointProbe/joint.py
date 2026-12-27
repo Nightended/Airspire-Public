@@ -42,8 +42,10 @@ MOD_NETWORK = tuple("System.Net." + part for part in (
     "WebSockets", "WebSockets.Client", "Sockets", "NetworkInformation", "NameResolution", "Security",
 ))
 # Imported DLLs can reach these facades and their implementation only at runtime.
-MOD_SUPPORT = ("System.Runtime.Serialization.Primitives", "System.Xml.XDocument", "System.Xml.Linq", "System.Xml.ReaderWriter",
-           "System.Private.Xml.Linq", "System.Private.Xml")
+MOD_SUPPORT = ("System.ObjectModel", "System.ComponentModel", "System.Runtime.Serialization.Primitives",
+               "System.Runtime.Serialization.Xml", "System.Private.DataContractSerialization",
+               "System.Xml.XDocument", "System.Xml.Linq", "System.Xml.ReaderWriter",
+               "System.Private.Xml.Linq", "System.Private.Xml")
 LOCAL_NETWORK = "允许已启用的联机模组连接同一局域网内的玩家。"
 
 BASELINE = tuple("System." + part for part in (
@@ -51,6 +53,20 @@ BASELINE = tuple("System." + part for part in (
     "Runtime.Loader", "Diagnostics.StackTrace", "Threading.Thread",
     "Threading", "Memory",
 ))
+
+
+OBJECT_MODEL_TYPES = (
+    "ReadOnlyDictionary`2", "INotifyCollectionChanged", "NotifyCollectionChangedAction",
+    "NotifyCollectionChangedEventArgs", "NotifyCollectionChangedEventHandler",
+    "INotifyPropertyChanging", "PropertyChangingEventArgs", "PropertyChangingEventHandler",
+    "ObservableCollection`1", "INotifyPropertyChanged", "PropertyChangedEventArgs",
+)
+
+
+def check_object_model(image):
+    for name in OBJECT_MODEL_TYPES:
+        if name.encode() + b"\0" not in image:
+            raise ValueError("trimmed System.ObjectModel: " + name)
 
 
 def device_target(device_family=None):
@@ -414,6 +430,10 @@ def verify(work, archive, *, build_identity=None, native_pack=None, device_famil
         missing = [lib for lib in required if base + lib + ".dll" not in files or not z.getinfo(base + lib + ".dll").file_size]
         if missing:
             raise ValueError("missing Mono runtime files: " + ", ".join(missing))
+        if bundle == MOD_LAB_BUNDLE:
+            # Presence of the DLL alone passed on r36 even though ILLink had
+            # removed notification types. Actual member calls run on device.
+            check_object_model(z.read(base + "System.ObjectModel.dll"))
         pack = z.read(base + "iOS.pck")
         if pack[:20] != struct.pack("<4s4I", b"GDPC", 3, 4, 5, 1) or b"airspire_lab/" in pack:
             raise ValueError("expected clean Godot main pack")

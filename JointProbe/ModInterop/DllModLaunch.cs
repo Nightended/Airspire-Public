@@ -25,6 +25,7 @@ internal sealed class DllModLaunch
     private readonly DllModAudit.WorkingTree[] _trees;
     private HarmonyUpdates? _updates;
     private Dictionary<(Guid, string), string>? _sceneRuns;
+    private readonly Dictionary<string, string> _libraryOwners = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, byte[]> _libraries = new(StringComparer.OrdinalIgnoreCase);
     private SavedPropertyFilter? _savedFilter;
     private bool _delayValidation, _expectSettings, _expectClone, _settingsPatched, _clonePatched;
@@ -81,6 +82,8 @@ internal sealed class DllModLaunch
         if (System.Xml.Linq.Extensions.Elements(xml.Root!.Elements(), "path").Count() != 1)
             throw new InvalidDataException("Mod Lab XML runtime check failed.");
         log("DLL MOD XML runtime verified");
+        DllModAudit.ProbeNotifications();
+        log("DLL MOD ObjectModel collection and property notifications verified");
         // These references are otherwise visible only to dynamically imported DLLs.
         log($"DLL MOD network runtime {typeof(System.Net.WebSockets.ClientWebSocket).Assembly.GetName().Name} " +
             $"{typeof(System.Net.WebSockets.WebSocket).Assembly.GetName().Name} / Steam inactive");
@@ -126,7 +129,7 @@ internal sealed class DllModLaunch
         foreach (var module in modules)
             if (module.Libraries != null)
                 foreach (var (name, bytes) in module.Libraries)
-                    launch._libraries.TryAdd(name, bytes);
+                    if (launch._libraries.TryAdd(name, bytes)) launch._libraryOwners.Add(name, module.Id);
         return launch;
     }
 
@@ -555,31 +558,53 @@ internal sealed class DllModLaunch
         // discovery. Shared game/Harmony/Godot identities cannot be replaced.
         foreach (var (name, image) in _libraries)
         {
-            if (scope.Assemblies.Any(a => string.Equals(a.GetName().Name, name, StringComparison.OrdinalIgnoreCase)))
-                throw new InvalidDataException("Duplicate or conflicting DLL: " + name);
-            using var stream = new MemoryStream(image, false);
-            var dependency = scope.LoadFromStream(stream);
-            if (dependency.GetName().Name != name) throw new InvalidDataException("Invalid runtime dependency: " + name);
+            ModCompatibility.ForMod(_libraryOwners[name], () => {
+                if (scope.Assemblies.Any(a => string.Equals(a.GetName().Name, name, StringComparison.OrdinalIgnoreCase)))
+                    throw new InvalidDataException("Duplicate or conflicting DLL: " + name);
+                using var stream = new MemoryStream(image, false);
+                var dependency = scope.LoadFromStream(stream);
+                if (dependency.GetName().Name != name) throw new InvalidDataException("Invalid runtime dependency: " + name);
+                return dependency;
+            });
         }
         log($"DLL MOD private libraries={_libraries.Count}");
         _libraries.Clear();
+        _libraryOwners.Clear();
         var assemblies = _modules.Select((mod, index) => ModCompatibility.ForMod(mod.Id, () =>
             scope.LoadFromAssemblyPath(Path.Combine(_trees[index].Folder, mod.Id + ".dll")))).ToArray();
         // Discover concrete models without instantiation or computing IDs. A Mod
         // initializer can still patch GetEntry before the game's ModelDb.Init.
         var modelType = game.GetType("MegaCrit.Sts2.Core.Models.AbstractModel", true)!;
         var candidates = new List<Type>();
-        foreach (var assembly in assemblies)
+        for (int i = 0; i < assemblies.Length; i++)
         {
-            try { candidates.AddRange(assembly.GetTypes()); }
-            catch (ReflectionTypeLoadException ex)
-            {
-                var failure = ex.LoaderExceptions.FirstOrDefault(e => e != null);
-                var cause = failure ?? ex;
-                cause.GetBaseException().Data["Airspire.ModOwner"] = assembly.GetName().Name;
-                throw new InvalidDataException("Cannot discover models in " + assembly.GetName().Name +
-                    ": " + cause.GetType().Name, cause);
-            }
+            var module = _modules[i];
+            var assembly = assemblies[i];
+            long start = System.Environment.TickCount64;
+            var types = ModCompatibility.ForMod(module.Id, () => {
+                try
+                {
+                    // GetTypes alone does not resolve field signatures on Mono.
+                    // Resolve the pinned persistence contract before any initializer runs.
+                    if (module.Id == "JmcModLib" && DllModAudit.IsJmcRuntime(module.Image))
+                    {
+                        var document = assembly.GetType("JmcModLib.Persistence.Run.RunPersistenceDocument", true)!;
+                        var field = document.GetField("root", Static | BindingFlags.Instance)
+                            ?? throw new MissingFieldException(document.FullName, "root");
+                        _ = field.FieldType;
+                        log("DLL MOD JmcModLib persistence signature verified");
+                    }
+                    return assembly.GetTypes();
+                }
+                catch (ReflectionTypeLoadException ex)
+                {
+                    var cause = ex.LoaderExceptions.FirstOrDefault(e => e != null) ?? ex;
+                    throw new InvalidDataException("Cannot discover models in " + module.Id +
+                        ": " + cause.GetType().Name, cause);
+                }
+            });
+            candidates.AddRange(types);
+            log($"DLL MOD discovery id={module.Id} types={types.Length} ms={System.Environment.TickCount64 - start}");
         }
         StartupModels = ModelOrder.Discover(modelType, candidates);
         log($"DLL MOD startup models={StartupModels.Length}");
@@ -648,7 +673,7 @@ internal sealed class DllModLaunch
         var source = Enum.ToObject(Find(game, "ModSource"), 1); // same local source as the pinned game's directory scan
         for (int i = 0; i < _modules.Length; i++)
         {
-            scan.Invoke(null, new[] { _trees[i].Folder, source, null });
+            ModCompatibility.ForMod(_modules[i].Id, () => scan.Invoke(null, new[] { _trees[i].Folder, source, null }));
             log("DLL MOD queued " + _modules[i].Id);
         }
         if (mods.Count != _modules.Length) throw new InvalidDataException("Original ModManager did not discover all selected DLLs.");
@@ -661,6 +686,16 @@ internal sealed class DllModLaunch
         if (_access is { } access)
             boot?.Invoke($"DLL MOD preflight xml=verified inferred={access.Members} overrides={access.Overrides}");
         _updates!.Observe(footprint, available, boot);
+    }
+
+    internal void CheckRegistration(string? id, Action<string> log)
+    {
+        if (id == null || !_modules.Any(m => m.Id == id)) return;
+        log($"DLL MOD registration failed id={id}");
+        Trace("registration-failed");
+        var error = new InvalidDataException(id + ": registration failed. Restart Mod Lab without this Mod and its dependents.");
+        error.Data["Airspire.ModOwner"] = id;
+        throw error;
     }
 
     internal void BeforeMenu(Assembly game, Action<string> log)
@@ -686,10 +721,12 @@ internal sealed class DllModLaunch
 
     internal Func<string>? MeasureScenes() => _updates?.MeasureScenes();
 
-    internal void VerifyLoaded(Assembly game, Action<string> log, Action<string> record)
+    private bool _initializersChecked;
+    internal void CheckInitializers(Assembly game, Action<string> log, Action<string> record)
     {
-        _updates!.SceneReady();
-        record("Checking patches");
+        // Once ModManager has completed, reject partial groups before replaying
+        // deferred model/scene patches. Already-run DLLs require a fresh process.
+        if (_initializersChecked) return;
         var mods = (IEnumerable)Find(game, "ModManager").GetMethod("GetLoadedMods", Static)!.Invoke(null, null)!;
         var loaded = new HashSet<string>(StringComparer.Ordinal);
         foreach (object mod in mods)
@@ -707,9 +744,19 @@ internal sealed class DllModLaunch
             record(module.Id + (loaded.Contains(module.Id) ? " loaded" : " not loaded"));
         if (!loaded.SetEquals(_modules.Select(mod => mod.Id)))
         {
+            Trace("registration-failed");
             log("DLL MOD initialization incomplete; loaded=" + string.Join(",", loaded));
             throw new InvalidDataException("DLL Mod initialization incomplete. Restart Mod Lab.");
         }
+        _initializersChecked = true;
+        Trace("initialized");
+    }
+
+    internal void VerifyLoaded(Assembly game, Action<string> log, Action<string> record)
+    {
+        CheckInitializers(game, log, record);
+        _updates!.SceneReady();
+        record("Checking patches");
         var (baseLib, reward, quick) = LogPatchCounts(game, log);
         if ((_expectSettings && !_settingsPatched) || (_expectClone && !_clonePatched))
         {

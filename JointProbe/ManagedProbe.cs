@@ -300,6 +300,7 @@ public partial class ManagedProbe : Control
     public bool DllModPairSelected => ModLab && _launchMod == DllModAudit.PairName;
     public bool BaseLibSelected => ModLab && (_launchMod == BaseOnly || DllModPairSelected);
     public bool RecordSceneCosts => _displayOptions.RecordFrames && BaseLibSelected;
+    public string FailedRegistration => _bootLog?.FailedRegistration;
     public bool PatchAccessFailed => _bootLog?.PatchAccessFailed == true;
     public bool FastModStartup => _displayOptions.FastModStartup;
     public bool BuiltinRestart => _displayOptions.BuiltinRestart && !DllModPairSelected &&
