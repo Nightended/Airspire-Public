@@ -209,6 +209,10 @@ internal static class InputTests
             Reject(() => DllModAudit.InstallPortable(root, variant));
         }
         if (DllModAudit.PortableInstalled(root).Count() != 2) throw new Exception("Invalid import published");
+        Reject(() => DllModAudit.RemoveVersion(root, "../" + sample));
+        DllModAudit.RemoveVersion(root, alternate);
+        if (DllModAudit.PortableInstalled(root).Single() != sample ||
+            !File.Exists(Path.Combine(restored.Folder, "local.cfg"))) throw new Exception("Removal escaped selected version");
         var a = Install("Tools", "Library");
         var b = Install("Library", "BaseLib", Machine.Amd64);
         var pair = new[] { a, b };

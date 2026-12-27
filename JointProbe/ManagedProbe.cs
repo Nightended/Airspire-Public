@@ -794,6 +794,31 @@ public partial class ManagedProbe : Control
                     content.AddChild(DashboardLabel(L("DLLs run with app permissions and can modify saves. Only enable trusted code."), 14, new Color("#efbf84")));
                     trust = new CheckBox { Text = L("I trust the selected third-party DLLs"), CustomMinimumSize = new Vector2(0, 46) };
                     content.AddChild(trust);
+                    AddActionButton(content, "Remove one installed version", () => {
+                        var picked = choices.FindAll(item => DllModAudit.IsPortable(item.Id) && item.Box.ButtonPressed);
+                        if (picked.Count != 1) { status.Text = L("Select one third-party DLL version to remove."); return; }
+                        var target = picked[0];
+                        if (Array.IndexOf(PortableSelection, target.Id) >= 0)
+                        { status.Text = L("Disable this version before removing it."); return; }
+                        var confirm = new ConfirmationDialog {
+                            Title = L("Remove one installed version"), DialogAutowrap = true,
+                            DialogText = target.Box.Text + "\n" + L("Keep settings, saves and other installed versions."),
+                            OkButtonText = L("Remove version"), CancelButtonText = L("Cancel")
+                        };
+                        confirm.Confirmed += () => {
+                            confirm.QueueFree();
+                            page.Hide();
+                            page.QueueFree();
+                            StartLocalOperation(() => {
+                                DllModAudit.RemoveVersion(root, target.Id);
+                                return "Mod version removed.";
+                            }, modOperation: true);
+                            _localFailureLabel = "Could not remove Mod version.";
+                        };
+                        confirm.Canceled += confirm.QueueFree;
+                        page.AddChild(confirm);
+                        confirm.PopupCentered();
+                    });
                 }
             }
             foreach (string name in LocalMods.Installed(root))

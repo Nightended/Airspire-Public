@@ -26,6 +26,16 @@ internal static partial class DllModAudit
         Directory.EnumerateFiles(LocalMods.Store(root), "dll-*.zip").Select(path => Path.GetFileName(path))
             .Where(IsPortable).OrderBy(name => name, StringComparer.Ordinal);
 
+    internal static void RemoveVersion(string root, string name)
+    {
+        if (!IsPortable(name)) throw new InvalidDataException("Invalid DLL package name.");
+        string path = Path.Combine(LocalMods.Store(root), name);
+        using (var input = LocalMods.Open(path))
+            if (Convert.ToHexString(SHA256.HashData(input)) != PortableFile.Match(name).Groups[2].Value)
+                throw new InvalidDataException("DLL package changed. Import it again.");
+        File.Delete(path); // Never recursively remove a shared Mod root, working tree or save.
+    }
+
     internal static string VersionLabel(string root, string name)
     {
         if (!IsPortable(name)) throw new InvalidDataException("Invalid DLL package name.");
