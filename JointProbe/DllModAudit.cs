@@ -4,17 +4,14 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Reflection.Metadata;
-using System.Reflection.PortableExecutable;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
-// Inspect the two candidate mods without loading their assemblies or resource packs.
+// Validate the pinned pair and share archive and metadata checks with portable DLL imports.
 internal static partial class DllModAudit
 {
-    internal const string ReportName = "Airspire-DLL-Mod.txt";
-    internal const string PickerName = "Airspire-DLL-Mod.zip";
     internal const string HarmonySha = "882788a645a8e8f91e21ae0cc46bae9f7e0102fc1c365bd472af35db1b27473d";
     internal const string PairName = "Airspire-DLL-Mod-Pair.zip";
     internal const string PairTitle = "BaseLib 3.4.10 + QuickRestart 2.0.0";
@@ -23,7 +20,6 @@ internal static partial class DllModAudit
     private sealed record Dependency(string Id, Version? Minimum);
     private sealed record Manifest(string Id, Version Version, Version? MinGame, Version? MaxGame,
         bool NeedsPack, List<Dependency> Dependencies);
-    internal sealed record Result(string Modules, string Report);
     internal sealed record RuntimeModule(string Id, byte[] Manifest, byte[] Image, byte[] Pack, string[] Resources,
         Dictionary<string, byte[]>? Sidecars = null, string Rule = "auto", Dictionary<string, byte[]>? Libraries = null);
 
@@ -149,33 +145,6 @@ internal static partial class DllModAudit
         return (pack, paths.ToArray());
     }
 
-    internal static void Publish(string documents, string report)
-    {
-        string temporary = Path.Combine(documents, ".dll-mod-report-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            File.WriteAllText(temporary, report);
-            File.Move(temporary, Path.Combine(documents, ReportName), overwrite: true);
-        }
-        finally { File.Delete(temporary); }
-    }
-
-    internal static Result Inspect(string path, string documents, Version engineApi, bool hotReload)
-    {
-        using var pinned = InputCheck.OpenPinnedGameAssembly(documents);
-        using var gamePe = new PEReader(pinned);
-        var game = gamePe.GetMetadataReader();
-        var gameTypes = game.TypeDefinitions.Select(handle => DefinitionName(game, handle)).ToHashSet(StringComparer.Ordinal);
-        var gameRefs = References(game);
-        gameRefs["sts2"] = game.GetAssemblyDefinition().Version;
-        gameRefs["GodotSharp"] = engineApi;
-
-        using var file = LocalMods.Open(path);
-        using var zip = LocalMods.OpenArchive(file);
-        var entries = ReadEntries(zip);
-        return InspectEntries(entries, gameRefs, gameTypes, engineApi, hotReload);
-    }
-
     private static Dictionary<string, ZipArchiveEntry> ReadEntries(ZipArchive zip, bool portable = false)
     {
         var entries = new Dictionary<string, ZipArchiveEntry>(StringComparer.OrdinalIgnoreCase);
@@ -214,86 +183,6 @@ internal static partial class DllModAudit
             if (!entries.TryAdd(name, entry)) throw new InvalidDataException("Invalid DLL Mod ZIP layout.");
         }
         return entries;
-    }
-
-    private static Result InspectEntries(Dictionary<string, ZipArchiveEntry> entries, Dictionary<string, Version> gameRefs,
-        HashSet<string> gameTypes, Version engineApi, bool hotReload)
-    {
-        var mods = new Dictionary<string, Manifest>(StringComparer.Ordinal);
-        var packages = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var entry in entries.Values)
-        {
-            string id = Path.GetFileNameWithoutExtension(entry.FullName);
-            if (!Candidates.Contains(id, StringComparer.Ordinal) || Path.GetExtension(entry.FullName) != ".json") continue;
-            if (entry.Length is < 1 or > 16 * 1024) throw new InvalidDataException("Invalid DLL Mod manifest.");
-            using var body = new MemoryStream(ReadManifest(entry), writable: false);
-            var manifest = Parse(body, id);
-            if (!mods.TryAdd(id, manifest)) throw new InvalidDataException("Duplicate DLL Mod manifest.");
-            packages.Add(id, entry.FullName[..^5]);
-        }
-        if (mods.Count == 0) throw new InvalidDataException("Choose a ZIP with BaseLib.json or QuickRestart.json.");
-
-        var report = new StringBuilder();
-        report.AppendLine($"{InputCheck.Profile} / GodotSharp {engineApi}");
-        report.AppendLine($"Runtime metadata updates reported supported: {hotReload}");
-        report.AppendLine("DLL Mod launch uses the validated Mod Lab pair and its Harmony bridge.");
-        var installedVersions = mods.ToDictionary(pair => pair.Key, pair => pair.Value.Version, StringComparer.Ordinal);
-        var audits = new List<string>();
-        foreach (string id in Candidates)
-        {
-            if (!mods.TryGetValue(id, out var mod)) continue;
-            string prefix = packages[id];
-            var version = Version.Parse(InputCheck.GameVersion[1..]);
-            report.AppendLine().AppendLine($"{mod.Id} {mod.Version}");
-            bool matches = (mod.MinGame == null || version >= mod.MinGame) && (mod.MaxGame == null || version <= mod.MaxGame);
-            report.AppendLine($"Manifest game range: {(matches ? "matches" : "does not match")}");
-            if (mod.NeedsPack && !entries.ContainsKey(prefix + ".pck")) report.AppendLine("Required PCK: missing");
-            foreach (var dependency in mod.Dependencies)
-                if (!installedVersions.TryGetValue(dependency.Id, out var actual) ||
-                    dependency.Minimum != null && actual < dependency.Minimum ||
-                    !entries.ContainsKey(packages[dependency.Id] + ".dll"))
-                    report.AppendLine($"Manifest dependency not satisfied: {dependency.Id} {dependency.Minimum}".TrimEnd());
-            audits.Add($"{id} {mod.Version}");
-
-            if (!entries.TryGetValue(prefix + ".dll", out var image))
-            {
-                report.AppendLine("Managed DLL: missing");
-                continue;
-            }
-            using var pe = new PEReader(new MemoryStream(Read(image, 12 * 1024 * 1024), writable: false));
-            if (!pe.HasMetadata || pe.PEHeaders.CorHeader is not { } clr ||
-                (clr.Flags & CorFlags.ILOnly) == 0 ||
-                (clr.Flags & CorFlags.NativeEntryPoint) != 0)
-                throw new InvalidDataException("DLL Mod must be managed IL.");
-            var dll = pe.GetMetadataReader();
-            if (!dll.IsAssembly || dll.GetString(dll.GetAssemblyDefinition().Name) != id)
-                throw new InvalidDataException("DLL identity does not match the Mod manifest.");
-            report.AppendLine($"Managed DLL: {dll.GetAssemblyDefinition().Version}");
-            var machine = pe.PEHeaders.CoffHeader.Machine;
-            report.AppendLine($"PE machine: {machine}");
-            if (machine is not (Machine.I386 or Machine.Arm64) || (clr.Flags & CorFlags.Requires32Bit) != 0)
-                report.AppendLine("PE architecture needs a portable rebuild before iOS execution.");
-            foreach (var (name, wanted) in References(dll))
-            {
-                if (name is "0Harmony" or "BaseLib" || name.StartsWith("MonoMod", StringComparison.Ordinal))
-                    report.AppendLine($"Patch or library dependency: {name} {wanted}");
-                if (name == "BaseLib" && (!installedVersions.TryGetValue(name, out var providedMod) ||
-                    CompareVersion(providedMod, wanted) < 0 || !entries.ContainsKey(packages[name] + ".dll")))
-                    report.AppendLine($"Referenced DLL dependency not satisfied: {name} {wanted}");
-                if (!gameRefs.TryGetValue(name, out var provided)) continue;
-                if (provided < wanted) report.AppendLine($"Newer API requested: {name} {wanted} (game references {provided})");
-            }
-            var missing = new SortedSet<string>(StringComparer.Ordinal);
-            foreach (var handle in dll.TypeReferences)
-            {
-                var (assembly, name) = ReferenceName(dll, handle);
-                if (assembly == "sts2" && !gameTypes.Contains(name)) missing.Add(name);
-            }
-            report.AppendLine($"Unresolved direct game type references: {missing.Count}");
-            foreach (string name in missing.Take(24)) report.AppendLine("  " + name);
-            report.AppendLine("Runtime initialization and method patching: not run");
-        }
-        return new Result(string.Join(" / ", audits), report.ToString());
     }
 
     private static byte[] Read(ZipArchiveEntry entry, int limit)
@@ -355,32 +244,4 @@ internal static partial class DllModAudit
     private static Dictionary<string, Version> References(MetadataReader metadata) =>
         metadata.AssemblyReferences.Select(metadata.GetAssemblyReference)
             .ToDictionary(entry => metadata.GetString(entry.Name), entry => entry.Version, StringComparer.OrdinalIgnoreCase);
-
-    private static string DefinitionName(MetadataReader reader, TypeDefinitionHandle handle)
-    {
-        var type = reader.GetTypeDefinition(handle);
-        return type.GetDeclaringType() is { IsNil: false } parent
-            ? DefinitionName(reader, parent) + "+" + reader.GetString(type.Name)
-            : Qualified(reader, type.Namespace, type.Name);
-    }
-
-    private static (string Assembly, string Name) ReferenceName(MetadataReader reader, TypeReferenceHandle handle)
-    {
-        var type = reader.GetTypeReference(handle);
-        string name = reader.GetString(type.Name);
-        var scope = type.ResolutionScope;
-        for (int depth = 0; scope.Kind == HandleKind.TypeReference && depth < 32; depth++)
-        {
-            type = reader.GetTypeReference((TypeReferenceHandle)scope);
-            name = reader.GetString(type.Name) + "+" + name;
-            scope = type.ResolutionScope;
-        }
-        string ns = reader.GetString(type.Namespace);
-        return (scope.Kind == HandleKind.AssemblyReference
-            ? reader.GetString(reader.GetAssemblyReference((AssemblyReferenceHandle)scope).Name) : "",
-            ns.Length == 0 ? name : ns + "." + name);
-    }
-
-    private static string Qualified(MetadataReader reader, StringHandle ns, StringHandle name) =>
-        ns.IsNil ? reader.GetString(name) : reader.GetString(ns) + "." + reader.GetString(name);
 }

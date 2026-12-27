@@ -439,13 +439,30 @@ internal static class InputTests
                 }
             }
         }
+        string candidate = Path.Combine(batchRoot, "renamed.zip");
+        Directory.CreateDirectory(batchRoot);
+        using (var zip = ZipFile.Open(candidate, ZipArchiveMode.Create))
+        {
+            zip.CreateEntry("Card.json");
+            zip.CreateEntry("Card.pck");
+        }
+        if (DllModAudit.DetectPackage(candidate) != DllModAudit.PackageKind.Texture) throw new Exception("Texture classification");
+        using (var zip = ZipFile.Open(candidate, ZipArchiveMode.Update))
+        {
+            zip.CreateEntry("lib/BaseLib.json");
+            zip.CreateEntry("lib/BaseLib.dll");
+            zip.CreateEntry("quick/QuickRestart.json");
+        }
+        if (DllModAudit.DetectPackage(candidate) != DllModAudit.PackageKind.Pair) throw new Exception("Pair classification");
+        Reject(() => DllModAudit.InstallPair(batchRoot, candidate));
+        if (File.Exists(DllModAudit.PairPath(batchRoot))) throw new Exception("Invalid pair published");
         Collection(broken: true);
         Reject(() => DllModAudit.InstallPortable(batchRoot, batch));
         Collection(duplicate: true);
         Reject(() => DllModAudit.InstallPortable(batchRoot, batch));
         if (DllModAudit.PortableInstalled(batchRoot).Any()) throw new Exception("Partial bundle installed");
         Collection();
-        if (!DllModAudit.ContainsDll(batch)) throw new Exception("DLL collection not detected");
+        if (DllModAudit.DetectPackage(batch) != DllModAudit.PackageKind.Portable) throw new Exception("DLL collection not detected");
         DllModAudit.InstallPortable(batchRoot, batch);
         DllModAudit.InstallPortable(batchRoot, batch);
         var imported = DllModAudit.PortableInstalled(batchRoot).Reverse().ToArray();

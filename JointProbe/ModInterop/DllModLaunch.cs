@@ -65,7 +65,7 @@ internal sealed class DllModLaunch
     {
         if (!Host.ModLabEnabled || !MetadataUpdater.IsSupported || System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled ||
             !File.Exists(ProofFile) || File.ReadAllText(ProofFile) != ProofIdentity)
-            throw new InvalidDataException("Run this build's Harmony probe successfully, then restart Mod Lab.");
+            throw new InvalidDataException("Harmony verification failed. Check Airspire-Code.txt.");
         images["0Harmony"] = CodeProbe.Read(Path.Combine(docs, HarmonyName), 2331136, HarmonySha);
         string root = ProjectSettings.GlobalizePath("user://");
         if (includeQuickRestart && !baseLib) throw new InvalidDataException("QuickRestart requires BaseLib.");

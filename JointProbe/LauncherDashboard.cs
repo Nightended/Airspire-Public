@@ -18,11 +18,12 @@ public partial class ManagedProbe
     private readonly GridContainer[] _toolGrids = new GridContainer[3];
     private readonly Button[] _settingsTabs = new Button[4];
     private readonly PanelContainer[] _settingsGroups = new PanelContainer[4];
-    private VBoxContainer _dashboard, _settingsPage;
+    private VBoxContainer _dashboard, _settingsPage, _modsPage, _versionsPage;
+    private Label _tabProgress;
     private HBoxContainer _navigation, _heroRow, _compactSummary;
     private BoxContainer _maintenanceRow;
     private Control _banner, _modCard, _saveCard;
-    private Button _startGame, _unlock, _homeTab, _settingsTab, _restoreSave;
+    private Button _startGame, _unlock, _homeTab, _modsTab, _versionsTab, _settingsTab, _restoreSave;
     private Label _gameVersion, _homeMod, _homeSave, _homePreset, _settingsTitle, _saveSelection, _saveNotice;
     private bool _canStartGame, _localDiagnostic;
     private bool _unlockExecuting, _unlockBackedUp;
@@ -49,17 +50,24 @@ public partial class ManagedProbe
         BuildHome();
         BuildSettings();
         pages.AddChild(_settingsPage);
+        _modsPage = LauncherColumn();
+        _modsPage.Name = "LauncherMods";
+        _versionsPage = LauncherColumn();
+        _versionsPage.Name = "LauncherVersions";
+        pages.AddChild(_modsPage);
+        pages.AddChild(_versionsPage);
 
         _navigation = new HBoxContainer { Name = "LauncherNavigation", Alignment = BoxContainer.AlignmentMode.Center };
         _navigation.AddThemeConstantOverride("separation", 4);
         AddChild(_navigation);
         _navigation.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         _homeTab = HomeAction(_navigation, "Home", ShowDashboard);
-        HomeAction(_navigation, "Mods", ShowMods).Disabled = !ModLab;
-        HomeAction(_navigation, "Versions", ShowLocalFiles);
+        _modsTab = HomeAction(_navigation, "Mods", ShowMods);
+        _modsTab.Disabled = !ModLab;
+        _versionsTab = HomeAction(_navigation, "Versions", ShowLocalFiles);
         _settingsTab = HomeAction(_navigation, "Settings", () => ShowSettings(LauncherSettings.Display));
         HomeAction(_navigation, "About", ShowAbout);
-        PaintButton(_homeTab, selected: true);
+        ShowDashboard();
         _navigation.MinimumSizeChanged += LayoutLauncher;
         LayoutLauncher();
     }
@@ -115,7 +123,7 @@ public partial class ManagedProbe
         HomeAction(advanced, "Controls", () => ShowSettings(LauncherSettings.Controls));
 
         var startup = HomeGroup("LaunchAndDiagnostics", "Launch & diagnostics", 2);
-        _presets = HomeAction(startup, "Presets", () => ShowLaunchConfigs());
+        _presets = HomeAction(startup, "Presets", ShowLaunchConfigs);
         HomeAction(startup, "Export logs", ExportDiagnosticZip);
         HomeAction(startup, "System", () => ShowSettings(LauncherSettings.System));
         var diagnostics = HomeAction(startup, "Diagnostic tools");
@@ -789,7 +797,7 @@ public partial class ManagedProbe
     private void AddPresetLink(Container parent)
     {
         SettingsHint(parent, "Changes apply to the next launch. Save a preset to keep them.");
-        HomeAction(parent, "Launch presets", () => ShowLaunchConfigs());
+        HomeAction(parent, "Launch presets", ShowLaunchConfigs);
     }
 
     private VBoxContainer SettingsSection(Container parent, string title, string caption, string icon)
@@ -943,20 +951,50 @@ public partial class ManagedProbe
             : L(ModLab ? "Separate Mod Lab saves" : "Current save");
     }
 
+    private void SelectLauncherTab(Button selected)
+    {
+        _tabProgress = null;
+        _dashboard.Visible = selected == _homeTab;
+        _settingsPage.Visible = selected == _settingsTab;
+        _modsPage.Visible = selected == _modsTab;
+        _versionsPage.Visible = selected == _versionsTab;
+        foreach (var tab in new[] { _homeTab, _modsTab, _versionsTab, _settingsTab })
+            PaintButton(tab, selected: tab == selected);
+        _homeScroll.ScrollVertical = 0;
+    }
+
+    // Re-read installed files on entry and after a picker or background operation.
+    private VBoxContainer RefreshFileTab(VBoxContainer page, Button tab, string title)
+    {
+        foreach (var child in page.GetChildren())
+        {
+            page.RemoveChild(child);
+            child.QueueFree();
+        }
+        page.AddChild(DashboardLabel(L(title), 28));
+        var content = LauncherColumn();
+        page.AddChild(content);
+        SelectLauncherTab(tab);
+        return content;
+    }
+
+    private void ShowTabProgress(VBoxContainer content)
+    {
+        content.Hide();
+        _tabProgress = DashboardLabel("", 16, AccentColor);
+        content.GetParent().AddChild(_tabProgress);
+        _homeScroll.ScrollVertical = 0;
+    }
+
     private void ShowDashboard()
     {
-        _settingsPage.Hide();
-        _dashboard.Show();
-        PaintButton(_homeTab, selected: true);
-        PaintButton(_settingsTab);
-        _homeScroll.ScrollVertical = 0;
+        if (_tabProgress == null) SelectLauncherTab(_homeTab);
     }
 
     private void ShowSettings(LauncherSettings section)
     {
         if (LauncherBusy) return;
-        _dashboard.Hide();
-        _settingsPage.Show();
+        SelectLauncherTab(_settingsTab);
         for (int i = 0; i < _settingsGroups.Length; i++)
         {
             bool active = i == (int)section;
@@ -973,9 +1011,6 @@ public partial class ManagedProbe
         }
         RefreshSaveSettings();
         foreach (var refresh in _refreshChoices) refresh();
-        PaintButton(_homeTab);
-        PaintButton(_settingsTab, selected: true);
-        _homeScroll.ScrollVertical = 0;
     }
 
     private void LayoutLauncher()

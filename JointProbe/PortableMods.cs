@@ -15,7 +15,6 @@ using System.Text.RegularExpressions;
 // never an assertion that a mod is safe. No Assembly.Load during import or selection.
 internal static partial class DllModAudit
 {
-    internal const string PortablePicker = "Airspire-Portable-Mod.zip";
     private static readonly Regex PortableFile = new(@"\Adll-(?:(?<blocked>!desktop!|!newer!))?([A-Za-z0-9_][A-Za-z0-9_.-]{0,62})-([A-F0-9]{64})\.zip\z");
     private static readonly Version GameApi = Version.Parse(InputCheck.GameVersion[1..]);
     private sealed record Package(Manifest Info, byte[] Json, byte[] Image, byte[] Pack, string[] Paths,
@@ -72,11 +71,17 @@ internal static partial class DllModAudit
         return info.Version.ToString();
     }
 
-    internal static bool ContainsDll(string source)
+    internal enum PackageKind { Texture, Pair, Portable }
+
+    internal static PackageKind DetectPackage(string source)
     {
         using var file = LocalMods.Open(source);
         using var zip = LocalMods.OpenArchive(file);
-        return zip.Entries.Any(entry => entry.Name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase));
+        if (!zip.Entries.Any(entry => entry.Name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)))
+            return PackageKind.Texture;
+        // Only select the installer here. InstallPair still validates all six files and pinned hashes.
+        return Candidates.All(id => zip.Entries.Any(entry => entry.Name == id + ".json"))
+            ? PackageKind.Pair : PackageKind.Portable;
     }
 
     internal static string InstallPortable(string root, string source)

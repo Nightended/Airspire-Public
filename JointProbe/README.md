@@ -91,7 +91,7 @@ python -B -m JointProbe.repack_ios PUBLIC_ARTIFACT.zip LOCAL_DONOR.ipa NEW_OUTPU
 
 ### DLL Mod 预检
 
-在 **本地 Mod → 检查 DLL Mod ZIP** 选择 BaseLib 或 QuickRestart 的 ZIP，可以一起检查这两项。把同名 JSON、DLL 和 PCK 放在 ZIP 根目录或各自的一层目录。检查会读取已校验的 v0.115.0 游戏程序集，报告 PE 架构、清单版本范围、依赖与直接引用的游戏类型。结果保存在 Mod Lab 的 `Airspire-DLL-Mod.txt`。该操作只读 DLL 元数据。
+在 **模组 → 导入 MOD** 选择 ZIP。启动器根据包内文件选择安装方式，导入时检查包结构，启动时检查已选模组的依赖。首次启动 DLL 模组会自动验证解释器，成功后继续本次启动。原版和纯纹理模组无需验证。
 
 BaseLib v3.4.10 与 QuickRestart 的 GitHub v1.2.1 发布包都引用 Harmony 2.4.2。后者的清单和程序集版本为 1.0.0，DLL 是纯托管 IL，但 PE 标记为 AMD64。可以用现有 .NET 9 工具链在本地生成该发布包的 AnyCPU 候选 DLL：
 
@@ -103,7 +103,7 @@ dotnet run --project JointProbe/MonoApi -- --quickrestart-anycpu /path/to/QuickR
 
 ### BaseLib 和 QuickRestart 实验启动
 
-在 **本地 Mod → 导入 BaseLib + QuickRestart ZIP** 选择包含以下六个文件的组合包。每个 Mod 的清单、DLL 和 PCK 放在同一层。两个 PCK 应来自对应的 Mod 版本，当前接受未加密的 Godot 4.5 PCK v3。导入不运行 DLL。
+在 **模组 → 导入 MOD** 选择包含以下六个文件的组合包。每个 Mod 的清单、DLL 和 PCK 放在同一层。两个 PCK 应来自对应的 Mod 版本，当前接受未加密的 Godot 4.5 PCK v3。导入不运行 DLL。
 
 ```text
 BaseLib/BaseLib.json
@@ -116,7 +116,7 @@ QuickRestart/QuickRestart.pck
 
 已核对的 DLL 是 BaseLib 3.4.10 发布 DLL（SHA-256 `584832b77ca07ddd103dddae0030faec793df8504c4c0e43932ead6210c91487`），以及上述 QuickRestart 2.0.0 本地编译 DLL（SHA-256 `6ceeb0e389c79b136c0fcdb188da16076a17af61f25319284765e3d3f24a84af`）。预检入口仍可检查其他候选版本。
 
-使用同一构建的 `Airspire-Harmony.bin` 运行下方探针，探针通过后彻底退出并重开 Mod Lab。在 **本地 Mod** 选择 **BaseLib 3.4.10 + QuickRestart 2.0.0**，返回首页启动游戏。原版 ModManager 会处理两份清单和资源，再依次初始化 BaseLib 和 QuickRestart。成功时 `Airspire-Code.txt` 应出现 `DLL MOD ready BaseLib targets=316 QuickRestart targets=4`。失败后重开应用可回到默认的「关闭」。
+将匹配的 `Airspire-Harmony.bin` 放入 Mod Lab 应用目录。在 **本地 Mod** 选择 **BaseLib 3.4.10 + QuickRestart 2.0.0**，返回首页启动游戏。原版 ModManager 会处理两份清单和资源，再依次初始化 BaseLib 和 QuickRestart。成功时 `Airspire-Code.txt` 应出现 `DLL MOD ready BaseLib targets=316 QuickRestart targets=4`。失败后重开应用可回到默认的「关闭」。
 
 M2.19.5 在 Mod Lab 的已校验副本中为 Harmony 生成的方法调整受保护成员的可见性，保留原版启动路径。更新游戏或 Mod 时需重新核对生成方法的成员引用和同程序集重写链。模型注册完成后应看到 `DLL MOD scroll setup complete`，随后检查 BaseLib 初始 315 个目标、模型初始化追加的 `NRewardButton._Ready` 和 QuickRestart 的 4 个目标。房间重载仍需单独实测。
 
@@ -152,7 +152,7 @@ Build 16.1 的 Release 宿主关闭了元数据更新。重复复制 Harmony 文
 参考 Android [暂停菜单重载](https://github.com/ModinMobileSTS/sts2-android-compat/blob/0e0fe31d9c6921148444fd933a1447fbc2172e85/STS2AndroidPortCompat/Patches/QuickRestartPatches.cs)与[延迟队列](https://github.com/ModinMobileSTS/sts2-android-compat/blob/0e0fe31d9c6921148444fd933a1447fbc2172e85/STS2AndroidPortCompat/Patches/DeferredModPatchQueue.cs)的设计。iOS 通过暂停菜单节点接入游戏自身的存档接口，内置功能不依赖 Harmony。
 
 - 设置 → 操作 → 内置快速重启默认开启。只在单人可续档的暂停菜单中提供，读取本局最近自动存档，放弃保存点之后的操作。开启外部 QuickRestart 时只使用外部按钮。
-- 使用原组合 ZIP，两个 DLL 仍在导入时一起校验。新构建启用 DLL 前先验证 Harmony 并重开。选择 QuickRestart 会勾选 BaseLib，取消 BaseLib 会取消 QuickRestart。开关即时更新本次选择。重开默认关闭，允许手动勾选上次组合。
+- 使用原组合 ZIP，两个 DLL 仍在导入时一起校验。新构建首次启动 DLL 时自动验证 Harmony。选择 QuickRestart 会勾选 BaseLib，取消 BaseLib 会取消 QuickRestart。开关即时更新本次选择。重开默认关闭，允许手动勾选上次组合。
 - 模型就绪后按顺序执行 BaseLib 滚动选择初始化和已登记的暂停菜单方法替换。重复方法保留最后一次替换。队列异常或缺少预期目标会阻止进入游戏。日志应出现一次 `DLL MOD deferred complete`，BaseLib 单开预期为 316 和 0，组合预期为 316 和 4。第三方 DLL 的支持范围见下节。
 - 设置 → 系统 → 记录帧率与性能默认关闭，可与右上角 HUD 独立使用。两个新开关均可存入启动预设。保持画质和帧率上限一致，分三次冷启动，关闭纹理模组，分别选择关闭、仅 BaseLib、完整组合。比较相同战斗的多个稳定窗口，并验证重载前后的房间坐标与血量。
 - 在日志查看器「帧率与性能」或导出的 `boot.tsv` 查看 `frames`。每约 5 秒记录主循环帧间隔，切换战斗状态或挂起时提前结算，排除后台时间。比较 `combat=True` 的完整窗口。P95/P99、最大间隔单位为微秒，`slow50` 为至少 50 毫秒的帧数，GC 各代计数是窗口增量，内存单位为字节。该采样不测 GPU 呈现时间，不能直接推断单个补丁耗时。
@@ -163,8 +163,8 @@ Build 16.1 的 Release 宿主关闭了元数据更新。重复复制 Harmony 文
 
 参考 Android 的 [Harmony 初始化](https://github.com/ModinMobileSTS/sts2-android-compat/blob/0e0fe31d9c6921148444fd933a1447fbc2172e85/STS2AndroidPortCompat/HarmonyAndroidCompat.cs)、[原版加载器接入](https://github.com/ModinMobileSTS/sts2-android-compat/blob/0e0fe31d9c6921148444fd933a1447fbc2172e85/STS2AndroidPortCompat/Patches/ModLoaderPatches.cs) 和 [纯 IL 映像检查](https://github.com/ModinMobileSTS/sts2-android-compat/blob/0e0fe31d9c6921148444fd933a1447fbc2172e85/STS2AndroidPortCompat/Patches/CoreClrModImages.cs)。iOS 保留 Mono 解释器和原有 Harmony 探针。仅在本次启动副本中调整满足限制的无签名纯 IL x64 DLL 的架构标记。原生 x64 代码无法通过此方式运行。
 
-1. 在 Mod Lab 完成当前构建的 Harmony 验证并重开。原组合包和 Harmony 输入格式不变。
-2. 打开「本地 Mod」→「导入第三方 DLL 模组 ZIP」。每包包含同名的 `Example.json`、`Example.dll`，按清单可附 `Example.pck`，放在根目录或同一层子目录。清单 id 和程序集名都须为 `Example`。导入只读取文件和元数据。第三方 DLL 在启用后拥有应用权限，可能修改或删除存档。请先导出存档，只使用可信代码。
+1. 准备好对应的 Harmony 桥接文件。原组合包和 Harmony 输入格式不变。
+2. 打开「模组」→「导入 MOD」。每包包含同名的 `Example.json`、`Example.dll`，按清单可附 `Example.pck`，放在根目录或同一层子目录。清单 id 和程序集名都须为 `Example`。导入只读取文件和元数据。第三方 DLL 在启用后拥有应用权限，可能修改或删除存档。请先导出存档，只使用可信代码。
 3. 勾选需要的模组及依赖，返回首页启动游戏。依赖 BaseLib 时一并勾选原组合包中的 BaseLib。最多同时选择 8 个额外 DLL，单 DLL 上限 12 MiB，额外 DLL 与 PCK 合计上限 64 MiB。启动时再次校验 ZIP 摘要、依赖顺序及资源冲突。重开默认关闭。
 4. 优先测试针对当前游戏版本的工具类 Mod。暂不保证自定义角色、额外 Godot 脚本、泛型方法、跨第三方程序集补丁可用。单包多 DLL、原生插件和自带 Harmony 不支持。原版加载器报告错误或组合包缺少预期补丁时中止启动。
 
@@ -186,7 +186,7 @@ Mod Lab 可以独立测试 Harmony 的方法替换。提取 [Lib.Harmony 2.4.2](
 dotnet run --project JointProbe/MonoApi -- --harmony-update /path/to/0Harmony.dll /path/to/Airspire-Harmony.bin
 ```
 
-将当前源码生成的输出放入同版本 Mod Lab 的应用目录，在 **本地 Mod → 验证 Harmony 解释器** 运行。探针验证 Mono 元数据更新、生成的补丁能否解析隔离程序集，以及依次应用后缀和前缀后返回值能否从 `6` 改为 `18`、`24`。它会在后台线程再次读取补丁结果，并通过 `PackedScene.Instantiate` 的编译期入口替换合成场景的根节点，撤回补丁后再检查原节点。结果写入 `Airspire-Code.txt`。通过记录只供同构建和同系统版本使用。运行完毕后彻底退出，再打开 Mod Lab 启动游戏。
+将当前源码生成的输出放入同版本 Mod Lab 的应用目录，在「模组」统一导入纹理、第三方 DLL 或 BaseLib + QuickRestart 组合包。首次启用 DLL 并启动游戏时自动验证。探针验证 Mono 元数据更新、生成的补丁能否解析隔离程序集，以及依次应用后缀和前缀后返回值能否从 `6` 改为 `18`、`24`。它会在后台线程再次读取补丁结果，并通过 `PackedScene.Instantiate` 的编译期入口替换合成场景的根节点，撤回补丁后再检查原节点。结果写入 `Airspire-Code.txt`。通过记录只供同构建和同系统版本使用。成功并清理探针补丁后直接继续启动。合成补丁测试中途出错时需重新打开 Mod Lab。
 
 探针只登记自制程序集为元数据更新目标。方法替换和 Harmony 改写沿用上游的 MIT 许可。[上游实现](https://github.com/MikeMikerson/sts2-ios-launcher-public/tree/1213253b8862d4c7b220351d63b2dc0f2a7ef601) · [许可](ModInterop/LICENSE)
 
@@ -276,11 +276,11 @@ v0.115.0 的 iOS 解释器启动时校验内存副本，刷新卡牌时重新向
 - 预检分别计算各包的依赖。启动时在同一个游戏加载上下文预载，避免跨上下文的类型不一致。同名同内容复用，同名不同内容拒绝共同启用。不提供进程隔离或同名多版本并行加载。按字符串动态查找且未被引用的 DLL 仍不支持。
 - JmcModLib 1.10.0 只对匹配的引导器、运行库、配置入口及 Newtonsoft.Json 组合加载实际运行库。桌面引导器、构建脚本和项目源码留在 ZIP 内。Windows 注册表调用仅在核对过的版本中视为平台可选项。没有移植桌面原生接口。
 - QuickSL 1.9.0 仅对已核对摘要的 DLL 在内存中调整 7 个 .NET 10 框架引用。其余较新版本仍按运行库要求拦截。原包不变。选中 QuickSL 后关闭内置重启，不能同时选 QuickRestart。
-- 安装新构建后验证 Harmony 并重启。导入原组合包，先仅选择 JmcModLib 和 QuickSL，返回首页启动游戏。单人首场战斗中检查暂停菜单、重载后房间和生命值。多人需另测两端同版、主机重载、客户端恢复和断线重连。桌面单人测试不覆盖 iOS Mono 的动态类型生成。
+- 安装新构建后首次启动 DLL 模组时自动验证 Harmony。导入原组合包，先仅选择 JmcModLib 和 QuickSL，返回首页启动游戏。单人首场战斗中检查暂停菜单、重载后房间和生命值。多人需另测两端同版、主机重载、客户端恢复和断线重连。桌面单人测试不覆盖 iOS Mono 的动态类型生成。
 
 ### M2.19.36～39 · .NET 9 实机基线
 
-默认继续使用通用 Mod Lab 和 .NET 9。沿用现有存档，升级后先验证 Harmony 并彻底重开。无需清理 `user://mods`。
+默认继续使用通用 Mod Lab 和 .NET 9。沿用现有存档，升级后首次启动 DLL 模组时自动验证 Harmony。无需清理 `user://mods`。
 
 - **存档** 允许同级的普通 `mods` 目录。存档操作只处理 `default`，不遍历或导入该目录。仍拒绝同名文件和链接。DLL 仍须经过显式选择、校验及暂存。
 - **运行库** 保留集合通知、组件模型和序列化实现。验包检查 ObjectModel 的关键名称，选择组合时检查主 DLL 和私有依赖直接引用的框架类型及转发项。启动再实测集合事件和属性事件，并在运行已核对的 JmcModLib 之前解析持久化字段。静态检查不能覆盖所有动态调用。

@@ -80,6 +80,8 @@ internal static partial class CodeProbe
         Attempts.Add(11);
         string result = Airspire.ModInterop.HarmonyProof.Run(harmony, fixture, log, requireInterpreter: true, genericResult: DllModLaunch.RecordGenericProof);
         DllModLaunch.RecordProof(result);
+        // Run has disposed the synthetic hooks. Keep the boot interlock on any exception.
+        if (result.StartsWith(DllModLaunch.ProofPassed, StringComparison.Ordinal)) Attempts.Remove(11);
         return result;
     }
 #endif

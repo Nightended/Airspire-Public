@@ -153,14 +153,14 @@ public partial class ManagedProbe : Control
         Text = title, CustomMinimumSize = new Vector2(44, 44), SizeFlagsHorizontal = SizeFlags.ExpandFill
     };
 
-    private void OpenLauncherPage(AcceptDialog page, VBoxContainer content, int width, int height, Node owner = null)
+    private void OpenLauncherPage(AcceptDialog page, VBoxContainer content, int width, int height)
     {
         var scroll = LauncherScroll(followFocus: true);
         scroll.Name = "PageScroll";
         scroll.AddChild(content);
         page.AddChild(scroll);
         page.GetOkButton().CustomMinimumSize = new Vector2(88, 44);
-        (owner ?? this).AddChild(page);
+        AddChild(page);
 
         Rect2I Bounds()
         {
@@ -223,11 +223,6 @@ public partial class ManagedProbe : Control
             ShowHomeStatus(L("Restart Mod Lab before starting the game."));
             return;
         }
-        if (HasDllMods && !HasCurrentProof())
-        {
-            ShowHomeStatus(L("Run this build's Harmony probe successfully, then restart Mod Lab."));
-            return;
-        }
         if (InputCheck.InputIssues(OS.GetEnvironment("AIRSPIRE_DOCUMENTS")).Count != 0)
         {
             ShowHomeStatus();
@@ -270,6 +265,18 @@ public partial class ManagedProbe : Control
         }, _ => {
             _returnToMods = false;
             _modMessage = "";
+            if ((library || extra.Length > 0) && !HasCurrentProof())
+            {
+                // The fixture instantiates Godot nodes. Run on the main thread before mounting.
+                Request(8, 11, out string report);
+                if (!report.StartsWith("HARMONY PROOF PASSED / ", StringComparison.Ordinal) || !HasCurrentProof())
+                {
+                    _proofNeedsRestart = !report.StartsWith("HARMONY BLOCKED / ", StringComparison.Ordinal);
+                    _modMessage = report + (_proofNeedsRestart ? "\nRestart Mod Lab before starting the game." : "");
+                    ShowMods();
+                    return;
+                }
+            }
             StartBootScan();
         }, modOperation: true);
         _localFailureLabel = library || extra.Length > 0 ? "Mod dependency check failed" : "Check texture conflicts or package limits.";
@@ -636,15 +643,9 @@ public partial class ManagedProbe : Control
 
     private void ShowLocalFiles()
     {
-        if (_scan != null || _pickerPath != null || _localOperation != null || _gpuProbe != null || _bootLog != null || _packAttempted) return;
+        if (LauncherBusy) return;
         string documents = OS.GetEnvironment("AIRSPIRE_DOCUMENTS");
-        string root = ProjectSettings.GlobalizePath("user://");
-        var page = new AcceptDialog { Title = L("Game files"), OkButtonText = L("Close") };
-        var content = LauncherColumn();
-        void DismissPage() { page.Hide(); page.QueueFree(); }
-        void ClosePage() { DismissPage(); ShowHomeStatus(); }
-        page.Confirmed += ClosePage;
-        page.Canceled += ClosePage;
+        var content = RefreshFileTab(_versionsPage, _versionsTab, "Versions");
 
         void Line(string text) => content.AddChild(new Label {
             Text = text,
@@ -652,7 +653,7 @@ public partial class ManagedProbe : Control
         });
         void Scan(string replacement = null)
         {
-            DismissPage();
+            ShowTabProgress(content);
             _returnToFiles = true;
             BeginScan(false, replacement);
         }
@@ -661,7 +662,7 @@ public partial class ManagedProbe : Control
         var gameActions = new HFlowContainer();
         content.AddChild(gameActions);
         AddActionButton(gameActions, "Check game", () => Scan());
-        AddActionButton(gameActions, "Import game files", () => { DismissPage(); ImportGameFiles(); });
+        AddActionButton(gameActions, "Import game files", () => { ShowTabProgress(content); ImportGameFiles(); });
         Line(L(OS.HasFeature("ios")
             ? "Choose the folder containing release_info.json and SlayTheSpire2.pck in Files."
             : "Place new game files in Game Import."));
@@ -682,7 +683,8 @@ public partial class ManagedProbe : Control
         gameBackups.Disabled = gameBackups.ItemCount == 1;
         if (gameBackups.Disabled) gameBackups.SetItemText(0, L("No game backups"));
         backupActions.AddChild(gameBackups);
-        var backupVersion = new Label { Visible = false };
+        var backupVersion = DashboardLabel("", 16);
+        backupVersion.Hide();
         content.AddChild(backupVersion);
         var rollback = AddActionButton(backupActions, "Roll back game", () => {
             string folder = gameBackups.GetItemMetadata(gameBackups.Selected).AsString();
@@ -693,7 +695,7 @@ public partial class ManagedProbe : Control
             };
             confirm.Confirmed += () => { confirm.Hide(); confirm.QueueFree(); Scan(folder); };
             confirm.Canceled += confirm.QueueFree;
-            page.AddChild(confirm);
+            content.AddChild(confirm);
             confirm.PopupCentered();
         });
         rollback.Disabled = true;
@@ -708,7 +710,6 @@ public partial class ManagedProbe : Control
         };
 
         if (_localMessage.Length > 0) Line(_language.Detail(_localMessage));
-        OpenLauncherPage(page, content, 560, 520);
     }
 
     private void ImportGameFiles()
@@ -792,12 +793,9 @@ public partial class ManagedProbe : Control
 
     private void ShowMods()
     {
-        if (!ModLab || _scan != null || _pickerPath != null || _localOperation != null ||
-            _gpuProbe != null || _bootLog != null || _packAttempted) return;
+        if (!ModLab || LauncherBusy) return;
         string root = ProjectSettings.GlobalizePath("user://");
-        var page = new AcceptDialog { Title = L("Local Mods"), OkButtonText = L("Close") };
-        var content = LauncherColumn();
-        page.AddThemeStyleboxOverride("panel", CardStyle(new Color("#101218"), 16, 10));
+        var content = RefreshFileTab(_modsPage, _modsTab, "Mods");
         var choices = new System.Collections.Generic.List<(string Id, CheckButton Box, string Caption)>();
         var rows = new System.Collections.Generic.List<(Control Card, string Key, string Search, bool Texture)>();
         var dependencies = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -816,9 +814,6 @@ public partial class ManagedProbe : Control
         content.AddChild(search);
         var actionsRow = new HBoxContainer();
         content.AddChild(actionsRow);
-        var tools = LauncherColumn();
-        tools.Visible = false;
-        content.AddChild(tools);
         var status = DashboardLabel("", 14, AccentColor);
         content.AddChild(status);
         status.Visible = false;
@@ -826,8 +821,8 @@ public partial class ManagedProbe : Control
         {
             status.Text = message;
             status.Visible = message.Length > 0;
-            if (content.GetParent() is ScrollContainer scroll)
-                scroll.CallDeferred(ScrollContainer.MethodName.EnsureControlVisible, status);
+            if (status.Visible)
+                _homeScroll.CallDeferred(ScrollContainer.MethodName.EnsureControlVisible, status);
         }
         var list = LauncherColumn();
         content.AddChild(list);
@@ -912,7 +907,7 @@ public partial class ManagedProbe : Control
             {
                 var library = Choice(BaseOnly, "BaseLib", "BaseLib", "v3.4.10", BaseLibSelected);
                 var restart = Choice(DllModAudit.PairName, "QuickRestart", "QuickRestart", "v2.0.0", DllModPairSelected,
-                    L("QuickRestart requires BaseLib and a successful Harmony probe."));
+                    L("QuickRestart requires BaseLib."));
                 library.Toggled += on => { if (!on) restart.ButtonPressed = false; };
                 restart.Toggled += on => { if (on) library.ButtonPressed = true; };
                 dependencies.Add("BaseLib");
@@ -958,8 +953,7 @@ public partial class ManagedProbe : Control
                         if (picked.Count != 1) { Notify(L("Select one DLL version for this rule.")); return; }
                         string name = picked[0].Id;
                         string action = actions[mode.Selected];
-                        page.Hide();
-                        page.QueueFree();
+                        ShowTabProgress(content);
                         StartLocalOperation(() => {
                             ModCompatibility.Change(root, name, action);
                             return "Local rule saved. Check the selection before launching.";
@@ -978,8 +972,7 @@ public partial class ManagedProbe : Control
                         confirm.Confirmed += () => {
                             target.Box.ButtonPressed = false;
                             confirm.QueueFree();
-                            page.Hide();
-                            page.QueueFree();
+                            ShowTabProgress(content);
                             StartLocalOperation(() => {
                                 DllModAudit.RemoveVersion(root, target.Id);
                                 return "Mod version removed.";
@@ -987,7 +980,7 @@ public partial class ManagedProbe : Control
                             _localFailureLabel = "Could not remove Mod version.";
                         };
                         confirm.Canceled += confirm.QueueFree;
-                        page.AddChild(confirm);
+                        content.AddChild(confirm);
                         confirm.PopupCentered();
                     });
                 }
@@ -1084,7 +1077,7 @@ public partial class ManagedProbe : Control
                     (selection.Attributes & FileAttributes.ReparsePoint) == 0)
                 {
                     var saved = File.ReadAllLines(selection.FullName);
-                    AddActionButton(tools, "Restore last selection", () => {
+                    AddActionButton(history, "Restore last selection", () => {
                         if (Array.Exists(saved, id => !choices.Exists(entry => entry.Id == id)))
                         { Notify(L("Some Mods are missing.")); return; }
                         foreach (var item in choices) item.Box.ButtonPressed = Array.IndexOf(saved, item.Id) >= 0;
@@ -1118,17 +1111,16 @@ public partial class ManagedProbe : Control
             ShowHomeStatus();
         }
         foreach (var item in choices) item.Box.Toggled += _ => UpdateSelection();
-        void PickMod(string name)
+        void PickMod()
         {
             if (OS.HasFeature("ios"))
             {
                 try
                 {
                     string staging = SaveZip.CreatePickerStaging(root);
-                    page.Hide();
-                    page.QueueFree();
+                    ShowTabProgress(content);
                     BeginDocumentPicker(DocumentOperation.ModImport,
-                        Path.Combine(staging, name));
+                        Path.Combine(staging, LocalMods.ImportName));
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
@@ -1141,84 +1133,50 @@ public partial class ManagedProbe : Control
                 Title = L("Choose a Mod ZIP.")
             };
             dialog.AddFilter("*.zip", "ZIP");
-            dialog.FileSelected += path => { page.Hide(); page.QueueFree(); ReadModZip(path, staged: false, name); };
+            dialog.FileSelected += path => { dialog.QueueFree(); ShowTabProgress(content); ReadModZip(path, staged: false); };
             dialog.Canceled += dialog.QueueFree;
-            page.AddChild(dialog);
+            content.AddChild(dialog);
             dialog.PopupCentered(new Vector2I(590, 390));
         }
-        var import = AddActionButton(actionsRow, "Import Mod", () => PickMod(LocalMods.ImportName));
+        var import = AddActionButton(actionsRow, "Import Mod", PickMod);
         import.Icon = TileIcon("Export save");
         PaintButton(import);
-        var more = AddActionButton(actionsRow, "Mod tools", () => tools.Visible = !tools.Visible);
-        more.Icon = TileIcon("Settings");
-        PaintButton(more);
-        AddActionButton(tools, "Check DLL Mod ZIP", () => PickMod(DllModAudit.PickerName));
-        if (OS.HasFeature("ios"))
-        {
-            AddActionButton(tools, "Import third-party DLL ZIP", () => PickMod(DllModAudit.PortablePicker));
-            AddActionButton(tools, "Import BaseLib + QuickRestart ZIP", () => PickMod(DllModAudit.PairName));
-            if (!_proofNeedsRestart && HasCurrentProof())
-                tools.AddChild(DashboardLabel(L("Harmony verified for this build and OS."), 15, AccentColor));
-            AddActionButton(tools, "Prove Harmony interpreter", () => {
-                if (_proofNeedsRestart)
-                {
-                    Notify(L("Restart Mod Lab before starting the game."));
-                    return;
-                }
-                if (!System.IO.File.Exists(Path.Combine(OS.GetEnvironment("AIRSPIRE_DOCUMENTS"), "Airspire-Harmony.bin")))
-                {
-                    Notify(L("Place Airspire-Harmony.bin in the Mod Lab folder."));
-                    return;
-                }
-                Request(8, 11, out string report);
-                _proofNeedsRestart = !report.StartsWith("HARMONY BLOCKED / ", StringComparison.Ordinal);
-                Notify(_language.Detail(report + (_proofNeedsRestart ? "\nRestart Mod Lab before starting the game." : "")));
-            });
-        }
         if (_modMessage.Length > 0)
         {
             Notify(_language.Detail(_modMessage));
             _modMessage = "";
         }
-        foreach (var child in tools.GetChildren()) if (child is Button btn) PaintButton(btn);
-        page.Confirmed += page.QueueFree;
-        page.Canceled += page.QueueFree;
-        OpenLauncherPage(page, content, 860, 820);
     }
 
-    private void ReadModZip(string path, bool staged, string name)
+    private void ReadModZip(string path, bool staged)
     {
         string root = ProjectSettings.GlobalizePath("user://");
         string documents = OS.GetEnvironment("AIRSPIRE_DOCUMENTS");
-        var api = typeof(Node).Assembly.GetName().Version;
-        bool detectDll = ModLab && OS.HasFeature("ios") && name == LocalMods.ImportName;
+        bool detectDll = ModLab && OS.HasFeature("ios");
         StartLocalOperation(() => {
             try
             {
-                if (name == DllModAudit.PortablePicker || (detectDll && DllModAudit.ContainsDll(path)))
-                    return "DLL imported (off)\n" + DllModAudit.InstallPortable(root, path);
-                if (name == DllModAudit.PairName)
+                if (detectDll)
                 {
-                    DllModAudit.InstallPair(root, path);
-                    return "DLL Mod pair imported. Run the Harmony probe before selecting it.";
-                }
-                if (name == DllModAudit.PickerName)
-                {
-                    var check = DllModAudit.Inspect(path, documents, api,
-                        System.Reflection.Metadata.MetadataUpdater.IsSupported);
-                    DllModAudit.Publish(documents, check.Report);
-                    return "DLL Mod inspection complete.\n" + check.Modules + "\n" + DllModAudit.ReportName;
+                    switch (DllModAudit.DetectPackage(path))
+                    {
+                        case DllModAudit.PackageKind.Pair:
+                            DllModAudit.InstallPair(root, path);
+                            return "BaseLib and QuickRestart imported (off).";
+                        case DllModAudit.PackageKind.Portable:
+                            return "DLL imported (off)\n" + DllModAudit.InstallPortable(root, path);
+                    }
                 }
                 string installed = LocalMods.Install(root, path, mod => ModTextures.ValidateTargets(documents, mod));
                 return "Mod imported. Select it for the next launch.\n" + installed;
             }
             finally { if (staged) SaveZip.RemoveTemporaryZip(path); }
-        }, modOperation: true, auditDll: name == DllModAudit.PickerName);
+        }, modOperation: true);
     }
 
-    private void ShowLaunchConfigs(AcceptDialog page = null)
+    private void ShowLaunchConfigs()
     {
-        if (_scan != null || _pickerPath != null || _localOperation != null || _bootLog != null || _gpuProbe != null || _packAttempted) return;
+        if (LauncherBusy) return;
         var dialog = new AcceptDialog { Title = L("Launch presets"), OkButtonText = L("Close") };
         var content = LauncherColumn();
 
@@ -1336,7 +1294,7 @@ public partial class ManagedProbe : Control
         Refresh(_launchConfigMessage);
         dialog.Confirmed += dialog.QueueFree;
         dialog.Canceled += dialog.QueueFree;
-        OpenLauncherPage(dialog, content, 520, 520, page);
+        OpenLauncherPage(dialog, content, 520, 520);
     }
 
     private static string LayoutLabel(GameLayout layout) => layout switch {
@@ -1381,15 +1339,14 @@ public partial class ManagedProbe : Control
     }
 
     private void StartLocalOperation(Func<string> operation, Action<string> onSuccess = null, bool diagnostic = false,
-        bool modOperation = false, bool auditDll = false)
+        bool modOperation = false)
     {
         _localFiles.Disabled = _check.Disabled = _packButton.Disabled = true;
         _presets.Disabled = true;
         _languageChoice.Disabled = true;
         _returnToMods = modOperation;
         _status.Text = L(modOperation ? "Checking Mod package..." : diagnostic ? "Preparing diagnostic ZIP..." : "Working with local saves...");
-        _localFailureLabel = auditDll ? "DLL Mod inspection failed" :
-            modOperation ? "Mod import failed" : diagnostic ? "Diagnostic export failed" : "Save operation failed";
+        _localFailureLabel = modOperation ? "Mod import failed" : diagnostic ? "Diagnostic export failed" : "Save operation failed";
         _localDiagnostic = diagnostic;
         _onLocalSuccess = onSuccess;
         _localOperation = Task.Run(operation);
@@ -1750,7 +1707,7 @@ public partial class ManagedProbe : Control
         if (_pickerOperation == DocumentOperation.ModImport)
         {
             if (status == PickerStatus.Ready)
-                ReadModZip(path, staged: true, Path.GetFileName(path));
+                ReadModZip(path, staged: true);
             else
             {
                 SaveZip.RemoveTemporaryZip(path);
@@ -2165,6 +2122,7 @@ public partial class ManagedProbe : Control
 
     public override void _Process(double delta)
     {
+        if (_tabProgress != null) _tabProgress.Text = _status.Text;
         if (_pickerPath != null)
         {
             PollDocumentPicker();
