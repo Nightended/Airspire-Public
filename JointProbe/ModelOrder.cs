@@ -53,6 +53,33 @@ internal static class ModelOrder
         return order.ToArray();
     }
 
+    internal static Type[] Discover(Type parent, IEnumerable<Type> candidates)
+    {
+        var types = new List<Type>();
+        var seen = new HashSet<Type>();
+        foreach (var type in candidates)
+        {
+            if (type.IsAbstract || !type.IsSubclassOf(parent) || !seen.Add(type)) continue;
+            if (type.ContainsGenericParameters || type.GetConstructor(Type.EmptyTypes) == null)
+                throw new InvalidDataException("Model needs a public parameterless constructor: " + type.FullName);
+            types.Add(type);
+        }
+        return types.ToArray();
+    }
+
+    // Check the instances created by the game. Calling GetId here or earlier
+    // would run Mod hooks again and can give incorrect results for prefixed IDs.
+    internal static void CheckRegistration(Type[] expected, IDictionary entries)
+    {
+        var missing = new HashSet<Type>(expected);
+        foreach (object? model in entries.Values)
+            if (model != null) missing.Remove(model.GetType());
+        foreach (var type in missing)
+            throw new InvalidDataException("Missing model or duplicate model ID: " + type.FullName);
+        if (entries.Count != expected.Length)
+            throw new InvalidDataException("MODEL COUNT " + entries.Count);
+    }
+
     internal static Action<bool> Prepare(Assembly game, Action<string> log, Type[]? extra = null)
     {
         const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
@@ -88,6 +115,7 @@ internal static class ModelOrder
             if (count != expected && !final) return;
             if (!ReferenceEquals(cache.GetValue(null),scheduled))
                 throw new InvalidDataException("MODEL CACHE CHANGED");
+            if (expected > Count) CheckRegistration(scheduled, entries);
             // Drop the temporary ordering. Future queries use the normal game getter.
             cache.SetValue(null,null);
             done = true;

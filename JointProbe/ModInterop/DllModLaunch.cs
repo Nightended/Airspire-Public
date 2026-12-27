@@ -331,19 +331,22 @@ internal sealed class DllModLaunch
         _harmony = scope.LoadFromAssemblyName(new AssemblyName("0Harmony"));
         var assemblies = _modules.Select((mod, index) => scope.LoadFromAssemblyPath(
             Path.Combine(_trees[index].Folder, mod.Id + ".dll"))).ToArray();
-        // ModelOrder temporarily supplies the manifest before ModManager can
-        // enumerate types. Include the audited extension in the same Init pass.
+        // Discover concrete models without instantiation or computing IDs. A Mod
+        // initializer can still patch GetEntry before the game's ModelDb.Init.
         var modelType = game.GetType("MegaCrit.Sts2.Core.Models.AbstractModel", true)!;
-        for (int i = 0; i < _modules.Length; i++)
+        var candidates = new List<Type>();
+        foreach (var assembly in assemblies)
         {
-            var mod = _modules[i];
-            if (mod.Id != "FreeLoadout" || !PortableStartup.Audited(mod.Id, mod.Image)) continue;
-            StartupModels = assemblies[i].GetTypes().Where(t => !t.IsAbstract &&
-                !t.ContainsGenericParameters && t.IsSubclassOf(modelType)).ToArray();
-            if (StartupModels.Length != 20)
-                throw new InvalidDataException("Unexpected FreeLoadout model count");
-            log($"DLL MOD startup models={StartupModels.Length}");
+            try { candidates.AddRange(assembly.GetTypes()); }
+            catch (ReflectionTypeLoadException ex)
+            {
+                var failure = ex.LoaderExceptions.FirstOrDefault(e => e != null);
+                throw new InvalidDataException("Cannot discover models in " + assembly.GetName().Name +
+                    ": " + failure?.GetType().Name, ex);
+            }
         }
+        StartupModels = ModelOrder.Discover(modelType, candidates);
+        log($"DLL MOD startup models={StartupModels.Length}");
         var conversion = HasBase ? assemblies[0].GetType("BaseLib.Patches.UI.SceneConversionPatch", true)!.GetMethod("Postfix", Static)! : null;
         _updates = new HarmonyUpdates(_harmony, conversion, log);
         var metadata = _updates.StageTarget(game, gameImage);

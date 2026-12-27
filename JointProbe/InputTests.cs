@@ -27,6 +27,30 @@ internal static class InputTests
         [IndexMarker] private int Hidden => 5;
     }
 
+    private abstract class FixtureModel { }
+    private sealed class SyntheticCard : FixtureModel
+    {
+        static SyntheticCard() => throw new Exception("Early static constructor");
+    }
+    private sealed class SyntheticPower : FixtureModel { }
+    private sealed class InvalidModel : FixtureModel { public InvalidModel(int value) { } }
+
+    private static void CheckModelDiscovery()
+    {
+        var candidates = new[] { typeof(string), typeof(FixtureModel), typeof(SyntheticPower),
+            typeof(SyntheticCard), typeof(SyntheticPower) };
+        var found = ModelOrder.Discover(typeof(FixtureModel), candidates);
+        if (!found.SequenceEqual(new[] { typeof(SyntheticPower), typeof(SyntheticCard) }))
+            throw new Exception("Unexpected model discovery order");
+        try { ModelOrder.Discover(typeof(FixtureModel), new[] { typeof(InvalidModel) }); throw new Exception("Invalid constructor"); }
+        catch (InvalidDataException) { }
+        var db = new Dictionary<int, object> { [1] = new SyntheticPower() };
+        ModelOrder.CheckRegistration(new[] { typeof(SyntheticPower) }, db);
+        db[2] = new SyntheticPower();
+        try { ModelOrder.CheckRegistration(found, db); throw new Exception("Unnoticed model collision"); }
+        catch (InvalidDataException) { }
+    }
+
     private static void CheckPortableStartup()
     {
         if (PortableStartup.Audited("BonModConfig", Array.Empty<byte>()) ||
@@ -460,6 +484,7 @@ internal static class InputTests
             CheckPortable(docs);
             CheckSavedProperties();
         CheckRooms();
+        CheckModelDiscovery();
         CheckPortableStartup();
         if (!MenuTexturePlan.Extra("res://images/vfx/spark.png",512,512,0) ||
             MenuTexturePlan.Extra("res://images/vfx/spark.png",512,512,9) ||
