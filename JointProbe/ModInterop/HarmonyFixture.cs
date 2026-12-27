@@ -23,6 +23,19 @@ public static class Arithmetic
     public static int Sum(int value, Offset offset) => value + offset.Value;
 }
 
+public struct FirstPacket { public long Id; }
+public struct SecondPacket { public int Size; }
+public struct OtherPacket { public byte Value; }
+
+public sealed class Bus
+{
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public int Send<T>(int value, T message, out int length) =>
+        Copy(typeof(T) == typeof(FirstPacket) ? value : value + 1, out length);
+
+    private static int Copy(int value, out int length) => length = value;
+}
+
 // Exercise the same visibility and virtual dispatch as the adapted Reward getter.
 public abstract class OffsetBase
 {

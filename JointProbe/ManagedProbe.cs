@@ -413,6 +413,8 @@ public partial class ManagedProbe : Control
             var path = ModRecord;
             string root = Path.GetDirectoryName(path);
             if (stage == "Starting") ModCompatibility.Begin(root, BaseLibSelected, DllModPairSelected, PortableSelection, _textureMods);
+            else if (stage.EndsWith(" protocol rollback", StringComparison.Ordinal))
+                ModCompatibility.ProtocolRollback(root, stage[..^" protocol rollback".Length]);
             else if (stage.EndsWith(" not loaded", StringComparison.Ordinal))
                 ModCompatibility.Fail(root, new InvalidDataException(), stage[..^11]);
             else ModCompatibility.Advance(root, stage switch

@@ -78,7 +78,7 @@ internal static partial class CodeProbe
         if (!MetadataUpdater.IsSupported) return "HARMONY BLOCKED / Mono metadata updates unavailable";
         if (compiled) return "HARMONY BLOCKED / Expected the iOS interpreter";
         Attempts.Add(11);
-        string result = Airspire.ModInterop.HarmonyProof.Run(harmony, fixture, log, requireInterpreter: true);
+        string result = Airspire.ModInterop.HarmonyProof.Run(harmony, fixture, log, requireInterpreter: true, genericResult: DllModLaunch.RecordGenericProof);
         DllModLaunch.RecordProof(result);
         return result;
     }

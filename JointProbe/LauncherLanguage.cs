@@ -236,6 +236,7 @@ internal sealed class LauncherLanguage
         ["Restart Mod Lab before starting the game."] = "启动游戏前请彻底退出再打开 Mod Lab。",
         ["HARMONY BLOCKED / Mono metadata updates unavailable"] = "当前运行时无法更新 Mono 元数据。请关闭 DLL 模组并导出 Airspire-Code.txt，重复导入文件无效。",
         ["HARMONY BLOCKED / Expected the iOS interpreter"] = "Harmony 未启动：运行模式不符合 iOS 解释器预期。",
+        ["HARMONY PROOF PASSED / generic redirects unavailable"] = "Harmony 基础验证通过，泛型替换不可用。请勿使用扩展联机。",
         ["HARMONY PROOF PASSED / 6 -> 18 -> 24"] = "Harmony 通过：合成方法结果 6 → 18 → 24。",
         ["DLL Mod inspection complete. Execution is disabled."] = "DLL Mod 检查完成，当前版本仍关闭 DLL 执行。",
         ["DLL Mod inspection failed"] = "DLL Mod 检查失败",

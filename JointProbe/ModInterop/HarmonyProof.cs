@@ -26,7 +26,7 @@ internal static class HarmonyProof
 
     [System.Diagnostics.CodeAnalysis.DynamicDependency(
         System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.PublicMethods, typeof(HarmonyProof))]
-    internal static string Run(byte[] harmonyBytes, byte[] fixtureBytes, Action<string> log, bool requireInterpreter)
+    internal static string Run(byte[] harmonyBytes, byte[] fixtureBytes, Action<string> log, bool requireInterpreter, Action<bool>? genericResult = null)
     {
         if (!MetadataUpdater.IsSupported)
             return "HARMONY BLOCKED / Mono metadata updates unavailable";
@@ -144,7 +144,53 @@ internal static class HarmonyProof
         unpatch.Invoke(instance, new object[] { PackedScenePostfix.Target, Enum.Parse(kind, "Postfix"), proofOwner });
         CheckRoot(scene.Instantiate(), "removed", false, log);
         log("HARMONY PROOF PackedScene postfix converted the root and cleared cleanly");
-        return "HARMONY PROOF PASSED / 6 -> 18 -> 24";
+        // Optional capability in the isolated fixture only. A runtime lacking
+        // generic EnC can still run ordinary mods after the required proof.
+        bool generic = false;
+        try
+        {
+            var busType = target.GetType("Airspire.HarmonyFixture.Bus", true)!;
+            var bus = Activator.CreateInstance(busType);
+            var send = busType.GetMethod("Send")!;
+            MethodInfo Close(string name) => send.MakeGenericMethod(target.GetType("Airspire.HarmonyFixture." + name, true)!);
+            var a = Close("FirstPacket");
+            var b = Close("SecondPacket");
+            var otherPacket = Close("OtherPacket");
+            int Send(MethodInfo spec, int length)
+            {
+                var args = new object?[] { 5, Activator.CreateInstance(spec.GetGenericArguments()[0]), null };
+                int result = (int)spec.Invoke(bus, args)!;
+                if ((int)args[2]! != length) throw new InvalidDataException("Generic out parameter mismatch.");
+                return result;
+            }
+            int previous = updates.Generation;
+            try
+            {
+                patch.Invoke(instance, new[] { send.MakeGenericMethod(typeof(string)), Hook(nameof(Prefix)), null, null, null });
+                throw new InvalidDataException("Unsupported generic was accepted.");
+            }
+            catch (TargetInvocationException ex) when (ex.GetBaseException() is NotSupportedException) { }
+            if (host.Refusal != null || updates.Generation != previous)
+                throw new InvalidDataException("Preflight rejection contaminated the patch session.");
+            patch.Invoke(instance, new[] { a, Hook(nameof(Prefix)), null, null, null });
+            if (Send(a, 7) != 7 || Send(b, 6) != 6) throw new InvalidDataException("First route failed.");
+            patch.Invoke(instance, new[] { b, null, Hook(nameof(Postfix)), null, null });
+            if (Send(a, 7) != 7 || Send(b, 6) != 18 || Send(otherPacket, 6) != 6)
+                throw new InvalidDataException("Generic route isolation failed.");
+            unpatch.Invoke(instance, new object[] { a, Enum.Parse(kind, "Prefix"), proofOwner });
+            if (Send(a, 5) != 5 || Send(b, 6) != 18 || Send(otherPacket, 6) != 6)
+                throw new InvalidDataException("Generic owner removal failed.");
+            generic = true;
+            log("HARMONY PROOF generic dispatch passed routes=2 fallback=1 isolated=1 unpatch=1");
+        }
+        catch (Exception ex)
+        {
+            log("HARMONY PROOF generic unavailable " + ex.GetBaseException().GetType().Name + " " + ex.GetBaseException().Message);
+            if (!requireInterpreter) throw;
+        }
+        genericResult?.Invoke(generic);
+        return generic ? "HARMONY PROOF PASSED / 6 -> 18 -> 24"
+            : "HARMONY PROOF PASSED / generic redirects unavailable";
     }
 
     private static Assembly? ResolveProofReference(AssemblyLoadContext _, AssemblyName name)

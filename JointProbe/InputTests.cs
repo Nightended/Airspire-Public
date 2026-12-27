@@ -192,6 +192,12 @@ internal static class InputTests
         ModCompatibility.Change(root, alternate, "scene");
         if (DllModAudit.ResolvePortable(root, new[] { alternate }, false, false, true).Single().Rule != "scene" ||
             ModCompatibility.Rule(root, sample) != "auto") throw new Exception("Rule version isolation");
+        ModCompatibility.Begin(root, true, false, new[] { alternate });
+        ModCompatibility.ProtocolRollback(root, "Sample");
+        ModCompatibility.Advance(root, "menu");
+        string states = ModCompatibility.Anonymous(root);
+        if (!states.Contains("1\tmenu\tok") || !states.Contains("2\tpatches\trollback"))
+            throw new Exception("Menu obscured a protocol rollback or marked unrelated Mods failed");
         string sealedFile = Path.Combine(root, "Airspire-rule-" + alternate[^68..^4]);
         File.WriteAllText(sealedFile + ".partial", "sync");
         ModCompatibility.Change(root, alternate, "undo");

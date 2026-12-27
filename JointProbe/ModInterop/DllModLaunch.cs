@@ -45,10 +45,17 @@ internal sealed class DllModLaunch
     private static string ProofFile => Path.Combine(ProjectSettings.GlobalizePath("user://"), ".airspire-dll-proof");
     private static string ProofIdentity => Lab.Label + "\n" + HarmonySha + "\n" + OS.GetVersion();
 
+    private static string GenericProof => ProofFile + ".generic";
+    internal static void RecordGenericProof(bool passed)
+    {
+        if (passed) File.WriteAllText(GenericProof, ProofIdentity);
+        else File.Delete(GenericProof);
+    }
+
     internal static void RecordProof(string result)
     {
         if (result.StartsWith(ProofPassed, StringComparison.Ordinal)) File.WriteAllText(ProofFile, ProofIdentity);
-        else File.Delete(ProofFile);
+        else { File.Delete(ProofFile); RecordGenericProof(false); }
     }
 
     internal static DllModLaunch Prepare(string docs, Dictionary<string, byte[]> images, Action<string> log, bool includeQuickRestart, bool baseLib, string[] extra)
@@ -450,6 +457,9 @@ internal sealed class DllModLaunch
         log($"DLL MOD startup models={StartupModels.Length}");
         var conversion = HasBase ? assemblies[0].GetType("BaseLib.Patches.UI.SceneConversionPatch", true)!.GetMethod("Postfix", Static)! : null;
         _updates = new HarmonyUpdates(_harmony, conversion, log);
+        if (OS.HasFeature("ios"))
+            _updates.GenericEnabled = File.Exists(GenericProof) && File.ReadAllText(GenericProof) == ProofIdentity;
+        log($"DLL MOD generic dispatch enabled={_updates.GenericEnabled}");
         var metadata = _updates.StageTarget(game, gameImage);
         // Registration must still complete before the first game scene. Unknown
         // extensions retain their own property predicates and synchronous patches.
@@ -578,6 +588,7 @@ internal sealed class DllModLaunch
             if (_updates.Refusal is { } refusal) log("DLL MOD patch refused / " + refusal);
             throw new InvalidDataException($"DLL Mod patches incomplete (BaseLib {baseLib}/{ExpectedBase}, reward={reward}, QuickRestart {quick}/{ExpectedQuick}). Restart Mod Lab.");
         }
+        foreach (var id in _updates.RolledBackMods) record(id + " protocol rollback");
         Trace("verified");
         log($"DLL MOD ready BaseLib targets={baseLib + (reward ? 1 : 0)} QuickRestart targets={quick}");
     }

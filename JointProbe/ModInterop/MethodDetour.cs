@@ -61,13 +61,54 @@ internal sealed class MethodDetour : IDisposable
         return ((Func<IntPtr>)load.CreateDelegate(typeof(Func<IntPtr>)))();
     }
 
+    // A metadata update replaces the definition, not a single instantiation.
+    // Dispatch by exact runtime type and leave the original IL as the fallback.
+    private sealed record Dispatch(byte[] Original, int Stack, int TypeVariable, int TypeLookup,
+        Dictionary<Type, IntPtr> Routes);
+    private readonly Dictionary<int, Dispatch> _dispatch = new();
+
+    private Dispatch GenericPlan(MethodInfo method)
+    {
+        var args = method.GetGenericArguments();
+        if (args.Length != 1 || args[0].Module != method.Module || !args[0].IsValueType ||
+            args[0].IsGenericType || args[0].IsByRefLike || args[0].IsPrimitive)
+            throw new NotSupportedException(Name(method) + " requires one local, concrete struct argument.");
+        if (_dispatch.TryGetValue(method.MetadataToken, out var cached)) return cached;
+        var open = method.GetGenericMethodDefinition();
+        var body = open.GetMethodBody();
+        if (body == null || body.ExceptionHandlingClauses.Count != 0 || body.LocalVariables.Count != 0 ||
+            open.ReturnType.ContainsGenericParameters || open.GetParameters().Any(p =>
+                p.ParameterType.ContainsGenericParameters && !p.ParameterType.IsGenericParameter))
+            throw new NotSupportedException(Name(method) + " requires a simple generic body and by-value T.");
+        int variable = 0, getType = 0;
+        for (int i = 1; i <= _baseline.GetTableRowCount(TableIndex.TypeSpec); i++)
+        {
+            var h = MetadataTokens.TypeSpecificationHandle(i);
+            var blob = _baseline.GetBlobReader(_baseline.GetTypeSpecification(h).Signature);
+            if (blob.Length == 2 && blob.ReadByte() == 0x1e && blob.ReadByte() == 0)
+            { variable = MetadataTokens.GetToken(h); break; }
+        }
+        foreach (var h in _baseline.MemberReferences)
+        {
+            var member = _baseline.GetMemberReference(h);
+            if (!_baseline.StringComparer.Equals(member.Name, "GetTypeFromHandle")) continue;
+            if (method.Module.ResolveMethod(MetadataTokens.GetToken(h))?.DeclaringType == typeof(Type))
+            { getType = MetadataTokens.GetToken(h); break; }
+        }
+        if (variable == 0 || getType == 0) throw new NotSupportedException(Name(method) + " lacks runtime type tokens.");
+        var plan = new Dispatch(body.GetILAsByteArray()!, body.MaxStackSize, variable, getType, new());
+        _dispatch.Add(method.MetadataToken, plan);
+        return plan;
+    }
+
     /// <summary>Throws, naming the method, when <see cref="Redirect"/> cannot take it, so a caller can refuse it before an update.</summary>
     public void Check(MethodBase source)
     {
         if (source.Module.Assembly != _assembly)
             throw new ArgumentException($"{Name(source)} is in {source.Module.Assembly.GetName().Name}: only methods of {_assembly.GetName().Name} can be redirected.");
-        if (source.IsGenericMethod || source.DeclaringType is { IsGenericType: true })
-            throw new NotSupportedException($"{Name(source)} is generic or in a generic type, which cannot be redirected.");
+        if (source.DeclaringType is { IsGenericType: true } || source.ContainsGenericParameters)
+            throw new NotSupportedException($"{Name(source)} requires a closed method on a non-generic type.");
+        if (source is MethodInfo { IsGenericMethod: true } method) GenericPlan(method);
     }
 
     /// <summary>
@@ -105,6 +146,7 @@ internal sealed class MethodDetour : IDisposable
         var il = new BlobBuilder();
         il.WriteUInt32(0); // A body's address is its offset in this stream, and 0 means no body.
         var bodies = new MethodBodyStreamEncoder(il);
+        var staged = new List<(int Token, Dispatch Plan)>();
         var methods = new List<MethodDefinitionHandle>();
         var signatures = new List<StandaloneSignatureHandle>();
         foreach (var (source, target) in redirects.OrderBy(r => r.Source.MetadataToken))
@@ -113,23 +155,53 @@ internal sealed class MethodDetour : IDisposable
             var definition = _baseline.GetMethodDefinition(handle);
             var signature = _baseline.GetBlobBytes(definition.Signature);
 
-            metadata.AddStandaloneSignature(metadata.GetOrAddBlob(CallSignature(signature, definition.GetDeclaringType())));
-            var callSite = MetadataTokens.StandaloneSignatureHandle(++signatureRows);
-            signatures.Add(callSite);
-
             var arguments = new SignatureReader(signature).ParameterCount + (source.IsStatic ? 0 : 1);
             var code = new BlobBuilder();
-            for (var i = 0; i < arguments; i++)
+            int stack = arguments + 1;
+            void EmitCall(BlobBuilder output, IntPtr pointer, Type? argument, int variable)
             {
-                if (i < 4) code.WriteByte((byte)(0x02 + i)); // ldarg.0 to ldarg.3
-                else if (i < 256) { code.WriteByte(0x0E); code.WriteByte((byte)i); } // ldarg.s
-                else { code.WriteByte(0xFE); code.WriteByte(0x09); code.WriteUInt16((ushort)i); } // ldarg
+                metadata.AddStandaloneSignature(metadata.GetOrAddBlob(CallSignature(signature, definition.GetDeclaringType(), argument)));
+                var callSite = MetadataTokens.StandaloneSignatureHandle(++signatureRows);
+                signatures.Add(callSite);
+                var parameters = argument == null ? null : ((MethodInfo)source).GetGenericMethodDefinition().GetParameters();
+                for (int i = 0; i < arguments; i++)
+                {
+                    if (i < 4) output.WriteByte((byte)(0x02 + i));
+                    else if (i < 256) { output.WriteByte(0x0E); output.WriteByte((byte)i); }
+                    else { output.WriteByte(0xFE); output.WriteByte(0x09); output.WriteUInt16((ushort)i); }
+                    int index = i - (source.IsStatic ? 0 : 1);
+                    if (index >= 0 && parameters?[index].ParameterType.IsGenericParameter == true)
+                    {
+                        output.WriteByte(0x8c); output.WriteInt32(variable); // box !!0
+                        output.WriteByte(0xa5); output.WriteInt32(argument!.MetadataToken); // unbox.any
+                    }
+                }
+                output.WriteByte(0x21); output.WriteInt64(pointer);
+                output.WriteByte(0xE0);
+                output.WriteByte(0x29); output.WriteInt32(MetadataTokens.GetToken(callSite));
+                output.WriteByte(0x2A);
             }
-            code.WriteByte(0x21); code.WriteInt64(target); // ldc.i8
-            code.WriteByte(0xE0); // conv.u
-            code.WriteByte(0x29); code.WriteInt32(MetadataTokens.GetToken(callSite)); // calli
-            code.WriteByte(0x2A); // ret
-            var body = bodies.AddMethodBody(code.Count, maxStack: arguments + 1, exceptionRegionCount: 0,
+            if (source is MethodInfo { IsGenericMethod: true } closed)
+            {
+                var plan = GenericPlan(closed);
+                var routes = new Dictionary<Type, IntPtr>(plan.Routes) { [closed.GetGenericArguments()[0]] = target };
+                stack = Math.Max(stack, Math.Max(2, plan.Stack));
+                foreach (var (argument, pointer) in routes)
+                {
+                    var branch = new BlobBuilder();
+                    EmitCall(branch, pointer, argument, plan.TypeVariable);
+                    code.WriteByte(0xd0); code.WriteInt32(plan.TypeVariable);
+                    code.WriteByte(0x28); code.WriteInt32(plan.TypeLookup);
+                    code.WriteByte(0xd0); code.WriteInt32(argument.MetadataToken);
+                    code.WriteByte(0x28); code.WriteInt32(plan.TypeLookup);
+                    code.WriteByte(0x40); code.WriteInt32(branch.Count); // bne.un
+                    code.WriteBytes(branch.ToArray());
+                }
+                code.WriteBytes(plan.Original);
+                staged.Add((closed.MetadataToken, plan with { Routes = routes }));
+            }
+            else EmitCall(code, target, null, 0);
+            var body = bodies.AddMethodBody(code.Count, maxStack: stack, exceptionRegionCount: 0,
                 hasSmallExceptionRegions: true, localVariablesSignature: default, attributes: MethodBodyAttributes.None);
             new BlobWriter(body.Instructions).WriteBytes(code.ToArray());
 
@@ -166,6 +238,7 @@ internal sealed class MethodDetour : IDisposable
         root.Serialize(delta, methodBodyStreamRva: 0, mappedFieldDataStreamRva: 0);
         MetadataUpdater.ApplyUpdate(_assembly, delta.ToArray(), il.ToArray(), ReadOnlySpan<byte>.Empty);
 
+        foreach (var entry in staged) _dispatch[entry.Token] = entry.Plan;
         _generation = generation;
         UpdateBytes += delta.Count + il.Count;
         _signatureRows = signatureRows;
@@ -194,7 +267,7 @@ internal sealed class MethodDetour : IDisposable
     }
 
     /// <summary>The source's own signature as a static call site: <c>this</c> becomes the first argument.</summary>
-    private byte[] CallSignature(byte[] signature, TypeDefinitionHandle declaringType)
+    private byte[] CallSignature(byte[] signature, TypeDefinitionHandle declaringType, Type? argument)
     {
         var reader = new SignatureReader(signature);
         var result = new BlobBuilder();
@@ -210,7 +283,18 @@ internal sealed class MethodDetour : IDisposable
             result.WriteByte((byte)(valueType ? 0x11 : 0x12));
             result.WriteCompressedInteger(CodedIndex.TypeDefOrRefOrSpec(declaringType));
         }
-        result.WriteBytes(signature, afterReturn, signature.Length - afterReturn);
+        if (argument == null) result.WriteBytes(signature, afterReturn, signature.Length - afterReturn);
+        else for (int at = afterReturn; at < signature.Length;)
+        {
+            int next = reader.SkipType(at);
+            if (signature[at] == 0x1e && next == at + 2 && signature[at + 1] == 0)
+            {
+                result.WriteByte(0x11);
+                result.WriteCompressedInteger(CodedIndex.TypeDefOrRefOrSpec(MetadataTokens.EntityHandle(argument.MetadataToken)));
+            }
+            else result.WriteBytes(signature, at, next - at);
+            at = next;
+        }
         return result.ToArray();
     }
 

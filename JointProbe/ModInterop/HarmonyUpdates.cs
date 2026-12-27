@@ -18,7 +18,7 @@ internal sealed class HarmonyUpdates : IDisposable
     private readonly PackedScenePostfix? _scenePostfix;
     private readonly Dictionary<Assembly, MethodDetour> _targets = new();
     private MethodDetour? _borrowedFixture;
-    private readonly Dictionary<(Module, int, Type?), (MethodBase Method, MethodBody? Body)> _originals = new();
+    private readonly Dictionary<(Module, int, Type?, Type?), (MethodBase Method, MethodBody? Body)> _originals = new();
     private readonly Dictionary<MethodBase, MethodInfo> _pending = new();
     private readonly int _thread = Environment.CurrentManagedThreadId;
     // Only opt in known post-model UI targets. Never postpone ModelDb or save hooks.
@@ -32,6 +32,7 @@ internal sealed class HarmonyUpdates : IDisposable
     internal void FactoryPhase(Assembly assembly, string phase) => _factoryPhases.Add(assembly, phase);
     private Assembly? _game;
     private bool _combine = true;
+    internal bool GenericEnabled { get; set; } = true;
     private Action? _releaseSerializationFilter;
     private object? _replaying;
 
@@ -177,6 +178,7 @@ internal sealed class HarmonyUpdates : IDisposable
     {
         CheckThread();
         if (_ready) return;
+        FlushPackets();
         FinishPortable();
         FinishLoop();
         _loops.Clear();
@@ -194,6 +196,8 @@ internal sealed class HarmonyUpdates : IDisposable
             }
             if (_batches != 0 || Refusal != null) throw new InvalidOperationException("Incomplete initializer");
             Replay(_modelJobs);
+            FlushPackets();
+            VerifyPacketRollback();
             if (_deferred.Count != _afterModels.Count)
                 throw new InvalidOperationException("Missing expected deferred UI patch");
             _afterModels.Clear();
@@ -330,6 +334,7 @@ internal sealed class HarmonyUpdates : IDisposable
     internal void Reclaim()
     {
         CheckThread();
+        FlushPackets();
         // Desktop can reach this checkpoint before the first initializer.
         // Flush a partial run but leave unstarted sequences armed until ModelsReady.
         if (_portable.Pending) FinishPortable();
@@ -342,9 +347,112 @@ internal sealed class HarmonyUpdates : IDisposable
         Trace("pre-menu");
     }
 
+    // Packet transpilers can cache MethodInfo objects when their class is
+    // initialized. A Mono update between consecutive readers/writers can
+    // invalidate equality against the operands decoded for the next method.
+    // Keep a single metadata generation through this synchronous group.
+    private readonly Dictionary<MethodBase, MethodInfo> _packets = new();
+    private (string Owner, Type Container)? _packetGroup;
+    private MethodBase? _buildingPacket;
+    private readonly Dictionary<string, Assembly> _cancelledOwners = new(StringComparer.Ordinal);
+    internal IEnumerable<string> RolledBackMods => _cancelledOwners.Values.Select(a => a.GetName().Name!).Distinct();
+
+    private void VerifyPacketRollback()
+    {
+        if (_cancelledOwners.Count == 0) return;
+        var api = _hooks.Assembly.GetType("HarmonyLib.Harmony", true)!;
+        var info = api.GetMethod("GetPatchInfo", BindingFlags.Public | BindingFlags.Static)!;
+        var methods = (IEnumerable<MethodBase>)api.GetMethod("GetAllPatchedMethods", BindingFlags.Public | BindingFlags.Static)!.Invoke(null, null)!;
+        foreach (var method in methods)
+        {
+            var patches = info.Invoke(null, new object[] { method });
+            if (patches == null) continue;
+            var owners = (IEnumerable<string>)patches.GetType().GetProperty("Owners")!.GetValue(patches)!;
+            if (owners.Any(_cancelledOwners.ContainsKey))
+                throw new InvalidOperationException("Incomplete packet patch rollback. Disable the affected Mod.");
+        }
+        _log?.Invoke($"DLL MOD packet rollback verified owners={_cancelledOwners.Count}");
+    }
+
+    private void PreparePacketGroup(MethodBase method, object patches)
+    {
+        // A previous UpdateWrapper may have thrown before DetourMethod. Do not
+        // publish a partial protocol while the mod is unwinding its owner.
+        if (_buildingPacket != null) CancelPacketGroup();
+        (string Owner, Type Container)? next = null;
+        if (!_ready && _batches == 0 && method.Module.Assembly == _game &&
+            method is MethodInfo { IsStatic: false, IsGenericMethod: false } info &&
+            info.ReturnType == typeof(void) && info.Name is "Serialize" or "Deserialize" &&
+            info.GetParameters() is [{ ParameterType: var packet }] && packet.Assembly == _game &&
+            packet.FullName == "MegaCrit.Sts2.Core.Multiplayer.Serialization." +
+                (info.Name == "Serialize" ? "PacketWriter" : "PacketReader"))
+        {
+            var type = patches.GetType();
+            Array Read(string key) => (Array)type.GetField(key)!.GetValue(patches)!;
+            var transpilers = Read("transpilers");
+            if (transpilers.Length == 1 && Read("prefixes").Length == 0 && Read("postfixes").Length == 0 &&
+                Read("innerprefixes").Length == 0 && Read("innerpostfixes").Length == 0 && Read("finalizers").Length == 0)
+            {
+                var patch = transpilers.GetValue(0)!;
+                if (patch.GetType().GetField("owner")?.GetValue(patch) is string owner &&
+                    patch.GetType().GetProperty("PatchMethod")?.GetValue(patch) is MethodInfo { DeclaringType: Type container } &&
+                    _portableAssemblies.Contains(container.Assembly))
+                    next = (owner, container);
+            }
+        }
+        if (_packetGroup != next || (_packets.Count != 0 && _packets.ContainsKey(Original(method).Method))) FlushPackets();
+        if (next == null) return;
+        if (_cancelledOwners.ContainsKey(next.Value.Owner))
+            throw new InvalidOperationException("Packet patch group cancelled; roll back the owner.");
+        _packetGroup = next;
+        _buildingPacket = Original(method).Method;
+    }
+
+    private void CancelPacketGroup()
+    {
+        if (_packetGroup is { } group) _cancelledOwners[group.Owner] = group.Container.Assembly;
+        _log?.Invoke($"DLL MOD packet staging cancelled count={_packets.Count}");
+        _packets.Clear();
+        _buildingPacket = null;
+        _packetGroup = null;
+    }
+
+    private void FlushPackets()
+    {
+        if (_buildingPacket != null) { CancelPacketGroup(); return; }
+        if (_packets.Count == 0) return;
+        try
+        {
+            var redirects = ResolvePointers(_packets.ToArray());
+            _targets[_game!].Redirect(redirects);
+            Progress(redirects.Length);
+            _log?.Invoke($"DLL MOD packet methods={redirects.Length} updates=1");
+        }
+        catch (Exception ex) { Refusal ??= ex.GetType().Name; throw; }
+        finally { _packets.Clear(); _packetGroup = null; }
+    }
+
     private MethodInfo? RouteCompiledPostfix(MethodBase method, object patches)
     {
         CheckThread();
+        // Refuse an unsupported specialization before Harmony publishes its
+        // patch table or we submit any delta. A caller may handle that refusal.
+        // An error after publication remains fatal, including a failed flush.
+        PreparePacketGroup(method, patches);
+        if ((method.IsGenericMethod || method.DeclaringType?.IsGenericType == true) &&
+            _targets.TryGetValue(method.Module.Assembly, out var updates))
+        {
+            try
+            {
+                if (!GenericEnabled) throw new NotSupportedException("Generic dispatch did not pass the device probe.");
+                updates.Check(method);
+            }
+            catch (NotSupportedException)
+            {
+                _log?.Invoke($"DLL MOD preflight rejected generic token={method.MetadataToken:X8} published=false");
+                throw;
+            }
+        }
         try { return _scenePostfix?.Route(method, patches); }
         catch (Exception e) { Refusal ??= e.Message; throw; }
     }
@@ -437,7 +545,27 @@ internal sealed class HarmonyUpdates : IDisposable
         if (!_sceneReady && _portableAssemblies.Count != 0 && target is not DynamicMethod && target.GetMethodBody()?.GetILAsByteArray() is byte[] body)
             InspectWrapper(target, body);
         updates.Check(method);
+        if (method is MethodInfo { IsGenericMethod: true } closed)
+        {
+            // The calli site is derived from the source. Never publish an
+            // untyped pointer if the generated wrapper has a different ABI.
+            var expected = closed.GetParameters().Select(p => p.ParameterType);
+            if (!closed.IsStatic)
+            {
+                var receiver = closed.DeclaringType!;
+                expected = expected.Prepend(receiver.IsValueType ? receiver.MakeByRefType() : receiver);
+            }
+            if (!target.IsStatic || target.ContainsGenericParameters || target.ReturnType != closed.ReturnType ||
+                !expected.SequenceEqual(target.GetParameters().Select(p => p.ParameterType)))
+                throw new NotSupportedException("Generic replacement signature mismatch.");
+        }
         var original = Original(method).Method;
+        if (_buildingPacket == original)
+        {
+            _packets.Add(original, target);
+            _buildingPacket = null;
+            return;
+        }
         if (_portableGame != null && _batches == 0 && _position == 0)
         {
             var action = _portable.Accept(original.Module.Assembly == _portableGame ? original.MetadataToken : 0);
@@ -455,7 +583,7 @@ internal sealed class HarmonyUpdates : IDisposable
         }
         if (Compact(original, target)) return;
         if (_afterModels.Contains(original)) _deferred[original] = target;
-        else if (_combine && _batches != 0)
+        else if (_combine && _batches != 0 && !original.IsGenericMethod)
         {
             // Harmony supplies a complete replacement with all owners already
             // composed. Commit it now on repeat, before returning to the caller.
@@ -490,6 +618,7 @@ internal sealed class HarmonyUpdates : IDisposable
         CheckThread();
         if (start)
         {
+            FlushPackets();
             if (_portable.Pending) FinishPortable();
             FinishLoop();
             if (++_batches == 1) Trace("batch-start");
@@ -577,9 +706,13 @@ internal sealed class HarmonyUpdates : IDisposable
         CheckThread();
         if (method is DynamicMethod || !_targets.ContainsKey(method.Module.Assembly))
             return (method, method is DynamicMethod ? null : method.GetMethodBody());
-        var key = (method.Module, method.MetadataToken, method.DeclaringType);
+        if (method.IsGenericMethod && method.GetGenericArguments().Length != 1)
+            throw new NotSupportedException("Only single-argument method instantiations are supported.");
+        var key = (method.Module, method.MetadataToken, method.DeclaringType,
+            method.IsGenericMethod ? method.GetGenericArguments()[0] : null);
         if (!_originals.TryGetValue(key, out var original))
-            _originals.Add(key, original = (method, method.GetMethodBody()));
+            _originals.Add(key, original = (method, method is MethodInfo { IsConstructedGenericMethod: true } closed
+                ? Original(closed.GetGenericMethodDefinition()).Body : method.GetMethodBody()));
         return original;
     }
 
@@ -600,5 +733,7 @@ internal sealed class HarmonyUpdates : IDisposable
         _portableAssemblies.Clear();
         _releaseSerializationFilter = null;
         _deferred.Clear();
+        _packets.Clear();
+        _cancelledOwners.Clear();
     }
 }

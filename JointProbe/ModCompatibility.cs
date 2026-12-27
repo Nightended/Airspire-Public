@@ -93,7 +93,7 @@ internal static class ModCompatibility
 
     private sealed record Row(string Id, string Stage, string Issue, string Rule, string Detail);
     private static readonly string[] Stages = { "selection", "dependencies", "ready", "startup", "models", "scene", "patches", "menu" };
-    private static readonly string[] Issues = { "ok", "pending", "dependency", "conflict", "api", "file", "failed", "blocked", "harmony" };
+    private static readonly string[] Issues = { "ok", "pending", "dependency", "conflict", "api", "file", "failed", "blocked", "harmony", "rollback" };
 
     private static Row[] Rows(string root)
     {
@@ -136,6 +136,10 @@ internal static class ModCompatibility
             return list;
         });
     }
+
+    internal static void ProtocolRollback(string root, string id) =>
+        Update(root, () => Rows(root).Select(r => r.Id == id
+            ? r with { Stage = "patches", Issue = "rollback", Detail = "" } : r));
 
     internal static void Advance(string root, string stage)
     {
@@ -204,9 +208,9 @@ internal static class ModCompatibility
         string[] stages = { "选择", "依赖检查", "预检通过", "初始化", "模型", "场景", "补丁", "主菜单" };
         string[] tips = zh
             ? new[] { "通过", "尚未完成", "补齐或更新依赖", "停用冲突项或回退版本", "缺少 API，核对游戏与模组版本",
-                "补齐文件或重新导入", "关闭模组后逐个重试", "受同组错误影响", "更新桥接文件并重新验证 Harmony" }
+                "补齐文件或重新导入", "关闭模组后逐个重试", "受同组错误影响", "更新桥接文件并重新验证 Harmony", "协议补丁已回退，请勿联机，核对模组和游戏版本" }
             : new[] { "OK", "Pending", "Install or update dependency", "Disable conflict or roll back", "Missing API, check versions",
-                "Restore file or reimport", "Disable Mods and retry individually", "Blocked by another Mod", "Replace bridge and verify Harmony" };
+                "Restore file or reimport", "Disable Mods and retry individually", "Blocked by another Mod", "Replace bridge and verify Harmony", "Protocol rolled back. Stay offline and check Mod/game versions" };
         return string.Join("\n", Rows(root).Select(r => r.Id + " · " + (zh ? stages[Array.IndexOf(Stages, r.Stage)] : r.Stage)
             + " · " + (zh ? r.Rule switch {
                 "auto" => "自动", "models" => "等待模型", "scene" => "等待主菜单", "sync" => "同步", _ => "规则失效，已回退同步"
