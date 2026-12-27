@@ -24,6 +24,7 @@ internal sealed class DllModLaunch
     private readonly StagedModule[] _modules;
     private readonly DllModAudit.WorkingTree[] _trees;
     private HarmonyUpdates? _updates;
+    private Dictionary<(Guid, string), string>? _sceneRuns;
     private SavedPropertyFilter? _savedFilter;
     private bool _delayValidation, _expectSettings, _expectClone, _settingsPatched, _clonePatched;
     internal void ValidateTargets()
@@ -73,13 +74,23 @@ internal sealed class DllModLaunch
         if (modules.Length == 0) throw new InvalidDataException("Empty DLL selection.");
         DllModAudit.CheckRuntime(modules, DllModAudit.ImageInventory(images),
             Path.GetDirectoryName(OS.GetExecutablePath())!, log);
+        // Exercise the implementation (not just the forwarding assembly) before
+        // any imported initializer can leave a partially constructed overlay.
+        var xml = System.Xml.Linq.XDocument.Parse("<svg><g><path/></g></svg>");
+        if (System.Xml.Linq.Extensions.Elements(xml.Root!.Elements(), "path").Count() != 1)
+            throw new InvalidDataException("Mod Lab XML runtime check failed.");
+        log("DLL MOD XML runtime verified");
         // These references are otherwise visible only to dynamically imported DLLs.
         log($"DLL MOD network runtime {typeof(System.Net.WebSockets.ClientWebSocket).Assembly.GetName().Name} " +
             $"{typeof(System.Net.WebSockets.WebSocket).Assembly.GetName().Name} / Steam inactive");
         log($"DLL MOD dependencies verified modules={modules.Length}");
-        PatchGame(images["sts2"], includeQuickRestart, baseLib, extra.Length != 0, modules, log);
+        var runs = new Dictionary<(Guid, string), string>();
+        var access = PatchGame(images["sts2"], includeQuickRestart, baseLib, extra.Length != 0, modules, log, runs);
         log("DLL MOD prepared " + string.Join(",", modules.Select(m => m.Id)));
-        return Stage(modules, root);
+        var launch = Stage(modules, root);
+        launch._sceneRuns = runs;
+        launch._access = access;
+        return launch;
     }
 
     internal static DllModLaunch Stage(DllModAudit.RuntimeModule[] modules, string? root = null)
@@ -108,8 +119,9 @@ internal sealed class DllModLaunch
     }
 
     // The caller holds the verified v0.115.0 image after Airspire's normal iOS edits.
-    internal static void PatchGame(byte[] image, bool includeQuickRestart = true, bool baseLib = true, bool portable = false,
-        DllModAudit.RuntimeModule[]? selected = null, Action<string>? log = null)
+    internal static (int Members, int Overrides) PatchGame(byte[] image, bool includeQuickRestart = true, bool baseLib = true, bool portable = false,
+        DllModAudit.RuntimeModule[]? selected = null, Action<string>? log = null,
+        Dictionary<(Guid, string), string>? runs = null)
     {
         if (includeQuickRestart && !baseLib) throw new InvalidDataException("QuickRestart requires BaseLib.");
         using (var pe = new PEReader(new MemoryStream(image, false)))
@@ -127,7 +139,7 @@ internal sealed class DllModLaunch
         Replace(image, 0x10ad64, "7eed160004252d0326162a28e15000062a", "172a00000000000000000000000000002a");
         // Mod loading is local; replace the optional Workshop query with Task.CompletedTask.
         Replace(image, 0x430355, "28b5500006", "28fd0d000a");
-        AllowGeneratedCalls(image, baseLib, includeQuickRestart, portable || !baseLib, selected, log);
+        return AllowGeneratedCalls(image, baseLib, includeQuickRestart, portable || !baseLib, selected, log, runs);
     }
 
     private static int Row(PEReader pe, MetadataReader md, TableIndex table, int id)
@@ -138,8 +150,8 @@ internal sealed class DllModLaunch
 
     // Mono 9 checks Family even for Cecil wrappers with IgnoresAccessChecksTo.
     // Include the pinned pair's direct fields, generated wrappers and overrides.
-    private static void AllowGeneratedCalls(byte[] image, bool baseLib, bool includeQuickRestart, bool portable,
-        DllModAudit.RuntimeModule[]? selected, Action<string>? log)
+    private static (int Members, int Overrides) AllowGeneratedCalls(byte[] image, bool baseLib, bool includeQuickRestart, bool portable,
+        DllModAudit.RuntimeModule[]? selected, Action<string>? log, Dictionary<(Guid, string), string>? runs)
     {
         using var pe = new PEReader(new MemoryStream(image, false));
         var md = pe.GetMetadataReader();
@@ -231,10 +243,10 @@ internal sealed class DllModLaunch
         int expected = baseLib ? (portable ? 1604 : 1602) : (portable ? 692 : 0);
         if (overrides.Count != expected) throw new InvalidDataException($"Unexpected Mod Lab override count {overrides.Count}.");
         Grant(TableIndex.MethodDef, overrides.ToArray());
-        if (selected == null) return;
+        if (selected == null) return default;
         slots.Clear();
         int added = 0;
-        foreach (var member in WrapperReferences(pe, md, selected).Distinct())
+        foreach (var member in WrapperReferences(pe, md, selected, runs).Distinct())
         {
             var table = member.Kind == HandleKind.FieldDefinition ? TableIndex.Field : TableIndex.MethodDef;
             int id = MetadataTokens.GetRowNumber(member);
@@ -246,13 +258,99 @@ internal sealed class DllModLaunch
         var extra = slots.Count == 0 ? new List<int>() : Overrides();
         Grant(TableIndex.MethodDef, extra.ToArray());
         log?.Invoke($"DLL MOD wrapper access members={added} overrides={extra.Count}");
+        return (added, extra.Count);
+    }
+
+    // Recognize straight-line AccessTools lookups without running mod code.
+    // A helper can forward its first Type parameter to a constant lookup.
+    // Ignore computed names, branches between arguments and ambiguous overloads.
+    private static void ProgrammaticTargets(PEReader source, MetadataReader md, string identity,
+        HashSet<(string Owner, string Name)> targets, Dictionary<(Guid, string), string>? runs)
+    {
+        bool External(EntityHandle handle, string assembly, string ns, string type, string name)
+        {
+            if (handle.Kind != HandleKind.MemberReference) return false;
+            var member = md.GetMemberReference((MemberReferenceHandle)handle);
+            if (!md.StringComparer.Equals(member.Name, name) || member.Parent.Kind != HandleKind.TypeReference) return false;
+            var owner = md.GetTypeReference((TypeReferenceHandle)member.Parent);
+            return owner.ResolutionScope.Kind == HandleKind.AssemblyReference &&
+                md.StringComparer.Equals(owner.Namespace, ns) && md.StringComparer.Equals(owner.Name, type) &&
+                md.StringComparer.Equals(md.GetAssemblyReference((AssemblyReferenceHandle)owner.ResolutionScope).Name, assembly);
+        }
+        var helpers = new Dictionary<int, (string Name, int Parameters)>();
+        var calls = new List<(string Owner, int Helper, int Parameters, string? Previous)>();
+        var module = md.GetGuid(md.GetModuleDefinition().Mvid);
+        foreach (var handle in md.MethodDefinitions)
+        {
+            var method = md.GetMethodDefinition(handle);
+            if (method.RelativeVirtualAddress == 0 ||
+                (method.ImplAttributes & MethodImplAttributes.CodeTypeMask) != MethodImplAttributes.IL) continue;
+            var bytes = source.GetMethodBody(method.RelativeVirtualAddress).GetILBytes()!;
+            if (Array.IndexOf(bytes, (byte)0xd0) < 0 && (bytes.Length == 0 || bytes[0] != 0x02)) continue;
+            var il = HarmonyUpdates.Instructions(bytes).ToArray();
+            bool Lookup(int i) => i + 3 < il.Length && il[i].Op == 0x72 &&
+                il[i+1].Op == 0x14 && il[i+2].Op == 0x14 && il[i+3].Op == 0x28 &&
+                (External(MetadataTokens.EntityHandle(il[i+3].Operand), "0Harmony", "HarmonyLib", "AccessTools", "Method") ||
+                 External(MetadataTokens.EntityHandle(il[i+3].Operand), "0Harmony", "HarmonyLib", "AccessTools", "DeclaredMethod"));
+            string Literal(int i) => md.GetUserString(MetadataTokens.UserStringHandle(il[i].Operand & 0xffffff));
+            bool patches = il.Any(x => x.Op is 0x28 or 0x6f &&
+                External(MetadataTokens.EntityHandle(x.Operand), "0Harmony", "HarmonyLib", "Harmony", "Patch"));
+            if (patches && method.Attributes.HasFlag(MethodAttributes.Static) && il[0].Op == 0x02 && Lookup(1))
+            {
+                var signature = md.GetBlobReader(method.Signature);
+                if (signature.ReadByte() != 0) continue;
+                int count = signature.ReadCompressedInteger();
+                // Only static bool/void helpers with (Type, string...) arguments.
+                if (count is < 1 or > 5 || signature.ReadByte() is not (1 or 2) || signature.ReadByte() != 0x12) continue;
+                var arg = signature.ReadTypeHandle();
+                if (arg.Kind != HandleKind.TypeReference) continue;
+                var first = md.GetTypeReference((TypeReferenceHandle)arg);
+                if (!md.StringComparer.Equals(first.Namespace, "System") || !md.StringComparer.Equals(first.Name, "Type") ||
+                    signature.RemainingBytes != count - 1 || signature.ReadBytes(count - 1).Any(b => b != 0x0e)) continue;
+                helpers[MetadataTokens.GetToken(handle)] = (Literal(1), count);
+            }
+            (int Index, int Helper, string? Owner) previous = (-1, 0, null);
+            for (int i = 0; i + 2 < il.Length; i++)
+            {
+                if (il[i].Op != 0xd0 || il[i+1].Op != 0x28 ||
+                    !External(MetadataTokens.EntityHandle(il[i+1].Operand), "System.Runtime", "System", "Type", "GetTypeFromHandle")) continue;
+                var token = MetadataTokens.EntityHandle(il[i].Operand);
+                if (token.Kind != HandleKind.TypeReference) continue;
+                var type = md.GetTypeReference((TypeReferenceHandle)token);
+                if (type.ResolutionScope.Kind != HandleKind.AssemblyReference ||
+                    md.GetAssemblyReference((AssemblyReferenceHandle)type.ResolutionScope).GetAssemblyName().FullName != identity) continue;
+                string owner = md.GetString(type.Namespace) + "." + md.GetString(type.Name);
+                if (patches && Lookup(i+2)) targets.Add((owner, Literal(i+2)));
+                int next = i + 2;
+                while (next < il.Length && next < i + 6 && il[next].Op == 0x72) next++;
+                if (next >= il.Length || il[next].Op != 0x28 || MetadataTokens.EntityHandle(il[next].Operand).Kind != HandleKind.MethodDefinition) continue;
+                int helper = il[next].Operand;
+                // pop followed immediately by another typeof(T) and the same
+                // helper. Branches and arbitrary intervening work end the run.
+                bool adjacent = previous.Owner != null && previous.Index == i - 2 && previous.Helper == helper && il[i-1].Op == 0x26;
+                calls.Add((owner, helper, next - i - 1, adjacent ? previous.Owner : null));
+                previous = (next, helper, owner);
+            }
+        }
+        foreach (var call in calls)
+        {
+            if (!helpers.TryGetValue(call.Helper, out var helper) || call.Parameters != helper.Parameters) continue;
+            string name = helper.Name;
+            targets.Add((call.Owner, name));
+            if (runs != null && name == "_Ready" && call.Previous is string prior && prior != call.Owner &&
+                prior.StartsWith("MegaCrit.Sts2.Core.Nodes.", StringComparison.Ordinal) &&
+                call.Owner.StartsWith("MegaCrit.Sts2.Core.Nodes.", StringComparison.Ordinal))
+            {
+                if (!runs.TryAdd((module, prior), call.Owner)) runs[(module, prior)] = "";
+            }
+        }
     }
 
     // A generated Harmony wrapper copies the original method body. Only follow
-    // exact game tokens from an unambiguous [HarmonyPatch(typeof(T), "name")].
+    // exact game tokens from unambiguous attributes or AccessTools lookups.
     // No attribute construction, method execution or name-only overload guesses.
     private static IEnumerable<EntityHandle> WrapperReferences(PEReader pe, MetadataReader game,
-        DllModAudit.RuntimeModule[] selected)
+        DllModAudit.RuntimeModule[] selected, Dictionary<(Guid, string), string>? runs)
     {
         var targets = new HashSet<(string Owner, string Name)>();
         string identity = game.GetAssemblyDefinition().GetAssemblyName().FullName;
@@ -263,6 +361,7 @@ internal sealed class DllModLaunch
             var md = source.GetMetadataReader();
             if (!md.AssemblyReferences.Any(r => md.GetAssemblyReference(r).GetAssemblyName().FullName == identity))
                 continue;
+            ProgrammaticTargets(source, md, identity, targets, mod.Rule == "auto" ? runs : null);
             foreach (var handle in md.CustomAttributes)
             {
                 var attr = md.GetCustomAttribute(handle);
@@ -477,6 +576,7 @@ internal sealed class DllModLaunch
             _modules[i].Id is not ("BaseLib" or "QuickRestart") &&
             (_modules[i].Rule is "models" or "scene" || !PortableStartup.Audited(_modules[i].Id, _modules[i].Image))),
             fastStartup, () => FinishSavedScan(log));
+        if (fastStartup && _sceneRuns != null) _updates.SceneRuns = _sceneRuns;
         _expectSettings = known && extras.Any(m => m.Id == "BonModConfig");
         _expectClone = known && extras.Any(m => m.Id == "FreeLoadout");
         bool compact = fastStartup && known && extras.Length == 2 &&
@@ -526,8 +626,13 @@ internal sealed class DllModLaunch
         foreach (var tree in _trees) tree.Publish();
     }
 
-    internal void Observe(Func<long> footprint, Func<long> available, Action<string>? boot = null) =>
+    private (int Members, int Overrides)? _access;
+    internal void Observe(Func<long> footprint, Func<long> available, Action<string>? boot = null)
+    {
+        if (_access is { } access)
+            boot?.Invoke($"DLL MOD preflight xml=verified inferred={access.Members} overrides={access.Overrides}");
         _updates!.Observe(footprint, available, boot);
+    }
 
     internal void BeforeMenu(Assembly game, Action<string> log)
     {

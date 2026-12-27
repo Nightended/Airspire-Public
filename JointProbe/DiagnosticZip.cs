@@ -34,7 +34,10 @@ internal static class DiagnosticZip
         ("interrupted", new(@"^COMBAT interrupted available=(-?\d+)$"), "available"),
         ("map", new(@"^MAP open=(True|False) enabled=(True|False) traveling=(True|False) col=(-?\d+) row=(-?\d+) act=(-?\d+) floor=(-?\d+)$"), "open enabled traveling col row act floor"),
         ("sparks", new(@"^VFX spark stored=(\d+) reused=(\d+)$"), "stored reused"),
-        ("patchAccess", new(@"^PATCH access kind=(method|field) target=(clone|settings|other)$"), "kind target"),
+        ("modPreflight", new(@"^DLL MOD preflight xml=(verified) inferred=([0-9]+) overrides=([0-9]+)$"), "xml inferred overrides"),
+        ("wrappers", new(@"^DLL MOD wrappers unresolved=([0-9]+) sceneSaved=([0-9]+) rollbackOwners=([0-9]+)$"), "unresolved sceneSaved rollbackOwners"),
+        ("packets", new(@"^DLL MOD packet methods=([0-9]+) updates=(1)$"), "methods updates"),
+        ("patchAccess", new(@"^PATCH access kind=(method|field) target=(clone|settings|submenu|merchant|run|other)$"), "kind target"),
         ("scenePatch", new(@"^PATCH BaseLib\.SceneConversion mainCalls=(\d+) totalUs=(\d+) maxUs=(\d+)$"), "mainCalls totalUs maxUs"),
         ("restart", new(@"^RESTART (built-in enabled|button ready|completed|failed (?:save|fade|reload) [a-zA-Z]+)$"), "phase"),
         ("mods", new(@"^MOD STAGE (Starting|Checking DLL selection|DLL selection staged|DLL selection verified|Checking DLL pair|DLL pair staged|BaseLib loaded|BaseLib not loaded|QuickRestart loaded|QuickRestart not loaded|Patches incomplete|DLL pair verified|Menu reached|Launch failed)$"), "phase"),
@@ -72,7 +75,7 @@ internal static class DiagnosticZip
                 if (filter == 5 && name is not ("frames" or "room" or "collection" or "cards" or "sparks" or "scenePatch" or "map" or "interrupted")) continue;
                 if (filter == 4 && name is not ("launch" or "timing" or "verify" or "mount" or "firstDraw" or "power")) continue;
                 if (filter == 1 && name is not ("overlay" or "mount" or "queue" or "queueIdle" or "warmBatch" or "warmCache")) continue;
-                if (filter == 2 && name is not ("mods" or "textures" or "restart" or "patchAccess")) continue;
+                if (filter == 2 && name is not ("mods" or "textures" or "restart" or "patchAccess" or "modPreflight" or "wrappers" or "packets")) continue;
                 if (filter == 3 && name is not ("failure" or "memoryWarning" or "patchAccess" or "turn" or "interrupted")) continue;
                 var match = pattern.Match(message);
                 if (!match.Success) continue;

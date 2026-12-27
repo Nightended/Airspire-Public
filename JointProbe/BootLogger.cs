@@ -32,7 +32,9 @@ public partial class BootLogger : Logger
         int count = Interlocked.Increment(ref _patchFailures);
         if (count > 8) return;
         string target = detail.Contains("DeepCloneFields", System.StringComparison.Ordinal) ? "clone" :
-            detail.Contains("NSubmenu.ConnectSignals", System.StringComparison.Ordinal) ? "settings" : "other";
+            detail.Contains("NSubmenu.ConnectSignals", System.StringComparison.Ordinal) ? "submenu" :
+            detail.Contains("NMerchantRoom", System.StringComparison.Ordinal) ? "merchant" :
+            detail.Contains("RunModel", System.StringComparison.Ordinal) ? "run" : "other";
         Milestone($"PATCH access kind={(method ? "method" : "field")} target={target}");
     }
 

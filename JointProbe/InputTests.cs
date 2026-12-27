@@ -397,12 +397,18 @@ internal static class InputTests
             stamp + "COMBAT stopped cause=card-material\n" +
             stamp + "COMBAT stopped cause=PRIVATE\n" +
             stamp + "COMBAT interrupted available=50000\n";
+        bootText += stamp + "DLL MOD preflight xml=verified inferred=4 overrides=0\n" +
+            stamp + "DLL MOD wrappers unresolved=0 sceneSaved=8 rollbackOwners=0\n" +
+            stamp + "DLL MOD wrappers unresolved=0 sceneSaved=8 rollbackOwners=0 PRIVATE\n" +
+            stamp + "DLL MOD packet methods=6 updates=1\n" +
+            stamp + "PATCH access kind=method target=submenu\n";
         bootText += stamp + "PATCH access kind=method target=clone\n" +
             stamp + "PATCH access kind=field target=PRIVATE\n";
         File.WriteAllText(boot, bootText);
         if (!DiagnosticZip.Preview(folder, 5).Contains("map open=True enabled=False") ||
             !DiagnosticZip.Preview(folder, 3).Contains("turn cause=card-material") ||
             !DiagnosticZip.Preview(folder, 3).Contains("interrupted available=50000") ||
+            !DiagnosticZip.Preview(folder, 2).Contains("wrappers unresolved=0 sceneSaved=8") ||
             !DiagnosticZip.Preview(folder, 2).Contains("patchAccess") ||
             !DiagnosticZip.Preview(folder, 3).Contains("target=clone"))
             throw new Exception("Missing runtime patch diagnostic");
@@ -424,6 +430,9 @@ internal static class InputTests
             if (zip.Entries.Count != 2 || report.Contains("PRIVATE") || counters.Contains("1767225600") ||
                 !report.Contains("0\tverify\telapsedMs=321") || !report.Contains("viewport=1920x1440") ||
                 !report.Contains("startup\tphase=index-ready") || !report.Contains("harmony\tphase=verified elapsedMs=254") || !report.Contains("frames\tmode=base+textures combat=True") || !report.Contains("availableBytes=222") ||
+                !report.Contains("modPreflight\txml=verified inferred=4 overrides=0") ||
+                !report.Contains("wrappers\tunresolved=0 sceneSaved=8 rollbackOwners=0") ||
+                !report.Contains("packets\tmethods=6 updates=1") || !report.Contains("target=submenu") ||
                 !report.Contains("mainAllocated=") || !report.Contains("room\tphase=entered seq=1") ||
                 !report.Contains("sparks\tstored=3 reused=1") || !report.Contains("scenePatch\tmainCalls=4") ||
                 !report.Contains("queue\tphase=active id=1 waiting=2") ||

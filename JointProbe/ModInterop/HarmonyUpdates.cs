@@ -51,6 +51,7 @@ internal sealed class HarmonyUpdates : IDisposable
     // iterator factories or target factories to decide which phase they need.
     private bool DeferProcessor(object processor)
     {
+        if (_sceneBatch.Count != 0) { CheckThread(); FlushScenes(); }
         if (_sceneReady || (_ready && _flushing) || _portableAssemblies.Count == 0 || ReferenceEquals(_replaying, processor)) return false;
         try
         {
@@ -113,7 +114,10 @@ internal sealed class HarmonyUpdates : IDisposable
         .Where(f => f.FieldType == typeof(OpCode)).Select(f => (OpCode)f.GetValue(null)!)
         .GroupBy(op => unchecked((ushort)op.Value)).ToDictionary(g => g.Key, g => g.First().OperandType);
 
-    internal static IEnumerable<int> MemberTokens(byte[] il)
+    internal static IEnumerable<int> MemberTokens(byte[] il) =>
+        Instructions(il).Where(i => i.Kind is OperandType.InlineMethod or OperandType.InlineField).Select(i => i.Operand);
+
+    internal static IEnumerable<(ushort Op, OperandType Kind, int Operand)> Instructions(byte[] il)
     {
         for (int i = 0; i < il.Length;)
         {
@@ -130,7 +134,7 @@ internal sealed class HarmonyUpdates : IDisposable
                 _ => 4
             };
             if ((kind == OperandType.InlineSwitch && size < 4) || size > il.Length - i) throw new BadImageFormatException("Invalid IL operand");
-            if (kind is OperandType.InlineField or OperandType.InlineMethod) yield return BitConverter.ToInt32(il, i);
+            yield return (op, kind, size == 4 ? BitConverter.ToInt32(il, i) : 0);
             i += size;
         }
     }
@@ -178,6 +182,8 @@ internal sealed class HarmonyUpdates : IDisposable
     {
         CheckThread();
         if (_ready) return;
+        FlushScenes();
+        SceneRuns = null;
         FlushPackets();
         FinishPortable();
         FinishLoop();
@@ -319,7 +325,13 @@ internal sealed class HarmonyUpdates : IDisposable
             generations += target.Generation;
             bytes += target.UpdateBytes;
         }
-        string line = $"DLL MOD phase={phase} ms={Environment.TickCount64 - _start} generated={_generated} generatedBytes={_generatedBytes} pending={_pending.Count} redirects={_redirects} updates={generations} deltaBytes={bytes} managedBytes={GC.GetTotalMemory(false)} footprintBytes={_footprint()} availableBytes={_available!()}";
+        if (phase is "pre-menu" or "models-ready" or "verified")
+        {
+            string summary = $"DLL MOD wrappers unresolved={_unresolved.Count} sceneSaved={_sceneSaved} rollbackOwners={_cancelledOwners.Count}";
+            _log(summary);
+            _boot?.Invoke(summary);
+        }
+        string line = $"DLL MOD phase={phase} ms={Environment.TickCount64 - _start} generated={_generated} generatedBytes={_generatedBytes} pending={_pending.Count + _sceneBatch.Count + _packets.Count} redirects={_redirects} updates={generations} deltaBytes={bytes} managedBytes={GC.GetTotalMemory(false)} footprintBytes={_footprint()} availableBytes={_available!()}";
         _log(line);
         _boot?.Invoke(line);
         if (phase == "verified")
@@ -334,6 +346,7 @@ internal sealed class HarmonyUpdates : IDisposable
     internal void Reclaim()
     {
         CheckThread();
+        FlushScenes();
         FlushPackets();
         // Desktop can reach this checkpoint before the first initializer.
         // Flush a partial run but leave unstarted sequences armed until ModelsReady.
@@ -372,6 +385,63 @@ internal sealed class HarmonyUpdates : IDisposable
                 throw new InvalidOperationException("Incomplete packet patch rollback. Disable the affected Mod.");
         }
         _log?.Invoke($"DLL MOD packet rollback verified owners={_cancelledOwners.Count}");
+    }
+
+    internal Dictionary<(Guid, string), string>? SceneRuns { get; set; }
+    private readonly Dictionary<MethodBase, MethodInfo> _sceneBatch = new();
+    private (string Owner, Type Container, string Next)? _expectedScene;
+    private MethodBase? _buildingScene;
+    private int _sceneSaved;
+    private readonly HashSet<int> _unresolved = new();
+
+    private void FlushScenes()
+    {
+        _expectedScene = null;
+        _buildingScene = null;
+        if (_sceneBatch.Count == 0) return;
+        try
+        {
+            var redirects = ResolvePointers(_sceneBatch.ToArray());
+            _targets[_game!].Redirect(redirects);
+            Progress(redirects.Length);
+            _sceneSaved += redirects.Length - 1;
+            _log?.Invoke($"DLL MOD batch scene methods={redirects.Length} updates=1");
+        }
+        catch (Exception ex) { Refusal ??= ex.GetType().Name; throw; }
+        finally { _sceneBatch.Clear(); }
+    }
+
+    // Only a linear sequence of single-owner, postfix-only scene registrations
+    // is eligible. Never combine factories, transpilers or multiple owners.
+    private void PrepareScene(MethodBase method, object patches)
+    {
+        if (SceneRuns == null || SceneRuns.Count == 0) return;
+        if (_buildingScene != null) FlushScenes();
+        if (_batches == 0 && !_ready && !_flushing && method.Module.Assembly == _game &&
+            method is MethodInfo { Name: "_Ready", IsStatic: false, IsGenericMethod: false } info &&
+            info.ReturnType == typeof(void) && info.GetParameters().Length == 0 &&
+            info.DeclaringType?.FullName is string name)
+        {
+            Array Read(string key) => (Array)patches.GetType().GetField(key)!.GetValue(patches)!;
+            var posts = Read("postfixes");
+            if (posts.Length == 1 && Read("prefixes").Length == 0 && Read("transpilers").Length == 0 &&
+                Read("innerprefixes").Length == 0 && Read("innerpostfixes").Length == 0 && Read("finalizers").Length == 0)
+            {
+                var patch = posts.GetValue(0)!;
+                if (patch.GetType().GetField("owner")?.GetValue(patch) is string owner &&
+                    patch.GetType().GetProperty("PatchMethod")?.GetValue(patch) is MethodInfo { DeclaringType: Type container } &&
+                    _portableAssemblies.Contains(container.Assembly))
+                {
+                    var original = Original(method).Method;
+                    if (_expectedScene != (owner, container, name) || _sceneBatch.ContainsKey(original)) FlushScenes();
+                    SceneRuns.TryGetValue((container.Module.ModuleVersionId, name), out var next);
+                    _expectedScene = !string.IsNullOrEmpty(next) ? (owner, container, next) : null;
+                    if (_expectedScene != null || _sceneBatch.Count != 0) _buildingScene = original;
+                    return;
+                }
+            }
+        }
+        FlushScenes();
     }
 
     private void PreparePacketGroup(MethodBase method, object patches)
@@ -426,7 +496,9 @@ internal sealed class HarmonyUpdates : IDisposable
             var redirects = ResolvePointers(_packets.ToArray());
             _targets[_game!].Redirect(redirects);
             Progress(redirects.Length);
-            _log?.Invoke($"DLL MOD packet methods={redirects.Length} updates=1");
+            string summary = $"DLL MOD packet methods={redirects.Length} updates=1";
+            _log?.Invoke(summary);
+            _boot?.Invoke(summary);
         }
         catch (Exception ex) { Refusal ??= ex.GetType().Name; throw; }
         finally { _packets.Clear(); _packetGroup = null; }
@@ -438,6 +510,7 @@ internal sealed class HarmonyUpdates : IDisposable
         // Refuse an unsupported specialization before Harmony publishes its
         // patch table or we submit any delta. A caller may handle that refusal.
         // An error after publication remains fatal, including a failed flush.
+        PrepareScene(method, patches);
         PreparePacketGroup(method, patches);
         if ((method.IsGenericMethod || method.DeclaringType?.IsGenericType == true) &&
             _targets.TryGetValue(method.Module.Assembly, out var updates))
@@ -523,7 +596,8 @@ internal sealed class HarmonyUpdates : IDisposable
             try { member = wrapper.Module.ResolveMember(token); }
             catch (Exception e) when (e is ArgumentException or TypeLoadException or MissingMemberException) { continue; }
             if (member?.Module.Assembly != _game) continue;
-            if (member is FieldInfo { IsFamily: true } or MethodBase { IsFamily: true })
+            if ((member is FieldInfo { IsFamily: true } or MethodBase { IsFamily: true }) &&
+                _unresolved.Add(member.MetadataToken))
                 _log?.Invoke($"DLL MOD protected reference module={member.Module.ModuleVersionId} token={member.MetadataToken:X8}");
         }
     }
@@ -560,6 +634,13 @@ internal sealed class HarmonyUpdates : IDisposable
                 throw new NotSupportedException("Generic replacement signature mismatch.");
         }
         var original = Original(method).Method;
+        if (_buildingScene == original)
+        {
+            _buildingScene = null;
+            _sceneBatch.Add(original, target);
+            if (_expectedScene == null || _sceneBatch.Count >= 16) FlushScenes();
+            return;
+        }
         if (_buildingPacket == original)
         {
             _packets.Add(original, target);
@@ -618,6 +699,7 @@ internal sealed class HarmonyUpdates : IDisposable
         CheckThread();
         if (start)
         {
+            FlushScenes();
             FlushPackets();
             if (_portable.Pending) FinishPortable();
             FinishLoop();
@@ -734,6 +816,8 @@ internal sealed class HarmonyUpdates : IDisposable
         _releaseSerializationFilter = null;
         _deferred.Clear();
         _packets.Clear();
+        _sceneBatch.Clear();
+        SceneRuns = null;
         _cancelledOwners.Clear();
     }
 }

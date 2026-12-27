@@ -329,7 +329,7 @@ test "$(cat editor)" = fixture
         self.assertIn('<_BundlerEnvironmentVariables Include="DOTNET_MODIFIABLE_ASSEMBLIES" Value="debug" Overwrite="true"', project)
         self.assertEqual(ET.fromstring(project).findtext(".//MetadataUpdaterSupport"), "true")
         self.assertEqual(plistlib.loads((ios / "Info.plist").read_bytes())["NSLocalNetworkUsageDescription"], joint.LOCAL_NETWORK)
-        for lib in joint.MOD_NETWORK:
+        for lib in joint.MOD_NETWORK + joint.MOD_XML:
             self.assertIn(f'TrimmerRootAssembly Include="{lib}"', project)
         self.assertIsNotNone(ET.fromstring(project).find(".//TrimmerRootAssembly[@Include='mscorlib']"))
         self.assertIsNotNone(ET.fromstring(project).find(".//TrimmerRootAssembly[@Include='System.ComponentModel.TypeConverter']"))
@@ -454,7 +454,7 @@ test "$(cat editor)" = fixture
                     UIFileSharingEnabled=True, LSSupportsOpeningDocumentsInPlace=True)
         if bundle == joint.MOD_LAB_BUNDLE:
             info["NSLocalNetworkUsageDescription"] = joint.LOCAL_NETWORK
-            for lib in joint.MOD_NETWORK:
+            for lib in joint.MOD_NETWORK + joint.MOD_XML:
                 if lib != missing:
                     (app / (lib + ".dll")).write_bytes(b"MZ network")
         (app / "Info.plist").write_bytes(plistlib.dumps(info))
@@ -521,6 +521,11 @@ test "$(cat editor)" = fixture
     def test_mod_lab_requires_websocket_client(self):
         with self.assertRaisesRegex(ValueError, "missing Mono runtime files: System.Net.WebSockets.Client"):
             joint.verify(self.work, self.package(missing="System.Net.WebSockets.Client"))
+
+    @patch.dict("os.environ", AIRSPIRE_DEVICE_FAMILY="modlab")
+    def test_mod_lab_requires_xml_implementation(self):
+        with self.assertRaisesRegex(ValueError, "missing Mono runtime files: System.Private.Xml.Linq"):
+            joint.verify(self.work, self.package(missing="System.Private.Xml.Linq"))
 
     def test_mod_lab_requires_config_converters(self):
         with patch.dict("os.environ", AIRSPIRE_DEVICE_FAMILY="modlab"):
