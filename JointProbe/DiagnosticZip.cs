@@ -8,6 +8,27 @@ using System.Text.RegularExpressions;
 
 internal static class DiagnosticZip
 {
+    // Return only bounded labels. Never put endpoints, room codes, player
+    // names or chat content from the mod into a diagnostic export.
+    internal static string? NetworkEvent(string line)
+    {
+        bool Has(string value) => line.Contains(value, StringComparison.OrdinalIgnoreCase);
+        if (!Has("sts2_lan_connect") && !Has("Sts2LanConnect.") && !Has("MegaCrit.Sts2.Core.Multiplayer.")) return null;
+        if (Has("wire_cache startup_complete")) return "wire-ready";
+        string phase = Has("server switch") ? "switch" : Has("join") ? "join" :
+            Has("create room") || Has("host lobby") ? "host" : Has("serializ") ? "wire" : "request";
+        string? reason = Has("App Transport Security") ? "ats" :
+            Has("TLS error") || Has("SSL connection") || Has("certificate") ? "tls" :
+            Has("timedout") || Has("timed out") || Has("timeoutException") ? "timeout" :
+            Has("chat protocol version") ? "chat-protocol" :
+            Has("version mismatch") || Has("versionmismatch") || Has("incompatible version") ? "version" :
+            Has("mod mismatch") || Has("modmismatch") ? "mods" :
+            Has("protocol_patch_conflict") || Has("wire patches incomplete") ? "protocol" :
+            Has("connection refused") ? "refused" :
+            Has("failed") || Has("exception:") || Has("rejected") || Has("disconnect") ? "other" : null;
+        return reason == null ? null : phase + "-" + reason;
+    }
+
     private const int TailBytes = 4 * 1024 * 1024;
     private sealed record Sample(long TimeMs, string Event, string Measurements);
     private static readonly (string Event, Regex Pattern, string Fields)[] BootPatterns = {
@@ -21,6 +42,9 @@ internal static class DiagnosticZip
         ("overlay", new(@"^OVERLAY (scenes|textures) (hit|miss) reason=.+ ms=([0-9]+)$"), "kind cache elapsedMs"),
         ("timing", new(@"^LAUNCH TIMING totalMs=([0-9]+) gameMs=([0-9]+)$"), "totalMs gameMs"),
         ("power", new(@"^POWER fps=([0-9]+) thermal=(-?[0-9]+)$"), "fps thermal"),
+        ("network", new(@"^LAN event=(wire-ready|(?:switch|join|host|wire|request)-(?:ats|tls|timeout|chat-protocol|version|mods|protocol|refused|other))$"), "event"),
+        ("release", new(@"^RELEASE source=(import|bundle) version=(v\d+\.\d+\.\d+) commit=([0-9a-f]{8})$"), "source version commit"),
+        ("menuPressure", new(@"^ROOM menu-demand available=(\d+)$"), "availableBytes"),
         ("runtime", new(@"^RUNTIME phase=(start|prepared|menu) version=([0-9]+\.[0-9]+\.[0-9]+) compiled=(True|False) updates=(True|False) mods=(\d+) ms=(\d+) managed=(\d+) footprint=(-?\d+) available=(-?\d+)$"),
             "phase version compiled updates mods elapsedMs managedBytes footprintBytes availableBytes"),
         ("startup", new(@"^STARTUP (locale|index-ready)$"), "phase"),
@@ -74,11 +98,11 @@ internal static class DiagnosticZip
             var message = line[(space + 1)..];
             foreach (var (name, pattern, fields) in BootPatterns)
             {
-                if (filter == 5 && name is not ("frames" or "room" or "collection" or "cards" or "sparks" or "scenePatch" or "map" or "interrupted")) continue;
+                if (filter == 5 && name is not ("menuPressure" or "frames" or "room" or "collection" or "cards" or "sparks" or "scenePatch" or "map" or "interrupted")) continue;
                 if (filter == 4 && name is not ("runtime" or "launch" or "timing" or "verify" or "mount" or "firstDraw" or "power")) continue;
                 if (filter == 1 && name is not ("overlay" or "mount" or "queue" or "queueIdle" or "warmBatch" or "warmCache")) continue;
-                if (filter == 2 && name is not ("runtime" or "harmony" or "mods" or "textures" or "restart" or "patchAccess" or "modPreflight" or "wrappers" or "packets")) continue;
-                if (filter == 3 && name is not ("failure" or "memoryWarning" or "patchAccess" or "turn" or "interrupted")) continue;
+                if (filter == 2 && name is not ("network" or "release" or "runtime" or "harmony" or "mods" or "textures" or "restart" or "patchAccess" or "modPreflight" or "wrappers" or "packets")) continue;
+                if (filter == 3 && name is not ("network" or "failure" or "memoryWarning" or "patchAccess" or "turn" or "interrupted")) continue;
                 var match = pattern.Match(message);
                 if (!match.Success) continue;
                 var text = new StringBuilder(stamp.ToLocalTime().ToString("MM-dd HH:mm:ss") + "  " + name);

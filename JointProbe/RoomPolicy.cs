@@ -10,6 +10,17 @@ internal sealed class RoomPolicy
     private long baseline;
     private ulong retryAt;
     private bool inTransition;
+    internal static bool TightStartup(int dllCount, long available) =>
+        dllCount >= 2 && available >= 0 && available < 256 * MiB;
+
+    internal bool AtMenu(ulong now, int dllCount, long available)
+    {
+        if (!TightStartup(dllCount, available) || now < retryAt) return false;
+        // Share a short cooldown with room transitions. Never force a second
+        // collection on the frame the user taps Continue.
+        retryAt = now + 10000;
+        return true;
+    }
 
     internal static bool TurnStopped(string line) =>
         line.Contains("turn loop died while its combat is in progress", StringComparison.Ordinal);
@@ -25,7 +36,7 @@ internal sealed class RoomPolicy
     }
 
     internal bool Observe(ulong now, long available, long heap, int collections,
-        bool entered, bool changing, bool safe)
+        bool entered, bool changing, bool safe, bool multiMod = false)
     {
         if (available >= 0)
         {
@@ -42,7 +53,7 @@ internal sealed class RoomPolicy
         if (!changing) inTransition = false;
         if (!changing || !safe || inTransition || now < retryAt) return false;
         bool growth = heap - baseline >= 28 * MiB;
-        if (Level < 3 && !growth && rooms < (Level >= 2 ? 2 : 4)) return false;
+        if (!(multiMod && Level >= 2) && Level < 3 && !growth && rooms < (Level >= 2 ? 2 : 4)) return false;
         inTransition = true;
         retryAt = now + (Level == 4 ? 10000UL : 30000UL);
         rooms = 0;

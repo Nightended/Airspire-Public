@@ -92,8 +92,18 @@ public partial class BootLogger : Logger
         catch (System.Exception) { }
     }
 
+    private int _networkLines;
+    private bool CaptureNetwork(string message)
+    {
+        string kind = DiagnosticZip.NetworkEvent(message);
+        if (kind == null) return false;
+        if (Interlocked.Increment(ref _networkLines) <= 128) Milestone("LAN event=" + kind);
+        return true;
+    }
+
     public override void _LogMessage(string message, bool error)
     {
+        if (CaptureNetwork(message) && !error && !message.Contains("[ERROR]")) return;
         if (message.Contains("Failed to save", System.StringComparison.OrdinalIgnoreCase))
             Interlocked.Exchange(ref _saveError,1);
         if (!error && message.StartsWith(TestQuitMarker,System.StringComparison.Ordinal) &&
@@ -168,6 +178,7 @@ public partial class BootLogger : Logger
         bool editorNotify, int errorType, Godot.Collections.Array<ScriptBacktrace> scriptBacktraces)
     {
         string detail = code + " " + rationale;
+        CaptureNetwork(detail);
         CheckTurn(detail);
         CheckRegistration(detail);
         CheckPatchAccess(detail);

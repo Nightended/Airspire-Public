@@ -106,6 +106,11 @@ internal static partial class CodeProbe
             scope.LoadFromAssemblyName(api.GetName()) != api || type.TypeInitializer != null ||
             type.GetCustomAttribute<ScriptPathAttribute>()?.Path != PortraitPath)
             throw new InvalidDataException("GAME IDENTITY");
+        if (interpreterBoot)
+        {
+            var launcher = (ManagedProbe)((SceneTree)Engine.GetMainLoop()).CurrentScene;
+            launcher.RestoreGameRelease(docs, game);
+        }
         log($"GAME shared API verified {game.FullName} mvid={game.ManifestModule.ModuleVersionId}");
 #if AIRSPIRE_HARMONY_PROOF
         dllModLaunch?.Install(scope, game, gameImage, log, fastModStartup);

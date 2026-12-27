@@ -78,8 +78,22 @@ internal static class InputTests
 
     private static void CheckRooms()
     {
+        if (DiagnosticZip.NetworkEvent("sts2_lan_connect server switch failed: App Transport Security") != "switch-ats" ||
+            DiagnosticZip.NetworkEvent("sts2_lan_connect server switch failed: net_http_request_timedout, 10") != "switch-timeout" ||
+            DiagnosticZip.NetworkEvent("sts2_lan_connect server switch failed: A TLS error") != "switch-tls" ||
+            DiagnosticZip.NetworkEvent("sts2_lan_connect server switch failed: chat protocol version 1") != "switch-chat-protocol" ||
+            DiagnosticZip.NetworkEvent("sts2_lan_connect join failed: version mismatch PRIVATE") != "join-version" ||
+            DiagnosticZip.NetworkEvent("other join failed: version mismatch") != null)
+            throw new Exception("LAN classification");
         var policy = new RoomPolicy();
         const long mb = RoomPolicy.MiB;
+        var multi = new RoomPolicy();
+        if (multi.AtMenu(0, 1, 100*mb) || multi.AtMenu(0, 3, -1) || multi.AtMenu(0, 3, 256*mb) ||
+            !multi.AtMenu(1, 3, 180*mb) || multi.Observe(100, 180*mb, 0, 0, false, true, true, true) ||
+            multi.Observe(11000, 180*mb, 0, 0, false, true, false, true) ||
+            !multi.Observe(11001, 180*mb, 0, 0, false, true, true, true) ||
+            multi.Observe(11002, 180*mb, 0, 0, false, true, true, true))
+            throw new Exception("Multi-mod cleanup outside safe transition or cooldown");
         var restart = new RoomPolicy();
         if (restart.AfterCleanup(1, -1) || restart.AfterCleanup(2, 100*mb) ||
             !restart.AfterCleanup(3, 99*mb) || restart.AfterCleanup(100, 30*mb) ||
@@ -504,7 +518,9 @@ internal static class InputTests
             stamp + "COMBAT stopped cause=card-material\n" +
             stamp + "COMBAT stopped cause=PRIVATE\n" +
             stamp + "COMBAT interrupted available=50000\n";
-        bootText += stamp + "RUNTIME phase=prepared version=9.0.15 compiled=False updates=True mods=3 ms=419 managed=12 footprint=34 available=56\n" +
+        bootText += stamp + "LAN event=join-version\n" + stamp + "LAN event=join-version PRIVATE\n" +
+            stamp + "RELEASE source=import version=v0.115.0 commit=5b7e59a8\n" +
+            stamp + "RUNTIME phase=prepared version=9.0.15 compiled=False updates=True mods=3 ms=419 managed=12 footprint=34 available=56\n" +
             stamp + "RUNTIME phase=prepared version=PRIVATE compiled=False updates=True mods=3 ms=419 managed=12 footprint=34 available=56\n" +
             stamp + "DLL MOD preflight xml=verified inferred=4 overrides=0\n" +
             stamp + "DLL MOD wrappers unresolved=0 sceneSaved=8 rollbackOwners=0\n" +
@@ -519,6 +535,8 @@ internal static class InputTests
             !DiagnosticZip.Preview(folder, 3).Contains("interrupted available=50000") ||
             !DiagnosticZip.Preview(folder, 2).Contains("wrappers unresolved=0 sceneSaved=8") ||
             !DiagnosticZip.Preview(folder, 2).Contains("patchAccess") ||
+            !DiagnosticZip.Preview(folder, 2).Contains("release source=import version=v0.115.0") ||
+            !DiagnosticZip.Preview(folder, 3).Contains("network event=join-version") ||
             !DiagnosticZip.Preview(folder, 2).Contains("runtime phase=prepared version=9.0.15") ||
             !DiagnosticZip.Preview(folder, 4).Contains("mods=3 elapsedMs=419") ||
             !DiagnosticZip.Preview(folder, 3).Contains("target=clone"))
@@ -755,6 +773,10 @@ internal static class InputTests
             File.Delete(profile);
             Reject("MISSING", Verify);
             Directory.CreateDirectory(Path.Combine(game, InputCheck.Data));
+            // A file replaced after the background check must fail before any
+            // game type lookup, even with the expected length.
+            File.WriteAllBytes(PathAt(0), new byte[149]);
+            Reject("Release metadata verification failed", () => InputCheck.RestoreRelease(docs, typeof(InputTests).Assembly));
             for (int i = 0; i < 3; i++)
             {
                 byte[] bytes = new byte[i == 2 ? 2097153 : 10 + i];

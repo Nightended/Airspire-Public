@@ -245,10 +245,11 @@ internal static partial class CodeProbe
             checkModels(false);
             if (limited && staging && !task.IsCompleted)
             {
-                if (parent.BootMemoryWarning)
+                if (parent.BootMemoryWarning || parent.TightModStartup)
                 {
                     staging = false;
-                    parent.BootTrace("ATLAS STAGE stopped on memory warning");
+                    stage = null;
+                    parent.BootTrace("ATLAS STAGE stopped on memory pressure");
                 }
                 else
                 {
@@ -319,7 +320,8 @@ internal static partial class CodeProbe
                 parent.CompleteUnlockAll();
             }
             if (!limited) log("PRELOAD unchanged: essential completion signal missing");
-            if (limited && interpreterBoot && parent.StagedPreload && !parent.BootMemoryWarning)
+            bool onDemand = interpreterBoot && parent.ReduceMenuPreload();
+            if (limited && interpreterBoot && parent.StagedPreload && !parent.BootMemoryWarning && !onDemand)
             {
                 if (trace!=null)
                 {
@@ -343,7 +345,11 @@ internal static partial class CodeProbe
                 parent.StopPreload = () => preload.SetValue(null,false);
                 parent.LogPreload($"PRELOAD run/act/room enabled ordinaryLimit={ordinaryLimit}");
             }
-            else parent.LogPreload($"PRELOAD policy enabled={preload.GetValue(null)} warning={parent.BootMemoryWarning}");
+            else
+            {
+                if (onDemand) preload.SetValue(null, false);
+                parent.LogPreload($"PRELOAD policy enabled={preload.GetValue(null)} warning={parent.BootMemoryWarning} demand={onDemand}");
+            }
             if (parent.BuiltinRestart)
                 BuiltinRestart.Attach(parent.GetTree(), game, parent.ChineseRestart, parent.RestartTrace);
             if (interpreterBoot)

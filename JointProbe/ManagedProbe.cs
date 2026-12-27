@@ -264,6 +264,9 @@ public partial class ManagedProbe : Control
     }
 
     // Also used by the desktop integration check after the same hash scan.
+    public void RestoreGameRelease(string docs, System.Reflection.Assembly game) =>
+        _bootLog.Milestone(InputCheck.RestoreRelease(docs, game));
+
     public void PrepareBoot(string docs, Node lab)
     {
         string path = Path.Combine(docs, "Airspire-Boot.txt");

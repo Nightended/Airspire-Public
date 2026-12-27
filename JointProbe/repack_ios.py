@@ -59,13 +59,25 @@ def read_public(artifact, work):
     return report, joint_report, (match[1], label)
 
 
-def write_ipa(source, candidate, app, additions, frameworks):
+def local_lan_info(raw):
+    info = plistlib.loads(raw)
+    require(info.get("CFBundleIdentifier") == joint.MOD_LAB_BUNDLE, "LAN test requires Mod Lab")
+    require("NSAppTransportSecurity" not in info, "unexpected existing transport policy")
+    # Discovery can return HTTP/IP endpoints outside the seed list. This is
+    # app-wide and only enabled explicitly on an unsigned local test copy.
+    info["NSAppTransportSecurity"] = {"NSAllowsArbitraryLoads": True}
+    return plistlib.dumps(info, sort_keys=False)
+
+
+def write_ipa(source, candidate, app, additions, frameworks, lan_test=False):
     original = source.namelist()
     require(len(original) == len(set(original)), "duplicate public IPA member")
     require(not set(original).intersection(app + name for name in additions), "native plugin already present")
     with zipfile.ZipFile(candidate, "x", compression=zipfile.ZIP_STORED, allowZip64=False) as merged:
         for member in source.infolist():
             data = source.read(member)
+            if lan_test and member.filename == app + "Info.plist":
+                data = local_lan_info(data)
             if member.filename == app + "iOS.pck":
                 data = native_lab.early_fmod(data)
             merged.writestr(copy(member), data, compress_type=zipfile.ZIP_STORED)
@@ -76,7 +88,7 @@ def write_ipa(source, candidate, app, additions, frameworks):
             merged.writestr(member, data)
 
 
-def repack(artifact_path, donor_path, output, artifact_sha, donor_sha, expected_ipa_sha=None):
+def repack(artifact_path, donor_path, output, artifact_sha, donor_sha, expected_ipa_sha=None, *, lan_test=False):
     output = output.parent.resolve(strict=True) / output.name
     require(not output.exists(), "output directory already exists")
     with (artifact_path.open("rb") as artifact_file, donor_path.open("rb") as donor_file,
@@ -121,13 +133,14 @@ def repack(artifact_path, donor_path, output, artifact_sha, donor_sha, expected_
             fixture.parent.mkdir(parents=True)
             fixture.write_bytes(pair)
             with zipfile.ZipFile(work / "AirspireLab.ipa") as source:
-                info_path.write_bytes(source.read(app + "Info.plist"))
+                raw = source.read(app + "Info.plist")
+                info_path.write_bytes(local_lan_info(raw) if lan_test else raw)
                 bindings = source.read(app + joint.SDK)
                 require(sha(bindings) == joint_report["godotsharp_sha256"].lower() and bindings == donor.read(app + joint.SDK),
                         "public probe and native donor Godot bindings differ")
                 (work / joint.SDK).write_bytes(bindings)
                 (work / "MonoEntry").write_bytes(source.read(app + joint.AOT))
-                write_ipa(source, candidate, app, additions, frameworks)
+                write_ipa(source, candidate, app, additions, frameworks, lan_test)
 
             joint_check = joint.verify(work, candidate, build_identity=identity, native_pack=native_pack, device_family=target)
             device_check = ipa.inspect_ipa(candidate, info_path, fixture)
@@ -148,6 +161,7 @@ def repack(artifact_path, donor_path, output, artifact_sha, donor_sha, expected_
                 (notices / name).write_bytes(additions[name])
             (delivery / "SHA256SUMS").write_text(f"{result_sha}  {candidate.name}\n{joint_check['lab_sha256'].lower()}  {joint.NAME}\n", encoding="ascii")
             (delivery / "local-verification.json").write_text(json.dumps({
+                "local_lan_test": lan_test,
                 "public_artifact_sha256": artifact_sha,
                 "public_ipa_sha256": report["ipa_sha256"],
                 "donor_ipa_sha256": donor_sha,
@@ -174,9 +188,10 @@ def main():
     parser.add_argument("--artifact-sha256", required=True, type=checksum)
     parser.add_argument("--donor-sha256", required=True, type=checksum)
     parser.add_argument("--expected-ipa-sha256", type=checksum)
+    parser.add_argument("--lan-test", action="store_true", help="Mod Lab only: allow HTTP app-wide on this local test copy")
     args = parser.parse_args()
     try:
-        label, digest = repack(args.artifact, args.donor, args.output, args.artifact_sha256, args.donor_sha256, args.expected_ipa_sha256)
+        label, digest = repack(args.artifact, args.donor, args.output, args.artifact_sha256, args.donor_sha256, args.expected_ipa_sha256, lan_test=args.lan_test)
     except (OSError, ValueError, KeyError, plistlib.InvalidFileException, zipfile.BadZipFile) as exc:
         parser.exit(1, f"Repack failed: {exc}\n")
     print(label)

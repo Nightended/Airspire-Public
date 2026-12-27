@@ -27,6 +27,20 @@ public partial class ManagedProbe
         catch (Exception e) { _bootLog.Play("VFX fallback " + e.GetType().Name); }
     }
 
+    private int DllCount => PortableSelection.Length + (BaseLibSelected ? 1 : 0) + (DllModPairSelected ? 1 : 0);
+    public bool TightModStartup => _displayOptions.RoomMemory && DllCount >= 2 &&
+        RoomPolicy.TightStartup(DllCount, BootAvailable());
+
+    public bool ReduceMenuPreload()
+    {
+        if (!_displayOptions.RoomMemory || DllCount < 2) return false;
+        long available = BootAvailable();
+        if (!RoomPolicy.TightStartup(DllCount, available)) return false;
+        _bootLog.Milestone($"ROOM menu-demand available={available}");
+        if (_roomPolicy.AtMenu(Time.GetTicksMsec(), DllCount, available)) RequestRoomCollection();
+        return true;
+    }
+
     public bool TrackRooms => !_roomFailed && !_suspended &&
         (_displayOptions.RoomMemory || _displayOptions.RecordFrames || _displayOptions.SparkPool);
 
@@ -65,7 +79,7 @@ public partial class ManagedProbe
         }
         int previous = _roomPolicy.Level;
         bool collect = _roomPolicy.Observe(now, BootAvailable(), GC.GetTotalMemory(false),
-            GC.CollectionCount(GC.MaxGeneration), entered, changing, safe);
+            GC.CollectionCount(GC.MaxGeneration), entered, changing, safe, DllCount >= 2);
         if (entered || previous != _roomPolicy.Level || (changing && !_changing))
         {
             _combatResources?.Pressure(_roomPolicy.Level);

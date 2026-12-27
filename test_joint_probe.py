@@ -28,6 +28,17 @@ def framework(link=False):
 
 
 class JointTest(unittest.TestCase):
+    def test_local_lan_requires_explicit_mod_lab_copy(self):
+        from JointProbe.repack_ios import local_lan_info
+        info = {"CFBundleIdentifier": joint.MOD_LAB_BUNDLE, "CFBundleVersion": "38.1"}
+        patched = plistlib.loads(local_lan_info(plistlib.dumps(info)))
+        self.assertEqual(patched.pop("NSAppTransportSecurity"), {"NSAllowsArbitraryLoads": True})
+        self.assertEqual(patched, info)
+        for bad in (dict(info, CFBundleIdentifier=joint.UNIVERSAL_BUNDLE),
+                    dict(info, NSAppTransportSecurity={})):
+            with self.assertRaises(ValueError):
+                local_lan_info(plistlib.dumps(bad))
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

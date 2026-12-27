@@ -27,6 +27,51 @@ internal static class InputCheck
 
     internal static IEnumerator<string> Start(string documents) => Scan(documents, Windows).GetEnumerator();
 
+    // The desktop game searches next to its executable. iOS keeps the verified
+    // input under Documents/Game, outside the immutable application bundle.
+    internal static string RestoreRelease(string documents, System.Reflection.Assembly game)
+    {
+        string root = Path.Combine(documents, ActiveFolder);
+        var (size, digest) = Windows[0];
+        InspectFile(root, Names[0], size);
+        byte[] bytes = File.ReadAllBytes(Path.Combine(root, Names[0]));
+        if (bytes.Length != size || !Convert.ToHexString(SHA256.HashData(bytes)).Equals(digest, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Release metadata verification failed.");
+        using var doc = System.Text.Json.JsonDocument.Parse(bytes);
+        var json = doc.RootElement;
+        string version = json.GetProperty("version").GetString()!;
+        string commit = json.GetProperty("commit").GetString()!;
+        const string ns = "MegaCrit.Sts2.Core.Debug.";
+        var manager = game.GetType(ns + "ReleaseInfoManager", true)!;
+        var instance = manager.GetProperty("Instance")!.GetValue(null)!;
+        var release = manager.GetProperty("ReleaseInfo")!;
+        var semver = manager.GetProperty("SemVer")!;
+        var current = release.GetValue(instance);
+        const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        if (current == null)
+        {
+            object value = Activator.CreateInstance(release.PropertyType)!;
+            void Set(string key, object item) => release.PropertyType.GetProperty(key)!.SetValue(value, item);
+            Set("Version", version);
+            Set("Commit", commit);
+            Set("Branch", json.GetProperty("branch").GetString()!);
+            Set("Date", json.GetProperty("date").GetDateTime());
+            Set("MainAssemblyHash", json.GetProperty("main_assembly_hash").GetInt32());
+            object?[] args = { version, null };
+            if (semver.PropertyType.GetMethod("TryFromString")!.Invoke(null, args) is not true || args[1] == null)
+                throw new InvalidDataException("Invalid game semantic version.");
+            manager.GetField("<SemVer>k__BackingField", fields)!.SetValue(instance, args[1]);
+            manager.GetField("<ReleaseInfo>k__BackingField", fields)!.SetValue(instance, value);
+        }
+        var loaded = release.GetValue(instance);
+        if (semver.GetValue(instance) == null || loaded == null ||
+            !Equals(release.PropertyType.GetProperty("Version")!.GetValue(loaded), version) ||
+            !Equals(release.PropertyType.GetProperty("Commit")!.GetValue(loaded), commit) ||
+            !Equals(release.PropertyType.GetProperty("MainAssemblyHash")!.GetValue(loaded), json.GetProperty("main_assembly_hash").GetInt32()))
+            throw new InvalidDataException("Game release metadata mismatch.");
+        return $"RELEASE source={(current == null ? "import" : "bundle")} version={version} commit={commit}";
+    }
+
     internal static FileStream OpenPinnedGameAssembly(string documents)
     {
         string root = Path.Combine(documents, ActiveFolder);
