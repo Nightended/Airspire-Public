@@ -1,6 +1,15 @@
 using System.Security.Cryptography;
 using Mono.Cecil;
+using Mono.Cecil.Cil;
+using Mono.Cecil.Rocks;
 using STS2Mobile.Tools.Mono;
+
+if (args is ["--weave-startup", var original, var prepared, .. var references])
+{
+    try { WeaveStartup(original, prepared, references); }
+    catch (Exception ex) { Console.Error.WriteLine(ex.Message); Environment.ExitCode = 1; }
+    return;
+}
 
 if (args is ["--harmony-update", var harmony, var rewritten])
 {
@@ -61,4 +70,127 @@ static void PrepareQuickRestart(string input, string destination)
     using var outputFile = new FileStream(destination, FileMode.CreateNew, FileAccess.Write);
     packed.CopyTo(outputFile);
     Console.WriteLine("Prepared QuickRestart.dll as AnyCPU; runtime execution remains unverified.");
+}
+
+// Offline prototype. Never load the input into the tool. Insert paired
+// notifications, not a replacement for the framework's target selection.
+static void WeaveStartup(string input, string output, string[] references)
+{
+    using var resolver = new DefaultAssemblyResolver();
+    resolver.AddSearchDirectory(Path.GetDirectoryName(Path.GetFullPath(input))!);
+    foreach (string folder in references) resolver.AddSearchDirectory(folder);
+    using var module = ModuleDefinition.ReadModule(input, new ReaderParameters { AssemblyResolver = resolver });
+    bool fixture = module.Assembly.Name.Name == "AirspireHarmonyFixture";
+    if (!fixture)
+        Pin(input, "24fe43ecb7abf84a9cdab7292e5db064531c68da7daeddc7aca8c3e91bd68da8");
+    if (module.Assembly.Name.HasPublicKey || module.GetType("Airspire.StartupHooks") != null)
+        throw new InvalidDataException("Unsupported or already woven image.");
+    var types = module.TypeSystem;
+    var hooks = new TypeDefinition("Airspire", "StartupHooks",
+        TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed, types.Object);
+    module.Types.Add(hooks);
+    var action = new TypeReference("System", "Action`2", module, types.CoreLibrary);
+    action.GenericParameters.Add(new GenericParameter(action));
+    action.GenericParameters.Add(new GenericParameter(action));
+    var signal = new FieldDefinition("Signal", FieldAttributes.Public | FieldAttributes.Static,
+        action.MakeGenericInstanceType(types.String, types.Boolean));
+    hooks.Fields.Add(signal);
+    var invoke = new MethodReference("Invoke", types.Void, signal.FieldType) { HasThis = true };
+    foreach (var arg in action.GenericParameters) invoke.Parameters.Add(new ParameterDefinition(arg));
+    void Wrap(MethodDefinition method, string? label)
+    {
+        var body = method.Body;
+        if (body.ExceptionHandlers.Any(e => e.HandlerEnd == null || e.TryEnd == null) ||
+            body.Instructions.Any(i => i.OpCode == OpCodes.Tail))
+            throw new InvalidDataException(method.FullName);
+        body.SimplifyMacros();
+        var il = body.GetILProcessor();
+        var start = body.Instructions.First();
+        var done = il.Create(OpCodes.Nop);
+        VariableDefinition? result = null;
+        if (method.ReturnType.MetadataType != MetadataType.Void)
+        {
+            result = new VariableDefinition(method.ReturnType);
+            body.Variables.Add(result);
+        }
+        foreach (var ret in body.Instructions.Where(i => i.OpCode == OpCodes.Ret).ToArray())
+        {
+            ret.OpCode = result == null ? OpCodes.Nop : OpCodes.Stloc;
+            ret.Operand = result;
+            il.InsertAfter(ret, il.Create(OpCodes.Leave, done));
+        }
+        Instruction Name() => label == null ? il.Create(OpCodes.Ldarg_0) : il.Create(OpCodes.Ldstr, label);
+        foreach (var i in new[] { il.Create(OpCodes.Ldsfld, signal), Name(), il.Create(OpCodes.Ldc_I4_1),
+            il.Create(OpCodes.Callvirt, invoke) }) il.InsertBefore(start, i);
+        var end = il.Create(OpCodes.Ldsfld, signal);
+        il.Append(end);
+        il.Append(Name());
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Callvirt, invoke);
+        il.Emit(OpCodes.Endfinally);
+        il.Append(done);
+        if (result != null) il.Emit(OpCodes.Ldloc, result);
+        il.Emit(OpCodes.Ret);
+        body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Finally) {
+            TryStart = start, TryEnd = end, HandlerStart = end, HandlerEnd = done
+        });
+        body.OptimizeMacros();
+    }
+    if (fixture)
+    {
+        Wrap(module.GetType("DirectLoop").Methods.Single(m => m.Name == "Run"), "direct");
+        // Differential experiment only. A static patch has no Harmony owner
+        // or unpatch history, so never apply this path to game binaries.
+        var scope = module.GetType("Scope");
+        var prefix = scope.Methods.Single(m => m.Name == "Prefix");
+        // Straight-line success path only. Exception semantics stay dynamic.
+        var onSuccess = scope.Methods.Single(m => m.Name == "Finalizer");
+        var targets = module.GetType("StaticTargets").Methods.Where(m => m.Name.StartsWith("M")).ToArray();
+        if (targets.Length == 0) throw new InvalidDataException("Missing static controls");
+        foreach (var target in targets)
+        {
+            var body = target.Body;
+            if (!target.IsStatic || target.Parameters.Count != 1 ||
+                target.Parameters[0].ParameterType.MetadataType != MetadataType.Int32 ||
+                target.ReturnType.MetadataType != MetadataType.Int32 || body.HasExceptionHandlers ||
+                body.Instructions.Any(i => i.OpCode.FlowControl is FlowControl.Branch or FlowControl.Cond_Branch) ||
+                body.Instructions.Count(i => i.OpCode == OpCodes.Ret) != 1)
+                throw new InvalidDataException(target.FullName);
+            var il = body.GetILProcessor();
+            var first = body.Instructions.First();
+            var ret = body.Instructions.Single(i => i.OpCode == OpCodes.Ret);
+            var result = new VariableDefinition(types.Int32);
+            body.Variables.Add(result);
+            il.InsertBefore(first, il.Create(OpCodes.Ldarga, target.Parameters[0]));
+            il.InsertBefore(first, il.Create(OpCodes.Call, prefix));
+            il.InsertBefore(ret, il.Create(OpCodes.Stloc, result));
+            il.InsertBefore(ret, il.Create(OpCodes.Ldloca, result));
+            il.InsertBefore(ret, il.Create(OpCodes.Call, onSuccess));
+            il.InsertBefore(ret, il.Create(OpCodes.Ldloc, result));
+        }
+    }
+    else
+    {
+        var patcher = module.GetType("STS2RitsuLib.Patching.Core.ModPatcher");
+        foreach (var name in new[] { "ApplyStaticPatchGroups", "ApplyDynamicPatchGroups" })
+            Wrap(patcher.Methods.Single(m => m.Name == name), "direct");
+        var audit = module.GetType("STS2RitsuLib.Diagnostics.RitsuLibStartupAudit");
+        foreach (var m in audit.Methods.Where(m => m.Name == "Measure" && m.IsStatic &&
+            m.Parameters.Count == 2 && m.Parameters[0].ParameterType.MetadataType == MetadataType.String))
+            Wrap(m, null);
+        // The host owns the patched 0Harmony image. Skip only optional
+        // attempts to patch the bridge itself, never the gameplay patches.
+        foreach (string name in new[] { "HarmonyRuntimeCompat", "HarmonyPatchAllTypeLoadGuard",
+            "HarmonyGenericPatchCompat", "HarmonyInitSetterCompat" })
+        {
+            var owner = module.GetType("STS2RitsuLib.Patching.Compat." + name);
+            var m = owner.Methods.Single(m => m.Name == (name is "HarmonyGenericPatchCompat" or
+                "HarmonyInitSetterCompat" ? "EnsureInstalled" : "Install"));
+            if (!m.IsStatic || m.ReturnType.MetadataType != MetadataType.Void) throw new InvalidDataException(name);
+            m.Body = new MethodBody(m);
+            m.Body.GetILProcessor().Emit(OpCodes.Ret);
+        }
+    }
+    using var file = new FileStream(output, FileMode.CreateNew, FileAccess.Write);
+    module.Write(file, new WriterParameters { Timestamp = 0 });
 }

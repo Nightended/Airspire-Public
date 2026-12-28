@@ -54,6 +54,7 @@ internal sealed class HarmonyUpdates : IDisposable
     private bool DeferProcessor(object processor)
     {
         if (_sceneBatch.Count != 0) { CheckThread(); FlushScenes(); }
+        if (_directLoop != null) { CheckThread(); _directLoop = null; }
         if (_sceneReady || (_ready && _flushing) || _portableAssemblies.Count == 0 || ReferenceEquals(_replaying, processor)) return false;
         try
         {
@@ -202,6 +203,7 @@ internal sealed class HarmonyUpdates : IDisposable
     {
         CheckThread();
         if (_ready) return;
+        if (_directDepth != 0) throw new InvalidOperationException("Open startup loop at model boundary.");
         FlushScenes();
         SceneRuns = null;
         _bulkAllowed.Clear();
@@ -330,7 +332,7 @@ internal sealed class HarmonyUpdates : IDisposable
         stream.Position = 0;
         _generatedBytes += stream.Length;
         _generated++;
-        if (_generated % (_generated <= 128 ? 16 : 64) == 0) Trace("generating");
+        if (_generated is 1 or 4 or 8 || _generated % (_generated <= 128 ? 16 : 64) == 0) Trace("generating");
         return _scope.LoadFromStream(stream);
     }
 
@@ -363,7 +365,7 @@ internal sealed class HarmonyUpdates : IDisposable
         if (phase == "registered") _initialFootprint = footprint;
         _peakFootprint = Math.Max(_peakFootprint, footprint);
         if (available >= 0) _minAvailable = Math.Min(_minAvailable, available);
-        string line = $"DLL MOD phase={phase} ms={Environment.TickCount64 - _start} generated={_generated} generatedBytes={_generatedBytes} pending={_pending.Count + _sceneBatch.Count + _packets.Count} redirects={_redirects} updates={generations} deltaBytes={bytes} managedBytes={GC.GetTotalMemory(false)} footprintBytes={footprint} availableBytes={available} updatesSince={generations - _lastGeneration} deltaSince={bytes - _lastDelta} footprintGrowth={footprint - _initialFootprint} peakBytes={_peakFootprint} minAvailableBytes={(_minAvailable == long.MaxValue ? -1 : _minAvailable)} bulkSaved={_bulkSaved}";
+        string line = $"DLL MOD phase={phase} ms={Environment.TickCount64 - _start} generated={_generated} generatedBytes={_generatedBytes} pending={_pending.Count + _sceneBatch.Count + _packets.Count} redirects={_redirects} updates={generations} deltaBytes={bytes} managedBytes={GC.GetTotalMemory(false)} allocatedBytes={GC.GetTotalAllocatedBytes(false)} majorGC={GC.CollectionCount(GC.MaxGeneration)} footprintBytes={footprint} availableBytes={available} updatesSince={generations - _lastGeneration} deltaSince={bytes - _lastDelta} footprintGrowth={footprint - _initialFootprint} peakBytes={_peakFootprint} minAvailableBytes={(_minAvailable == long.MaxValue ? -1 : _minAvailable)} bulkSaved={_bulkSaved} directSaved={_directSaved} directFallback={_directFallback}";
         _lastGeneration = generations;
         _lastDelta = bytes;
         _log(line);
@@ -430,6 +432,46 @@ internal sealed class HarmonyUpdates : IDisposable
 
     private readonly Dictionary<Assembly, bool> _bulkAllowed = new();
     private Type? _bulkClass;
+    private Type? _directLoop;
+    private int _directDepth, _directSaved, _directFallback;
+    private bool _directBatch;
+    private int _stageCount;
+
+    // A caller may opt in only around a verified synchronous loop. Ordinary
+    // Harmony.Patch must remain visible immediately after it returns.
+    internal Action<string, bool> StartupObserver(Type marker)
+    {
+        return (phase, entering) =>
+        {
+            // Background audit events must neither inspect the engine nor
+            // mutate the registration scope owned by the startup thread.
+            if (Environment.CurrentManagedThreadId != _thread || _ready || _sceneReady ||
+                !_bulkAllowed.ContainsKey(marker.Assembly)) return;
+            if (phase != "direct")
+            {
+                if (++_stageCount <= 80 && phase is { Length: > 0 and <= 64 } &&
+                    phase.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
+                    Trace((entering ? "init-start-" : "init-end-") + phase);
+                return;
+            }
+            FlushScenes();
+            FlushPackets();
+            if (entering)
+            {
+                _directDepth++;
+                _directLoop = _directDepth == 1 && !_flushing && !_combine && _batches == 0 &&
+                    _pending.Count == 0 && !_portable.Pending ? marker : null;
+                if (_directDepth == 1) Trace("direct-start");
+            }
+            else
+            {
+                _directLoop = null;
+                if (_directDepth <= 0) throw new InvalidOperationException("Unbalanced direct loop");
+                if (--_directDepth == 0) Trace("direct-end");
+            }
+        };
+    }
+
     private (string Owner, Type Container)? _bulkScope;
     private int _bulkSaved, _bulkGroups, _bulkFallback, _maxGroup, _lastBulkSample;
     internal void EnableBulk(Assembly assembly, bool auditedPrepare = false) =>
@@ -443,6 +485,7 @@ internal sealed class HarmonyUpdates : IDisposable
         if (_bulkAllowed.Count == 0) return;
         CheckThread();
         _bulkClass = null;
+        _directLoop = null;
         if (_bulkScope != null) FlushScenes();
         if (processor == null || unpatch || _ready || _flushing || _startupGroups ||
             _portable.Pending || _pending.Count != 0 || _combine) return;
@@ -456,7 +499,7 @@ internal sealed class HarmonyUpdates : IDisposable
         _bulkClass = type;
     }
 
-    private bool PrepareBulk(MethodBase method, object patches, Type container)
+    private bool PrepareBulk(MethodBase method, object patches, Type container, bool direct = false)
     {
         if (method.Module.Assembly != _game || method is not MethodInfo { IsGenericMethod: false } ||
             method.DeclaringType?.IsGenericType != false || _afterModels.Contains(method)) return false;
@@ -471,7 +514,8 @@ internal sealed class HarmonyUpdates : IDisposable
             var patch = list.GetValue(0)!;
             if (patch.GetType().GetField("owner")?.GetValue(patch) is not string id ||
                 patch.GetType().GetProperty("PatchMethod")?.GetValue(patch) is not MethodInfo hook ||
-                hook.DeclaringType != container || !hook.IsStatic || hook.ContainsGenericParameters ||
+                (direct ? hook.DeclaringType?.Assembly != container.Assembly : hook.DeclaringType != container) ||
+                !hook.IsStatic || hook.ContainsGenericParameters ||
                 typeof(MethodBase).IsAssignableFrom(hook.ReturnType)) return false;
             owner ??= id;
             return id == owner;
@@ -479,7 +523,13 @@ internal sealed class HarmonyUpdates : IDisposable
         if (!Accept(Read("prefixes")) || !Accept(Read("postfixes")) ||
             !Accept(Read("finalizers")) || owner == null) return false;
         var original = Original(method).Method;
-        if (_bulkScope != (owner, container) || _sceneBatch.ContainsKey(original)) FlushScenes();
+        if (_sceneBatch.ContainsKey(original))
+        {
+            FlushScenes();
+            if (direct) return false;
+        }
+        if (_bulkScope != (owner, container)) FlushScenes();
+        _directBatch = direct;
         _bulkScope = (owner, container);
         _buildingScene = original;
         return true;
@@ -488,6 +538,8 @@ internal sealed class HarmonyUpdates : IDisposable
     private void FlushScenes()
     {
         var bulk = _bulkScope;
+        bool direct = _directBatch;
+        _directBatch = false;
         _bulkScope = null;
         _expectedScene = null;
         _buildingScene = null;
@@ -501,6 +553,7 @@ internal sealed class HarmonyUpdates : IDisposable
             if (bulk is { } group)
             {
                 _bulkGroups++;
+                if (direct) _directSaved += redirects.Length - 1;
                 _bulkSaved += redirects.Length - 1;
                 _maxGroup = Math.Max(_maxGroup, redirects.Length);
                 if (_bulkSaved - _lastBulkSample >= 48)
@@ -508,7 +561,7 @@ internal sealed class HarmonyUpdates : IDisposable
                     _lastBulkSample = _bulkSaved;
                     Trace("bulk-commit");
                 }
-                _log?.Invoke($"DLL MOD batch bulk mod={group.Container.Assembly.GetName().Name} class={group.Container.Name} methods={redirects.Length} updates=1");
+                _log?.Invoke($"DLL MOD batch bulk mod={group.Container.Assembly.GetName().Name} class={group.Container.Name} direct={direct} methods={redirects.Length} updates=1");
             }
             else
             {
@@ -525,6 +578,13 @@ internal sealed class HarmonyUpdates : IDisposable
     private void PrepareScene(MethodBase method, object patches)
     {
         if (_buildingScene != null) FlushScenes();
+        if (_directLoop != null)
+        {
+            if (_batches == 0 && PrepareBulk(method, patches, _directLoop, true)) return;
+            _directFallback++;
+            if (_bulkScope != null) FlushScenes();
+            return;
+        }
         if (_bulkClass != null)
         {
             if (PrepareBulk(method, patches, _bulkClass)) return;

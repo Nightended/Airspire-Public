@@ -34,6 +34,7 @@ internal sealed class DllModLaunch
     }
     private Assembly? _harmony;
     private Type? _ritsuFramework;
+    private FieldInfo? _startupSignal;
     private int ExpectedQuick => _modules.Any(m => m.Id == "QuickRestart") ? 4 : 0;
     private bool HasBase => _modules[0].Id == "BaseLib";
     private int ExpectedBase => HasBase ? 315 : 0;
@@ -61,7 +62,7 @@ internal sealed class DllModLaunch
         else { File.Delete(ProofFile); RecordGenericProof(false); }
     }
 
-    internal static DllModLaunch Prepare(string docs, Dictionary<string, byte[]> images, Action<string> log, bool includeQuickRestart, bool baseLib, string[] extra)
+    internal static DllModLaunch Prepare(string docs, Dictionary<string, byte[]> images, Action<string> log, bool includeQuickRestart, bool baseLib, string[] extra, bool fastStartup = true)
     {
         if (!Host.ModLabEnabled || !MetadataUpdater.IsSupported || System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled ||
             !File.Exists(ProofFile) || File.ReadAllText(ProofFile) != ProofIdentity)
@@ -97,6 +98,28 @@ internal sealed class DllModLaunch
         var runs = new Dictionary<(Guid, string), string>();
         var access = PatchGame(images["sts2"], includeQuickRestart, baseLib, extra.Length != 0, modules, log, runs);
         log("DLL MOD prepared " + string.Join(",", modules.Select(m => m.Id)));
+        // Only the working copy is substituted. Preserve original package
+        // validation, access inference, library identity and save directories.
+        string companion = Path.Combine(docs, "Airspire-Ritsu.bin");
+        int ri = Array.FindIndex(modules, m => m.Id == "STS2-RitsuLib");
+        if (ri >= 0 && fastStartup && modules.All(m => m.Rule == "auto"))
+        {
+            if (File.Exists(companion))
+            {
+                try
+                {
+                    byte[] image = CodeProbe.Read(companion, 7600128,
+                        "0C3FAF31FBD70C7B4915A540B969C980D0EA5895980F83285BC9A8CDBD7D6698");
+                    modules[ri] = modules[ri] with { Image = image };
+                    log("DLL MOD RitsuLib woven startup, host owns Harmony compatibility");
+                }
+                catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+                {
+                    log("DLL MOD RitsuLib invalid companion, using original runtime " + ex.GetType().Name);
+                }
+            }
+            else log("DLL MOD RitsuLib original runtime, no local startup companion");
+        }
         var launch = Stage(modules, root);
         launch._sceneRuns = runs;
         launch._access = access;
@@ -659,6 +682,11 @@ internal sealed class DllModLaunch
                 if (_modules[i].Id is not ("BaseLib" or "QuickRestart"))
                     _updates.EnableBulk(assemblies[i], _modules[i].Id == "CombatStats" &&
                         DllModAudit.IsCombatStats(_modules[i].Image));
+        if (_ritsuFramework?.Assembly.GetType("Airspire.StartupHooks") is Type hooks)
+        {
+            _startupSignal = hooks.GetField("Signal", Static) ?? throw new MissingFieldException("StartupHooks.Signal");
+            _startupSignal.SetValue(null, _updates.StartupObserver(hooks));
+        }
         if (fastStartup && _sceneRuns != null) _updates.SceneRuns = _sceneRuns;
         _expectSettings = known && extras.Any(m => m.Id == "BonModConfig");
         _expectClone = known && extras.Any(m => m.Id == "FreeLoadout");
@@ -747,6 +775,9 @@ internal sealed class DllModLaunch
     {
         FinishSavedScan(log);
         _updates!.ModelsReady();
+        // Calls after registration stay synchronous, including worker threads.
+        _startupSignal?.SetValue(null, (Action<string, bool>)((_, _) => { }));
+        _startupSignal = null;
     }
 
     internal Func<string>? MeasureScenes() => _updates?.MeasureScenes();

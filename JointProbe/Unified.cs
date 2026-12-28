@@ -101,7 +101,7 @@ internal static partial class CodeProbe
         files.Remove(Api);
 #if AIRSPIRE_HARMONY_PROOF
         var gameImage = files[Game];
-        if (loadDllPair && interpreterBoot) dllModLaunch = DllModLaunch.Prepare(docs, files, log, includeQuickRestart, baseLib, extra ?? Array.Empty<string>());
+        if (loadDllPair && interpreterBoot) dllModLaunch = DllModLaunch.Prepare(docs, files, log, includeQuickRestart, baseLib, extra ?? Array.Empty<string>(), fastModStartup);
         else if (loadDllPair) throw new InvalidDataException("DLL Mod runtime requires the iOS Mod Lab.");
 #else
         if (loadDllPair) throw new InvalidDataException("DLL Mod runtime requires the iOS Mod Lab.");

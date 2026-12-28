@@ -1557,7 +1557,7 @@ public partial class ManagedProbe : Control
 
     public override void _Input(InputEvent input)
     {
-        if (!_governorActive && !_constrained && !(_displayOptions.RoomMemory && DllCount >= 2)) return;
+        if (!_governorActive && !_constrained && !(_displayOptions.RoomMemory && GuardModMemory)) return;
         if (input is InputEventScreenTouch touch) _touchCount = Math.Max(0, _touchCount + (touch.Pressed ? 1 : -1));
         _lastInteraction = Time.GetTicksMsec();
     }

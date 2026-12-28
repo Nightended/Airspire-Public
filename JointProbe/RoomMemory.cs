@@ -132,7 +132,7 @@ public partial class ManagedProbe
         {
             _bootLog.Play($"ROOM management={_displayOptions.RoomMemory} extraAstc={_displayOptions.ExtraAstc} sparks={sparks}");
             _combatResources = new CombatResources(GetTree(), game, sparks, _displayOptions.RoomMemory, _bootLog.Play);
-            if (_displayOptions.RoomMemory && DllCount >= 2)
+            if (_displayOptions.RoomMemory && GuardModMemory)
             {
                 WatchEntry(game);
                 try { WatchExits(game); }
@@ -149,7 +149,7 @@ public partial class ManagedProbe
 
     public void TrimModStartup()
     {
-        if (_displayOptions.RoomMemory && DllCount >= 2) TrimIdlePages("mods", 512);
+        if (_displayOptions.RoomMemory && GuardModMemory) TrimIdlePages("mods", 512);
     }
 
     // Darwin's allocator can return unused pages without touching live
@@ -206,14 +206,15 @@ public partial class ManagedProbe
         };
     }
 
+    private bool GuardModMemory => DllCount >= 2 || (_constrained && DllCount > 0);
     private int DllCount => PortableSelection.Length + (BaseLibSelected ? 1 : 0) + (DllModPairSelected ? 1 : 0);
-    public bool GuardRoomShaders => _displayOptions.RoomMemory && DllCount >= 2;
-    public bool TightModStartup => _displayOptions.RoomMemory && DllCount >= 2 &&
+    public bool GuardRoomShaders => _displayOptions.RoomMemory && GuardModMemory;
+    public bool TightModStartup => _displayOptions.RoomMemory && GuardModMemory &&
         (_constrained || RoomPolicy.TightStartup(DllCount, BootAvailable()));
 
     public bool ReduceMenuPreload()
     {
-        if (!_displayOptions.RoomMemory || DllCount < 2) return false;
+        if (!_displayOptions.RoomMemory || !GuardModMemory) return false;
         long available = BootAvailable();
         if (!_constrained && !RoomPolicy.TightStartup(DllCount, available)) return false;
         _bootLog.Milestone($"ROOM menu-demand available={available}");
@@ -239,10 +240,12 @@ public partial class ManagedProbe
     {
         if (!_constrained || BootMemoryWarning || !StagedPreload || _warmFailed || _warmExpiry != 0 ||
             _warmPending != null || now < _warmBlocked || _textureMods.Count != 0) return;
+        long free = BootAvailable();
+        if (free < 512 * RoomPolicy.MiB) return;
         _warmUntil = now + 3500;
         _warmExpiry = now + 45000;
         _warmRetry = now + 250;
-        _warmBaseline = BootAvailable();
+        _warmBaseline = free;
     }
 
     private void DropWarmScenes(string reason)
@@ -364,12 +367,12 @@ public partial class ManagedProbe
         }
         // Some reload paths skip the RunManager event. An observed empty
         // transition may arm the same short window, once per departure.
-        if (_displayOptions.RoomMemory && DllCount >= 2 && changing && !_changing &&
+        if (_displayOptions.RoomMemory && GuardModMemory && changing && !_changing &&
             room == null && !_roomPolicy.ExitPending(now)) _roomPolicy.RoomExited(now);
         int previous = _roomPolicy.Level;
         long available = BootAvailable(), heap = GC.GetTotalMemory(false);
         bool collect = _roomPolicy.Observe(now, available, heap,
-            GC.CollectionCount(GC.MaxGeneration), entered, changing, safe, DllCount >= 2);
+            GC.CollectionCount(GC.MaxGeneration), entered, changing, safe, GuardModMemory);
         if (entered || previous != _roomPolicy.Level || (changing && !_changing))
         {
             _combatResources?.Pressure(_roomPolicy.Level);
@@ -411,7 +414,7 @@ public partial class ManagedProbe
                 _bootLog.Play("ROOM card sweep unavailable " + e.GetType().Name);
             }
         }
-        bool multi = DllCount >= 2;
+        bool multi = GuardModMemory;
         bool untouched = _touchCount == 0 && now >= _lastInteraction + 150;
         // Latch the lower target until returning to the menu. Never allocate a
         // replacement surface during an attack or in the last few MiB.
@@ -477,7 +480,7 @@ public partial class ManagedProbe
         ulong elapsed = Time.GetTicksUsec()-start;
         _bootLog.Play($"ROOM gcRequestUs={elapsed}");
         _bootLog.Milestone($"ROOM request={phase} act={_roomAct} floor={_roomFloor} available={_gcAvailable} managed={_gcHeap} forced={urgent} us={elapsed}");
-        if (phase != "combat" && DllCount >= 2) TrimIdlePages(phase, 256);
+        if (phase != "combat" && GuardModMemory) TrimIdlePages(phase, 256);
         _recheck = Time.GetTicksMsec() + 2000;
     }
 }

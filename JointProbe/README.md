@@ -392,3 +392,18 @@ python JointProbe/Regression/bulk_pressure.py Airspire-Harmony.bin GodotSharp.dl
 ```
 
 DOCUMENTS 指含游戏 DLL、AirspireDeps.zip 和新桥接的本地目录，BUNDLE 指解包后的宿主程序集目录。私有输入和输出请留在仓库之外。实机对比相同组合、画质和缓存下的 `DLL MOD phase=`，查看 `bulkSaved`、`updates`、`deltaBytes`、`peakBytes` 和 `minAvailableBytes`。峰值和低水位只覆盖采样时刻。桌面进程私有内存与 iOS 进程内存口径不同。
+
+## M2.20.7a～7e 和静态 IL 原型
+
+沿用 M2.20 第一批的 Harmony 桥接。低内存设备启用房间内存管理后，单个 DLL 也可触发按需字体、渲染预算和战斗空闲回收。空闲地图等安全窗口在第一章余量低于 200 MiB 时也可降低渲染目标，余量低于 96 MiB 时避免新建表面。推测性房间预热要求开始时至少剩余 512 MiB。
+
+只有经过核对的同步注册循环才可主动声明批次。每组最多 16 个目标，遇到多所有者、泛型、转译器等情况转为同步处理。查看 `directSaved`、`directFallback`、`allocatedBytes` 和 `majorGC`，其中 allocatedBytes 为进程累计托管分配量。阶段采样有次数限制。
+
+本地试验仅支持 RitsuLib 0.6.27 包内 compat/0.114.0 的运行库。保持原包安装，在应用文稿目录的 Airspire-Harmony.bin 旁放置本地生成的 Airspire-Ritsu.bin，开启模组启动加速并使用自动规则。该副本为静态和动态注册循环增加边界，记录初始化阶段，跳过四处针对 Harmony 自身的兼容补丁安装。检查日志中的 `RitsuLib woven startup`。缺失、校验失败、关闭加速或使用非自动规则时走原运行库。启动中途失败请退出进程再切换。不要提交或分发生成的副本。
+
+```sh
+dotnet run --project JointProbe/MonoApi -- --weave-startup STS2-RitsuLib.Runtime.dll Airspire-Ritsu.bin GAME_DLL_DIR BUNDLE HARMONY_DIR SHARED_DIR
+python JointProbe/Regression/bulk_pressure.py Airspire-Harmony.bin GodotSharp.dll JointProbe/MonoApi/bin/Debug/net9.0/MonoApi.dll
+```
+
+第三个测试参数启用织入对照。直接写入目标方法的实验仅覆盖合成程序集内无分支、正常返回的整数方法。真实游戏继续走动态补丁路径，以保留所有者、顺序和卸载语义。

@@ -94,13 +94,13 @@ internal static class InputTests
             PortableStartup.GroupedProfile(new[] { "JmcModLib", "Other" }) ||
             PortableStartup.GroupedProfile(new[] { "QuickSL", "JmcModLib" }))
             throw new Exception("Wrong patch batch profile");
-        if (!RoomPolicy.Constrained(3, 350*mb, 1500*mb) || RoomPolicy.Constrained(1, 350*mb, 1500*mb) ||
+        if (!RoomPolicy.Constrained(3, 350*mb, 1500*mb) || RoomPolicy.Constrained(0, 350*mb, 1500*mb) || !RoomPolicy.Constrained(1, 350*mb, 1500*mb) ||
             RoomPolicy.Constrained(3, 350*mb, -1) || RoomPolicy.Constrained(3, 350*mb, 3000*mb) ||
             RoomPolicy.RenderTarget(1920,1440) != (1440,1080) ||
             RoomPolicy.RenderTarget(1920,1080) != (1440,810) ||
             RoomPolicy.RenderTarget(1280,720) != (1280,720)) throw new Exception("Render budget");
         if (RoomPolicy.TextureBytes(ulong.MaxValue) != -1 || RoomPolicy.TextureBytes(1024) != 1024 ||
-            policy.ScaleDown(1, 90*mb, true, false) || policy.ScaleDown(2, 20*mb, true, false) ||
+            !policy.ScaleDown(1, 180*mb, true, false) || policy.ScaleDown(1, 90*mb, true, false) || policy.ScaleDown(2, 20*mb, true, false) ||
             !policy.ScaleDown(2, 310*mb, true, false) || policy.ScaleDown(2, 384*mb, true, false) ||
             RoomPolicy.RenderTarget(1920,1080,true) != (1152,648))
             throw new Exception("Late act render guard");
@@ -166,7 +166,7 @@ internal static class InputTests
                 throw new Exception("Invalid entry budget");
         }
         var multi = new RoomPolicy();
-        if (multi.AtMenu(0, 1, 100*mb) || multi.AtMenu(0, 3, -1) || multi.AtMenu(0, 3, 256*mb) ||
+        if (!new RoomPolicy().AtMenu(0, 1, 100*mb) || multi.AtMenu(0, 0, 100*mb) || multi.AtMenu(0, 3, -1) || multi.AtMenu(0, 3, 256*mb) ||
             !multi.AtMenu(1, 3, 180*mb) || multi.Observe(100, 180*mb, 0, 0, false, true, true, true) ||
             multi.Observe(11000, 180*mb, 0, 0, false, true, false, true) ||
             !multi.Observe(11001, 180*mb, 0, 0, false, true, true, true) ||

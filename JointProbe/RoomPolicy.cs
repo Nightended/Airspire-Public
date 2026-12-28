@@ -12,7 +12,7 @@ internal sealed class RoomPolicy
     private bool inTransition;
     // os_proc_available_memory is process headroom, not system free RAM.
     internal static bool Constrained(int mods, long footprint, long available) =>
-        mods >= 2 && footprint > 0 && footprint <= 2304 * MiB &&
+        mods >= 1 && footprint > 0 && footprint <= 2304 * MiB &&
         available > 0 && available <= 2304 * MiB - footprint;
 
     internal static (int X, int Y) RenderTarget(int width, int height, bool lateAct = false)
@@ -48,7 +48,7 @@ internal sealed class RoomPolicy
     }
 
     internal bool ScaleDown(int act, long available, bool quiet, bool playerIdle) =>
-        available >= 96 * MiB && (quiet && act >= 2 && available < 384 * MiB ||
+        available >= 96 * MiB && (quiet && available < (act >= 2 ? 384 : 200) * MiB ||
             (quiet || playerIdle) && SlowCombat && available < 640 * MiB);
 
     internal static bool MayWarm(long available, long startAvailable, ulong now, ulong blockedUntil) =>
@@ -122,7 +122,7 @@ internal sealed class RoomPolicy
     }
 
     internal static bool TightStartup(int dllCount, long available) =>
-        dllCount >= 2 && available >= 0 && available < 256 * MiB;
+        dllCount >= 1 && available >= 0 && available < 256 * MiB;
 
     internal bool AtMenu(ulong now, int dllCount, long available)
     {
