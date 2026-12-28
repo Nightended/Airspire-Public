@@ -149,7 +149,7 @@ public partial class ManagedProbe
 
     public void TrimModStartup()
     {
-        if (_displayOptions.RoomMemory && GuardModMemory) TrimIdlePages("mods", 512);
+        if (_displayOptions.RoomMemory && DllCount > 0) TrimIdlePages("mods", 512);
     }
 
     // Darwin's allocator can return unused pages without touching live
@@ -209,14 +209,15 @@ public partial class ManagedProbe
     private bool GuardModMemory => DllCount >= 2 || (_constrained && DllCount > 0);
     private int DllCount => PortableSelection.Length + (BaseLibSelected ? 1 : 0) + (DllModPairSelected ? 1 : 0);
     public bool GuardRoomShaders => _displayOptions.RoomMemory && GuardModMemory;
-    public bool TightModStartup => _displayOptions.RoomMemory && GuardModMemory &&
-        (_constrained || RoomPolicy.TightStartup(DllCount, BootAvailable()));
+    public bool TightModStartup => _displayOptions.RoomMemory && DllCount > 0 &&
+        (_constrained || RoomPolicy.DeferAtlases(DllCount, BootAvailable()));
 
     public bool ReduceMenuPreload()
     {
-        if (!_displayOptions.RoomMemory || !GuardModMemory) return false;
+        if (!_displayOptions.RoomMemory || DllCount == 0) return false;
         long available = BootAvailable();
-        if (!_constrained && !RoomPolicy.TightStartup(DllCount, available)) return false;
+        if (!_constrained && !RoomPolicy.DeferAtlases(DllCount, available)) return false;
+        TrimIdlePages("menu", 512);
         _bootLog.Milestone($"ROOM menu-demand available={available}");
         if (_roomPolicy.AtMenu(Time.GetTicksMsec(), DllCount, available)) RequestRoomCollection("menu");
         return true;

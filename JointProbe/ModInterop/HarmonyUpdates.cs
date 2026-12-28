@@ -171,11 +171,7 @@ internal sealed class HarmonyUpdates : IDisposable
             _releaseSerializationFilter = null;
             _factoryPhases.Clear();
             _portableAssemblies.Clear();
-            _modelJobs.TrimExcess();
             _sceneJobs.TrimExcess();
-            _initializers.TrimExcess();
-            _deferred.TrimExcess();
-            _afterModels.TrimExcess();
             _pending.TrimExcess();
         }
         catch (Exception e) { Refusal ??= e.GetBaseException().GetType().Name; throw; }
@@ -236,6 +232,14 @@ internal sealed class HarmonyUpdates : IDisposable
             Batch(false);
             _deferred.Clear();
             _startupGroups = false;
+            // Release startup-only queues before menu assets are requested.
+            // Keep live target images and scene jobs for subsequent detours.
+            _bulkAllowed.TrimExcess();
+            _loops.TrimExcess();
+            _modelJobs.TrimExcess();
+            _initializers.TrimExcess();
+            _deferred.TrimExcess();
+            _afterModels.TrimExcess();
             _ready = true;
             _log?.Invoke("DLL MOD deferred complete");
         }

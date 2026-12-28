@@ -35,6 +35,66 @@ internal static class InputTests
     private sealed class SyntheticPower : FixtureModel { }
     private sealed class InvalidModel : FixtureModel { public InvalidModel(int value) { } }
 
+    private static Type[]? fixtureCache;
+
+    private static void CheckModelRefresh()
+    {
+        var source = new[] { typeof(SyntheticCard), typeof(SyntheticPower) };
+        var original = source.ToArray();
+        var plan = new[] { typeof(SyntheticPower), typeof(SyntheticCard), typeof(string) };
+        var field = typeof(InputTests).GetField(nameof(fixtureCache),
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        var entries = new Dictionary<int, object>();
+        ModelOrder.Registration Begin() => new(source, plan, field, entries, _ => { }, true);
+        using (var session = Begin())
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                fixtureCache = null;
+                session.Check(false);
+                fixtureCache = source.Concat(new[] { typeof(int), typeof(string) }).ToArray();
+                if (!fixtureCache.Take(2).SequenceEqual(plan.Take(2))) throw new Exception("refresh order");
+            }
+            // Avoid running the synthetic card's throwing static constructor.
+            if (source.Length != 2) throw new Exception("mod leaked into manifest");
+        }
+        if (!original.SequenceEqual(source) || fixtureCache != null) throw new Exception("model abort");
+        source = new[] { typeof(string), typeof(int) };
+        plan = new[] { typeof(int), typeof(string), typeof(SyntheticPower) };
+        entries.Add(1, 1);
+        entries.Add(2, "two");
+        entries.Add(3, new SyntheticPower());
+        using (var session = Begin())
+        {
+            fixtureCache = source.Concat(new[] { typeof(double), typeof(SyntheticPower) }).ToArray();
+            session.Check(false);
+            entries.Add(4, 4.0);
+            session.Check(true);
+            session.Check(true);
+        }
+        using (var session = Begin())
+        {
+            fixtureCache = null;
+            session.Check(true);
+        }
+        entries.Remove(4);
+        using (var session = Begin())
+        {
+            fixtureCache![0] = typeof(double);
+            try { session.Check(true); throw new Exception("mutated plan accepted"); }
+            catch (InvalidDataException) { }
+        }
+        foreach (var invalid in new[] { new[] { typeof(string), typeof(int), typeof(SyntheticPower) },
+            new[] { typeof(int), typeof(string), typeof(int) }, new[] { typeof(int), typeof(string) } })
+        {
+            using var session = Begin();
+            fixtureCache = invalid;
+            try { session.Check(true); throw new Exception("bad cache accepted"); }
+            catch (InvalidDataException) { }
+            if (source[0] != typeof(string) || fixtureCache != null) throw new Exception("failed restore");
+        }
+    }
+
     private static void CheckModelDiscovery()
     {
         var candidates = new[] { typeof(string), typeof(FixtureModel), typeof(SyntheticPower),
@@ -199,6 +259,9 @@ internal static class InputTests
                 throw new Exception("Invalid entry budget");
         }
         var multi = new RoomPolicy();
+        if (RoomPolicy.DeferAtlases(0, 1) || RoomPolicy.DeferAtlases(1, -1) ||
+            RoomPolicy.DeferAtlases(2, 512*mb) || !RoomPolicy.DeferAtlases(1, 511*mb) ||
+            new RoomPolicy().AtMenu(0, 1, 400*mb)) throw new Exception("Mod startup pressure");
         if (!new RoomPolicy().AtMenu(0, 1, 100*mb) || multi.AtMenu(0, 0, 100*mb) || multi.AtMenu(0, 3, -1) || multi.AtMenu(0, 3, 256*mb) ||
             !multi.AtMenu(1, 3, 180*mb) || multi.Observe(100, 180*mb, 0, 0, false, true, true, true) ||
             multi.Observe(11000, 180*mb, 0, 0, false, true, false, true) ||
@@ -1008,6 +1071,7 @@ internal static class InputTests
             CheckSavedProperties();
         CheckRooms();
         CheckModelDiscovery();
+        CheckModelRefresh();
         CheckPortableStartup();
         if (!MenuTexturePlan.Extra("res://images/vfx/spark.png",512,512,0) ||
             MenuTexturePlan.Extra("res://images/vfx/spark.png",512,512,9) ||

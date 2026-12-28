@@ -152,7 +152,8 @@ internal static partial class CodeProbe
 #if AIRSPIRE_HARMONY_PROOF
         if (dllModLaunch != null) extraModels = dllModLaunch.StartupModels;
 #endif
-        var checkModels = ModelOrder.Prepare(game,log,extraModels);
+        var models = ModelOrder.Prepare(game, log, extraModels, parent.HasDllMods);
+        parent.ReleaseModelPlan = models.Dispose;
         var preload = game.GetType("MegaCrit.Sts2.Core.Assets.PreloadManager",true)!
             .GetProperty("Enabled",BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
         if (preload == null || preload.PropertyType != typeof(bool) || !preload.CanWrite || !preload.CanRead)
@@ -243,7 +244,7 @@ internal static partial class CodeProbe
                 parent.RecordModStage("Checking models");
                 reportPhase = 1;
             }
-            checkModels(false);
+            models.Check(false);
             if (limited && staging && !task.IsCompleted)
             {
                 if (parent.BootMemoryWarning || parent.TightModStartup)
@@ -282,12 +283,13 @@ internal static partial class CodeProbe
                 dllModLaunch?.CheckRegistration(parent.FailedRegistration, log);
                 dllModLaunch?.CheckInitializers(game, log, parent.RecordModStage);
 #endif
-                checkModels(true);
+                models.Check(true);
 #if AIRSPIRE_HARMONY_PROOF
-                dllModLaunch?.ModelsReady(log);
-                dllModLaunch?.Trace("models-ready");
                 if (dllModLaunch != null && reportPhase == 1)
                 {
+                    dllModLaunch.ModelsReady(log);
+                    dllModLaunch.Trace("models-ready");
+                    parent.TrimModStartup();
                     parent.RecordModStage("Checking scene");
                     reportPhase = 2;
                 }

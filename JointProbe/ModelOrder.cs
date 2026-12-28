@@ -69,18 +69,20 @@ internal static class ModelOrder
 
     // Check the instances created by the game. Calling GetId here or earlier
     // would run Mod hooks again and can give incorrect results for prefixed IDs.
-    internal static void CheckRegistration(Type[] expected, IDictionary entries)
+    internal static void CheckRegistration(Type[] expected, IDictionary entries, bool allowAdditional = false)
     {
-        var missing = new HashSet<Type>(expected);
+        var registered = new HashSet<Type>(entries.Count);
         foreach (object? model in entries.Values)
-            if (model != null) missing.Remove(model.GetType());
-        foreach (var type in missing)
-            throw new InvalidDataException("Missing model or duplicate model ID: " + type.FullName);
-        if (entries.Count != expected.Length)
+            if (model == null || !registered.Add(model.GetType()))
+                throw new InvalidDataException("MODEL NULL OR DUPLICATE INSTANCE TYPE");
+        foreach (var type in expected)
+            if (!registered.Remove(type))
+                throw new InvalidDataException("Missing model or duplicate model ID: " + type.FullName);
+        if (!allowAdditional && registered.Count != 0)
             throw new InvalidDataException("MODEL COUNT " + entries.Count);
     }
 
-    internal static Action<bool> Prepare(Assembly game, Action<string> log, Type[]? extra = null)
+    internal static Registration Prepare(Assembly game, Action<string> log, Type[] extra, bool mods)
     {
         const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
         const string prefix = "MegaCrit.Sts2.Core.Models.";
@@ -102,26 +104,87 @@ internal static class ModelOrder
             Array.Resize(ref scheduled, Count + extra.Length);
             extra.CopyTo(scheduled, Count);
         }
-        int expected = scheduled.Length;
-        cache.SetValue(null,scheduled);
-        log($"MODEL PLAN {Count} deferred={WaitFor.Length} Sharp before BlitzRunModel");
-        bool done = false;
+        if (mods && !ReferenceEquals(original, manifest.GetProperty("All",flags)!.GetValue(null)))
+            throw new InvalidDataException("MODEL MANIFEST NOT STABLE");
+        log($"MODEL PLAN {Count} deferred={WaitFor.Length} Sharp before BlitzRunModel guard={mods} extra={extra.Length}");
+        return new Registration(original, scheduled, cache, entries, log, mods);
+    }
+
+    // RitsuLib invalidates both reflection caches before Init. Keep the input
+    // to the game's own getter ordered across any number of rebuilds. Never
+    // put mod types in the base array or resolve their IDs before PatchAll.
+    internal sealed class Registration : IDisposable
+    {
+        readonly Type[] manifest;
+        readonly FieldInfo cache;
+        readonly IDictionary entries;
+        readonly Action<string> log;
+        Type[]? saved, plan, published;
         int last = -1;
-        return final => {
-            if (done) return;
+
+        internal Registration(Type[] manifest, Type[] scheduled, FieldInfo cache,
+            IDictionary entries, Action<string> log, bool guard)
+        {
+            this.manifest = manifest;
+            this.cache = cache;
+            this.entries = entries;
+            this.log = log;
+            plan = scheduled;
+            if (guard) saved = (Type[])manifest.Clone();
+            try
+            {
+                if (guard) Array.Copy(scheduled, manifest, manifest.Length);
+                // A mod can also mutate the returned array in place.
+                published = guard ? (Type[])scheduled.Clone() : scheduled;
+                cache.SetValue(null, published);
+            }
+            catch { Dispose(); throw; }
+        }
+
+        public void Dispose()
+        {
+            if (plan == null) return;
+            if (saved != null) saved.CopyTo(manifest, 0);
+            saved = published = null;
+            plan = null;
+            // The next read rebuilds the canonical order for serialization.
+            cache.SetValue(null, null);
+        }
+
+        internal void Check(bool final)
+        {
+            if (plan == null) return;
             int count = entries.Count;
-            if (count != last) log($"MODEL REGISTERED {count}/{expected}");
+            var current = (Type[]?)cache.GetValue(null);
+            int expected = Math.Max(plan.Length, current?.Length ?? 0);
+            if (last != count)
+                log($"MODEL REGISTERED {count}/{expected} cache=" +
+                    (current == null ? "cleared" : ReferenceEquals(current, published) ? "planned" : "rebuilt"));
             last = count;
-            if (count != expected && !final) return;
-            if (!ReferenceEquals(cache.GetValue(null),scheduled))
-                throw new InvalidDataException("MODEL CACHE CHANGED");
-            if (expected > Count) CheckRegistration(scheduled, entries);
-            // Drop the temporary ordering. Future queries use the normal game getter.
-            cache.SetValue(null,null);
-            done = true;
+            if (!final && count < expected) return;
+            try
+            {
+                // A later refresh can leave a null cache even after Init.
+                // The game's actual instances are authoritative in that case.
+                if (current != null && !ReferenceEquals(current, plan))
+                {
+                    if (current.Length < manifest.Length)
+                        throw new InvalidDataException("MODEL CACHE SHORT");
+                    for (int i = 0; i < manifest.Length; i++)
+                        if (current[i] != plan[i])
+                            throw new InvalidDataException("MODEL CACHE ORDER " + i);
+                    // Mod discovery order may differ. Require the original
+                    // selection AND any additional types the getter discovered.
+                    var discovered = new HashSet<Type>(current);
+                    if (discovered.Count != current.Length || !discovered.IsSupersetOf(plan))
+                        throw new InvalidDataException("MODEL CACHE MISSING OR DUPLICATE TYPES");
+                }
+                CheckRegistration(current ?? plan, entries, allowAdditional: saved != null && current == null);
+                if (count > plan.Length) log($"MODEL additional={count - plan.Length} verified={count}");
+            }
+            finally { Dispose(); }
             log("MODEL PLAN released");
-            if (count != expected) throw new InvalidDataException("MODEL COUNT "+count);
-        };
+        }
     }
 }
 

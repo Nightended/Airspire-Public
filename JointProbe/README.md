@@ -416,3 +416,12 @@ python JointProbe/Regression/bulk_pressure.py Airspire-Harmony.bin GodotSharp.dl
 - 跳过 42 处可选性能注册，另跳过 Steam 输入与工坊回调、异常诊断和空钩子优化共 6 处。保留原版遍历、模型身份与卡牌语义。此模式可能失去部分桌面性能收益。未关闭整个框架的失败检查。
 - 仅缓存目标发现结果和场景注册关系。应用版本、游戏与桥接内容、模组清单、顺序、规则、运行库和依赖决定缓存键。最多保留 8 份，每份不超过 1 MiB。损坏时重新扫描。未缓存运行时指针或执行过的补丁。相同配置第二次启动检查 `discovery cache=hit`。
 - 比较相同阶段的托管堆、生成程序集字节数、元数据增量、Metal 最近采样值与进程占用。各项可能重叠，不能相加。低余量下在批次提交后尝试归还空闲分配页，沿用 3 秒冷却。连续三个 2 秒战斗窗口低于 26 FPS 才触发慢帧条件，降档仍需满足内存和空闲检查。
+
+### M2.20.10～11 模型注册与初始化内存
+
+[RitsuLib 0.6.27 的生命周期补丁](https://github.com/BAKAOLC/STS2-RitsuLib/blob/v0.6.27/src/Lifecycle/Patches/CoreLifecyclePatches.cs) 会在程序集变化时清空反射与模型缓存。参考 [Android ModelDbInitPatch](https://github.com/ModinMobileSTS/sts2-android-compat/blob/0e0fe31d9c6921148444fd933a1447fbc2172e85/STS2AndroidPortCompat/Patches/ModelDbInitPatch.cs) 保留补丁先于模型 ID 解析的顺序。
+
+- 仅 DLL 模组启动临时调整已验证的原版类型数组，沿用游戏的构造与去重。第三方类型由原版发现流程追加。启动观察器检查实例类型和缓存顺序，成功或中止时撤销临时顺序。未提前调用 GetId，也未修改磁盘上的游戏或模组。
+- 观察 MODEL REGISTERED 的 planned、rebuilt 或 cleared，然后确认 MODEL PLAN released、models-ready、verified 和可操作的主菜单。部分注册、缺失类型、重复类型或错误顺序仍需排查。新增模型需要独立验证其构造依赖。
+- 模型阶段释放已处理的队列容量，保留场景任务和后续补丁需要的目标。启用房间内存管理时，DLL 启动余量低于 512 MiB 会停止可选图集预取、按需加载菜单并限频请求归还空闲页。菜单主动回收仍使用 256 MiB 门槛。对照相同设备的内存低点、加载时间及首战表现。
+- 沿用 r47 的 v2 本地副本和 Harmony 桥接。先单开 RitsuLib 冷、热启动，再加内容模组进首战并读档。桌面回归无法验证 iOS Mono 的静态构造时机和 Metal 峰值。

@@ -121,6 +121,11 @@ internal sealed class RoomPolicy
         return true;
     }
 
+    // Skip optional atlas staging during a large mod startup. Keep the
+    // lower forced-collection threshold separate to avoid repeated full GCs.
+    internal static bool DeferAtlases(int dllCount, long available) =>
+        dllCount > 0 && available >= 0 && available < 512 * MiB;
+
     internal static bool TightStartup(int dllCount, long available) =>
         dllCount >= 1 && available >= 0 && available < 256 * MiB;
 

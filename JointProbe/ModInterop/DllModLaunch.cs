@@ -794,8 +794,10 @@ internal sealed class DllModLaunch
 
     internal void ModelsReady(Action<string> log)
     {
+        if (_updates!.ModelsApplied) return;
         FinishSavedScan(log);
-        _updates!.ModelsReady();
+        _updates.ModelsReady();
+        StartupModels = Array.Empty<Type>();
         // Calls after registration stay synchronous, including worker threads.
         _startupSignal?.SetValue(null, (Action<string, bool>)((_, _) => { }));
         _startupSignal = null;

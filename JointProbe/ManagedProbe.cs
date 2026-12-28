@@ -203,7 +203,14 @@ public partial class ManagedProbe : Control
         _packButton.Disabled = false;
     }
 
+    public Action ReleaseModelPlan;
     public Func<bool> WatchStartup;
+    private void StopStartupWatch()
+    {
+        WatchStartup = null;
+        ReleaseModelPlan?.Invoke();
+        ReleaseModelPlan = null;
+    }
     public bool BootVerified { get; private set; }
     private bool _bootScan;
     private ulong _launchRequested, _bootStart, _nextSample;
@@ -1622,7 +1629,7 @@ public partial class ManagedProbe : Control
         RecordModStage("Launch failed");
         EndTrace();
         RestoreLauncherOrientation();
-        WatchStartup = null;
+        StopStartupWatch();
         if ((HasDllMods || _unlockExecuting) && _bootStatus != null) GetTree().Paused = true;
         _bootLog?.Milestone("BOOT FAILURE");
         _bootLog?.Write(error.ToString());
@@ -2285,7 +2292,7 @@ public partial class ManagedProbe : Control
                 bool ready = WatchStartup();
                 if (_bootLog.StartupFailed)
                 {
-                    WatchStartup = null;
+                    StopStartupWatch();
                     RestoreLauncherOrientation();
                     _bootStatus.Text = L("Startup failed / Airspire-Boot.txt");
                     EndTrace();
@@ -2296,7 +2303,7 @@ public partial class ManagedProbe : Control
                 }
                 if (ready)
                 {
-                    WatchStartup = null;
+                    StopStartupWatch();
                     if (_displayOptions.Layout != GameLayout.Adaptive || _displayOptions.NativeGraphics)
                         ApplyGameplayDisplay(GetTree().Root, initial: false);
                     if (_fontPins.Count > 0)
