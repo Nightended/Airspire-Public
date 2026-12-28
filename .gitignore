@@ -112,6 +112,7 @@
 !/JointProbe/Regression/
 !/JointProbe/Regression/Regression.csproj
 !/JointProbe/Regression/Program.cs
+!/JointProbe/Regression/AccessAudit.cs
 !/JointProbe/Regression/bulk_pressure.py
 !/JointProbe/SavedPropertyFilter.cs
 !/JointProbe/PortableStartup.cs

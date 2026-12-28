@@ -3,6 +3,12 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 
+if (args is ["--access", var host, var game, var modPath, var code, var build, var count])
+{
+    AccessAudit.Run(host, game, modPath, code, build, int.Parse(count));
+    return;
+}
+
 InputTests.Run();
 System.Console.WriteLine("PASS synthetic Mod packages, startup, saves and diagnostic export");
 

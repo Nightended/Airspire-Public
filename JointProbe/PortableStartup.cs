@@ -88,6 +88,7 @@ internal sealed class PatchPlanCache
         folder = Path.Combine(root, "AirspirePatchPlans-v1");
         using var data = new MemoryStream();
         using var writer = new BinaryWriter(data, Encoding.UTF8, true);
+        writer.Write("access-v5");
         writer.Write(game);
         foreach (var item in inputs)
         {
@@ -98,7 +99,7 @@ internal sealed class PatchPlanCache
         path = Path.Combine(folder, Convert.ToHexString(key) + ".plan");
     }
 
-    internal bool Load(HashSet<(string, string)> targets, Dictionary<(Guid, string), string> runs)
+    internal bool Load(HashSet<int> targets, Dictionary<(Guid, string), string> runs, int fields, int methods)
     {
         if (targets.Count != 0 || runs.Count != 0 || !File.Exists(path)) return false;
         try
@@ -117,10 +118,15 @@ internal sealed class PatchPlanCache
                 int n = reader.ReadInt32();
                 return n is >= 0 and <= 8192 ? n : throw new InvalidDataException();
             }
-            var found = new HashSet<(string, string)>();
+            var found = new HashSet<int>();
             var scenes = new Dictionary<(Guid, string), string>();
             for (int i = Count(); i > 0; i--)
-                if (!found.Add((reader.ReadString(), reader.ReadString()))) return false;
+            {
+                int token = reader.ReadInt32();
+                int limit = (token >> 24) switch { 4 => fields, 6 => methods, _ => 0 };
+                int row = token & 0xffffff;
+                if (row == 0 || row > limit || !found.Add(token)) return false;
+            }
             for (int i = Count(); i > 0; i--)
                 scenes.Add((new Guid(reader.ReadBytes(16)), reader.ReadString()), reader.ReadString());
             if (input.Position != input.Length) return false;
@@ -132,7 +138,7 @@ internal sealed class PatchPlanCache
             or ArgumentException or FormatException) { return false; }
     }
 
-    internal void Store(HashSet<(string, string)> targets, Dictionary<(Guid, string), string> runs)
+    internal void Store(HashSet<int> targets, Dictionary<(Guid, string), string> runs)
     {
         if (targets.Count > 8192 || runs.Count > 8192) return;
         try
@@ -141,7 +147,7 @@ internal sealed class PatchPlanCache
             using var writer = new BinaryWriter(data, Encoding.UTF8, true);
             writer.Write(key);
             writer.Write(targets.Count);
-            foreach (var (owner, name) in targets) { writer.Write(owner); writer.Write(name); }
+            foreach (int token in targets) writer.Write(token);
             writer.Write(runs.Count);
             foreach (var pair in runs)
             {

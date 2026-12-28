@@ -425,3 +425,18 @@ python JointProbe/Regression/bulk_pressure.py Airspire-Harmony.bin GodotSharp.dl
 - 观察 MODEL REGISTERED 的 planned、rebuilt 或 cleared，然后确认 MODEL PLAN released、models-ready、verified 和可操作的主菜单。部分注册、缺失类型、重复类型或错误顺序仍需排查。新增模型需要独立验证其构造依赖。
 - 模型阶段释放已处理的队列容量，保留场景任务和后续补丁需要的目标。启用房间内存管理时，DLL 启动余量低于 512 MiB 会停止可选图集预取、按需加载菜单并限频请求归还空闲页。菜单主动回收仍使用 256 MiB 门槛。对照相同设备的内存低点、加载时间及首战表现。
 - 沿用 r47 的 v2 本地副本和 Harmony 桥接。先单开 RitsuLib 冷、热启动，再加内容模组进首战并读档。桌面回归无法验证 iOS Mono 的静态构造时机和 Metal 峰值。
+
+### M2.20.13～18 Harmony 访问分析
+
+对照 [RitsuLib 的目标解析器](https://github.com/BAKAOLC/STS2-RitsuLib/tree/v0.6.27/src/Patching) 和安卓 [RitsuLibCompatPatches](https://github.com/ModinMobileSTS/sts2-android-compat/blob/0e0fe31d9c6921148444fd933a1447fbc2172e85/STS2AndroidPortCompat/Patches/RitsuLibCompatPatches.cs)，在装载游戏程序集之前分析目标。保留原有功能和注册时序。
+
+- 分析 GetTargets、TargetMethod(s)、属性访问器和单一具体类型的泛型目标，跟进基类及编译器生成的 MoveNext。候选重载仅用于分析。实际补丁仍由 Harmony 选择。
+- 仅在已验证的游戏工作副本中将推断出的 Family 成员调整为 FamORAssem，沿相同虚槽传播至重写方法，遇到新槽停止。动态计算的名称、运行中生成的目标和转译器额外引用仍可能漏检。检查 wrappers unresolved 与实际访问异常。
+- 缓存已解析的字段及方法标记和场景计划，读取时检查格式、摘要及行号范围。启动时重新应用并复核权限。旧缓存自动失效。快速启动关闭时保留离线扫描路径。
+- 可在本地用可信的桌面探针程序集复核某版日志。该命令只加载探针，游戏和模组作为元数据读取。最后两个参数是构建号和去重后的预期引用数，日志不参与生成权限计划。
+
+```sh
+dotnet run --project JointProbe/Regression -c Release -- --access HOST.dll sts2.dll Airspire-Ritsu.bin Airspire-Code.txt 48.1 78
+```
+
+实机复核时先单开 RitsuLib，确认缓存首次生成和再次命中。检查角色选择、主菜单滚动和按钮点击，再测战斗与药水。比较相同阶段的可用内存、初始化耗时和警告次数。桌面扫描耗时不能代表 iOS 启动耗时。

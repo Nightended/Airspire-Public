@@ -172,6 +172,8 @@ internal sealed class HarmonyUpdates : IDisposable
             _factoryPhases.Clear();
             _portableAssemblies.Clear();
             _sceneJobs.TrimExcess();
+            _wrapperTokens.Clear();
+            _wrapperTokens.TrimExcess();
             _pending.TrimExcess();
         }
         catch (Exception e) { Refusal ??= e.GetBaseException().GetType().Name; throw; }
@@ -445,6 +447,7 @@ internal sealed class HarmonyUpdates : IDisposable
     private MethodBase? _buildingScene;
     private int _sceneSaved;
     private readonly HashSet<int> _unresolved = new();
+    private readonly HashSet<int> _wrapperTokens = new();
 
     private readonly Dictionary<Assembly, bool> _bulkAllowed = new();
     private Type? _bulkClass;
@@ -793,8 +796,14 @@ internal sealed class HarmonyUpdates : IDisposable
     // plan. Report exact protected game references without changing a loaded type.
     private void InspectWrapper(MethodInfo wrapper, byte[] body)
     {
-        foreach (int token in MemberTokens(body).Distinct())
+        // Replacement runs on the setup thread. Reuse capacity, never
+        // deduplicate across wrappers (the same token may mean another member).
+        _wrapperTokens.Clear();
+        foreach (var instruction in Instructions(body))
         {
+            if (instruction.Kind is not (OperandType.InlineMethod or OperandType.InlineField)) continue;
+            int token = instruction.Operand;
+            if (!_wrapperTokens.Add(token)) continue;
             MemberInfo? member;
             try { member = wrapper.Module.ResolveMember(token); }
             catch (Exception e) when (e is ArgumentException or TypeLoadException or MissingMemberException) { continue; }

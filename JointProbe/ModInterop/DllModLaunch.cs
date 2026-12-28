@@ -288,11 +288,23 @@ internal sealed class DllModLaunch
         {
             var overrides = new List<int>();
             if (slots.Count == 0) return overrides;
+            // A new virtual slot hides an older method of the same
+            // signature. Never propagate access across that boundary.
+            var signatures = slots.Select(s => (s.Item2, s.Item3)).ToHashSet();
+            var barriers = new HashSet<(TypeDefinitionHandle, StringHandle, BlobHandle)>();
+            foreach (var handle in md.MethodDefinitions)
+            {
+                var method = md.GetMethodDefinition(handle);
+                if ((method.Attributes & MethodAttributes.NewSlot) != 0 &&
+                    signatures.Contains((method.Name, method.Signature)))
+                    barriers.Add((method.GetDeclaringType(), method.Name, method.Signature));
+            }
             foreach (var handle in md.MethodDefinitions)
             {
                 var method = md.GetMethodDefinition(handle);
                 const MethodAttributes mask = MethodAttributes.MemberAccessMask | MethodAttributes.Virtual | MethodAttributes.NewSlot;
-                if ((method.Attributes & mask) != (MethodAttributes.Virtual | MethodAttributes.Family)) continue;
+                if ((method.Attributes & mask) != (MethodAttributes.Virtual | MethodAttributes.Family) ||
+                    !signatures.Contains((method.Name, method.Signature))) continue;
                 var parent = md.GetTypeDefinition(method.GetDeclaringType()).BaseType;
                 while (!parent.IsNil && parent.Kind == HandleKind.TypeDefinition)
                 {
@@ -302,6 +314,7 @@ internal sealed class DllModLaunch
                         overrides.Add(MetadataTokens.GetRowNumber(handle));
                         break;
                     }
+                    if (barriers.Contains((type, method.Name, method.Signature))) break;
                     parent = md.GetTypeDefinition(type).BaseType;
                 }
             }
@@ -314,7 +327,7 @@ internal sealed class DllModLaunch
         if (selected == null) return default;
         slots.Clear();
         int added = 0;
-        foreach (var member in WrapperReferences(pe, md, selected, runs, cache, log).Distinct())
+        foreach (var member in WrapperReferences(pe, md, selected, runs, cache, log))
         {
             var table = member.Kind == HandleKind.FieldDefinition ? TableIndex.Field : TableIndex.MethodDef;
             int id = MetadataTokens.GetRowNumber(member);
@@ -331,7 +344,7 @@ internal sealed class DllModLaunch
 
     // Recognize straight-line AccessTools lookups without running mod code.
     // A helper can forward its first Type parameter to a constant lookup.
-    // Ignore computed names, branches between arguments and ambiguous overloads.
+    // Computed target names remain subject to runtime diagnostics.
     private static void ProgrammaticTargets(PEReader source, MetadataReader md, string identity,
         HashSet<(string Owner, string Name)> targets, Dictionary<(Guid, string), string>? runs)
     {
@@ -345,6 +358,36 @@ internal sealed class DllModLaunch
                 md.StringComparer.Equals(owner.Namespace, ns) && md.StringComparer.Equals(owner.Name, type) &&
                 md.StringComparer.Equals(md.GetAssemblyReference((AssemblyReferenceHandle)owner.ResolutionScope).Name, assembly);
         }
+        var gameRefs = md.AssemblyReferences.Where(h =>
+            md.GetAssemblyReference(h).GetAssemblyName().FullName == identity).ToHashSet();
+        string? GameOwner(EntityHandle token)
+        {
+            if (token.Kind != HandleKind.TypeReference) return null;
+            var type = md.GetTypeReference((TypeReferenceHandle)token);
+            if (type.ResolutionScope.Kind != HandleKind.AssemblyReference ||
+                !gameRefs.Contains((AssemblyReferenceHandle)type.ResolutionScope)) return null;
+            return md.GetString(type.Namespace) + "." + md.GetString(type.Name);
+        }
+        // PatchTarget.AsyncMethod<T>("Name", ...) carries the owner in
+        // MethodSpec, not ldtoken. Only accept a single concrete game type.
+        void GenericTarget(int operand, string name)
+        {
+            var handle = MetadataTokens.EntityHandle(operand);
+            if (handle.Kind != HandleKind.MethodSpecification) return;
+            var spec = md.GetMethodSpecification((MethodSpecificationHandle)handle);
+            var sig = md.GetBlobReader(spec.Signature);
+            if (sig.ReadByte() != 0x0a || sig.ReadCompressedInteger() != 1 || sig.ReadByte() != 0x12 ||
+                GameOwner(sig.ReadTypeHandle()) is not string owner || sig.RemainingBytes != 0) return;
+            var methodName = spec.Method.Kind == HandleKind.MethodDefinition
+                ? md.GetMethodDefinition((MethodDefinitionHandle)spec.Method).Name
+                : md.GetMemberReference((MemberReferenceHandle)spec.Method).Name;
+            string helper = md.GetString(methodName);
+            if (helper.StartsWith("Optional", StringComparison.Ordinal)) helper = helper[8..];
+            if (helper is "Method" or "AsyncMethod" or "EnumeratorMethod") targets.Add((owner, name));
+            if (helper == "Getter") targets.Add((owner, "get_" + name));
+            if (helper == "Setter") targets.Add((owner, "set_" + name));
+        }
+        bool manual = md.MemberReferences.Any(h => External(h, "0Harmony", "HarmonyLib", "Harmony", "Patch"));
         var helpers = new Dictionary<int, (string Name, int Parameters)>();
         var calls = new List<(string Owner, int Helper, int Parameters, string? Previous)>();
         var module = md.GetGuid(md.GetModuleDefinition().Mvid);
@@ -353,15 +396,54 @@ internal sealed class DllModLaunch
             var method = md.GetMethodDefinition(handle);
             if (method.RelativeVirtualAddress == 0 ||
                 (method.ImplAttributes & MethodImplAttributes.CodeTypeMask) != MethodImplAttributes.IL) continue;
-            var bytes = source.GetMethodBody(method.RelativeVirtualAddress).GetILBytes()!;
-            if (Array.IndexOf(bytes, (byte)0xd0) < 0 && (bytes.Length == 0 || bytes[0] != 0x02)) continue;
-            var il = HarmonyUpdates.Instructions(bytes).ToArray();
+            bool factory = md.StringComparer.Equals(method.Name, "GetTargets") ||
+                (md.StringComparer.Equals(method.Name, "Create") &&
+                 md.GetString(md.GetTypeDefinition(method.GetDeclaringType()).Name).EndsWith("PatchTarget", StringComparison.Ordinal)) ||
+                md.StringComparer.Equals(method.Name, "TargetMethods") || md.StringComparer.Equals(method.Name, "TargetMethod");
+            if (!manual && !factory) continue;
+            var body = source.GetMethodBody(method.RelativeVirtualAddress);
+            var reader = body.GetILReader();
+            // A manual target needs typeof(T) or an ldarg.0/ldstr helper.
+            // Filter before materializing the decoded instruction array.
+            if (!factory && !(reader.Length > 1 && reader.ReadByte() == 0x02 && reader.ReadByte() == 0x72))
+            {
+                bool candidate = false;
+                reader.Reset();
+                while (reader.RemainingBytes > 10)
+                {
+                    if (reader.ReadByte() != 0xd0) continue;
+                    int resume = reader.Offset;
+                    reader.Offset = resume + 3;
+                    if (reader.ReadByte() == 1 && reader.ReadByte() == 0x28)
+                    {
+                        reader.Offset = resume + 9;
+                        if (reader.ReadByte() is 0x72 or 0x28) { candidate = true; break; }
+                    }
+                    reader.Offset = resume;
+                }
+                if (!candidate) continue;
+            }
+            var il = HarmonyUpdates.Instructions(body.GetILBytes()!).ToArray();
             bool Lookup(int i) => i + 3 < il.Length && il[i].Op == 0x72 &&
                 il[i+1].Op == 0x14 && il[i+2].Op == 0x14 && il[i+3].Op == 0x28 &&
                 (External(MetadataTokens.EntityHandle(il[i+3].Operand), "0Harmony", "HarmonyLib", "AccessTools", "Method") ||
                  External(MetadataTokens.EntityHandle(il[i+3].Operand), "0Harmony", "HarmonyLib", "AccessTools", "DeclaredMethod"));
             string Literal(int i) => md.GetUserString(MetadataTokens.UserStringHandle(il[i].Operand & 0xffffff));
-            bool patches = il.Any(x => x.Op is 0x28 or 0x6f &&
+            if (factory)
+            {
+                string? literal = null;
+                foreach (var item in il)
+                {
+                    if (item.Op == 0x72) literal = md.GetUserString(MetadataTokens.UserStringHandle(item.Operand & 0xffffff));
+                    else if (literal != null && item.Op == 0x28 && (item.Operand >> 24) == 0x2b)
+                    {
+                        GenericTarget(item.Operand, literal);
+                        literal = null;
+                    }
+                    else if (item.Op is 0x73 or 0x2a or >= 0x2b and <= 0x45) literal = null;
+                }
+            }
+            bool patches = manual && il.Any(x => x.Op is 0x28 or 0x6f &&
                 External(MetadataTokens.EntityHandle(x.Operand), "0Harmony", "HarmonyLib", "Harmony", "Patch"));
             if (patches && method.Attributes.HasFlag(MethodAttributes.Static) && il[0].Op == 0x02 && Lookup(1))
             {
@@ -382,12 +464,19 @@ internal sealed class DllModLaunch
             {
                 if (il[i].Op != 0xd0 || il[i+1].Op != 0x28 ||
                     !External(MetadataTokens.EntityHandle(il[i+1].Operand), "System.Runtime", "System", "Type", "GetTypeFromHandle")) continue;
-                var token = MetadataTokens.EntityHandle(il[i].Operand);
-                if (token.Kind != HandleKind.TypeReference) continue;
-                var type = md.GetTypeReference((TypeReferenceHandle)token);
-                if (type.ResolutionScope.Kind != HandleKind.AssemblyReference ||
-                    md.GetAssemblyReference((AssemblyReferenceHandle)type.ResolutionScope).GetAssemblyName().FullName != identity) continue;
-                string owner = md.GetString(type.Namespace) + "." + md.GetString(type.Name);
+                if (GameOwner(MetadataTokens.EntityHandle(il[i].Operand)) is not string owner) continue;
+                // Declarative factories (including ModPatchTarget) pass
+                // typeof(T), "member" before optional signature / getter flags.
+                // Only inspect candidate bodies. Never invoke a target factory.
+                if (factory && il[i+2].Op == 0x72)
+                {
+                    string name = Literal(i+2);
+                    targets.Add((owner, name));
+                    // Optional signatures may precede MethodType. Resolve
+                    // accessors by their actual metadata names in the game.
+                    targets.Add((owner, "get_" + name));
+                    targets.Add((owner, "set_" + name));
+                }
                 if (patches && Lookup(i+2)) targets.Add((owner, Literal(i+2)));
                 int next = i + 2;
                 while (next < il.Length && next < i + 6 && il[next].Op == 0x72) next++;
@@ -414,14 +503,17 @@ internal sealed class DllModLaunch
         }
     }
 
-    // A generated Harmony wrapper copies the original method body. Only follow
-    // exact game tokens from unambiguous attributes or AccessTools lookups.
-    // No attribute construction, method execution or name-only overload guesses.
+    // Inspect candidate IL without invoking constructors, mod factories or
+    // game methods. Overloads are a union for access analysis only. Harmony
+    // still selects the actual patch target and its signature.
     private static IEnumerable<EntityHandle> WrapperReferences(PEReader pe, MetadataReader game,
         DllModAudit.RuntimeModule[] selected, Dictionary<(Guid, string), string>? runs, PatchPlanCache? cache, Action<string>? log)
     {
         var targets = new HashSet<(string Owner, string Name)>();
-        bool hit = runs != null && cache?.Load(targets, runs) == true;
+        var members = new HashSet<int>();
+        long start = System.Environment.TickCount64;
+        bool hit = runs != null && cache?.Load(members, runs,
+            game.GetTableRowCount(TableIndex.Field), game.GetTableRowCount(TableIndex.MethodDef)) == true;
         if (!hit)
         {
             string identity = game.GetAssemblyDefinition().GetAssemblyName().FullName;
@@ -458,30 +550,69 @@ internal sealed class DllModLaunch
                     targets.Add((owner[..^(identity.Length + 2)], name));
                 }
             }
-            if (runs != null) cache?.Store(targets, runs);
+            ResolveAccess(pe, game, targets, members);
+            if (runs != null) cache?.Store(members, runs);
         }
-        log?.Invoke($"DLL MOD discovery cache={(cache == null ? "off" : hit ? "hit" : "miss")} targets={targets.Count} scenes={runs?.Count}");
-        if (targets.Count == 0) yield break;
-        var owners = targets.ToLookup(t => t.Owner, t => t.Name);
+        log?.Invoke($"DLL MOD discovery cache={(cache == null ? "off" : hit ? "hit" : "miss")} inferred={members.Count} scenes={runs?.Count} ms={System.Environment.TickCount64-start}");
+        foreach (int token in members) yield return MetadataTokens.EntityHandle(token);
+    }
+
+    private static void ResolveAccess(PEReader pe, MetadataReader game,
+        HashSet<(string Owner, string Name)> targets, HashSet<int> members)
+    {
+        if (targets.Count == 0) return;
+        var owners = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        foreach (var (owner, name) in targets)
+        {
+            if (!owners.TryGetValue(owner, out var names)) owners.Add(owner, names = new(StringComparer.Ordinal));
+            names.Add(name);
+        }
+        var scanned = new HashSet<MethodDefinitionHandle>();
+        void Inspect(MethodDefinitionHandle handle)
+        {
+            if (!scanned.Add(handle)) return;
+            var method = game.GetMethodDefinition(handle);
+            if (method.RelativeVirtualAddress == 0) return;
+            foreach (int token in HarmonyUpdates.MemberTokens(pe.GetMethodBody(method.RelativeVirtualAddress).GetILBytes()!))
+            {
+                var member = MetadataTokens.EntityHandle(token);
+                if (member.Kind == HandleKind.MethodSpecification)
+                    member = game.GetMethodSpecification((MethodSpecificationHandle)member).Method;
+                if (member.Kind == HandleKind.MethodDefinition)
+                {
+                    var def = game.GetMethodDefinition((MethodDefinitionHandle)member);
+                    if ((def.Attributes & MethodAttributes.MemberAccessMask) != MethodAttributes.Family) continue;
+                }
+                else if (member.Kind == HandleKind.FieldDefinition)
+                {
+                    var field = game.GetFieldDefinition((FieldDefinitionHandle)member);
+                    if ((field.Attributes & FieldAttributes.FieldAccessMask) != FieldAttributes.Family) continue;
+                }
+                else continue;
+                members.Add(MetadataTokens.GetToken(member));
+            }
+        }
         foreach (var handle in game.TypeDefinitions)
         {
             var type = game.GetTypeDefinition(handle);
-            if (type.IsNested) continue;
-            string owner = game.GetString(type.Namespace) + "." + game.GetString(type.Name);
-            foreach (var name in owners[owner])
+            if (type.IsNested || !owners.TryGetValue(game.GetString(type.Namespace) + "." + game.GetString(type.Name), out var names)) continue;
+            var current = handle;
+            while (!current.IsNil)
             {
-                var found = type.GetMethods().Where(m => game.StringComparer.Equals(game.GetMethodDefinition(m).Name, name)).Take(2).ToArray();
-                if (found.Length != 1) continue;
-                var method = game.GetMethodDefinition(found[0]);
-                if (method.RelativeVirtualAddress == 0) continue;
-                var body = pe.GetMethodBody(method.RelativeVirtualAddress);
-                foreach (int token in HarmonyUpdates.MemberTokens(body.GetILBytes()!))
+                var owner = game.GetTypeDefinition(current);
+                foreach (var candidate in owner.GetMethods())
+                    if (names.Contains(game.GetString(game.GetMethodDefinition(candidate).Name))) Inspect(candidate);
+                // Roslyn async and iterator wrappers execute the nested MoveNext.
+                foreach (var nested in owner.GetNestedTypes())
                 {
-                    var member = MetadataTokens.EntityHandle(token);
-                    if (member.Kind == HandleKind.MethodSpecification)
-                        member = game.GetMethodSpecification((MethodSpecificationHandle)member).Method;
-                    if (member.Kind is HandleKind.MethodDefinition or HandleKind.FieldDefinition) yield return member;
+                    var state = game.GetTypeDefinition(nested);
+                    string name = game.GetString(state.Name);
+                    int end = name.IndexOf(">d__", StringComparison.Ordinal);
+                    if (end <= 1 || name[0] != '<' || !names.Contains(name[1..end])) continue;
+                    foreach (var move in state.GetMethods())
+                        if (game.StringComparer.Equals(game.GetMethodDefinition(move).Name, "MoveNext")) Inspect(move);
                 }
+                current = owner.BaseType.Kind == HandleKind.TypeDefinition ? (TypeDefinitionHandle)owner.BaseType : default;
             }
         }
     }

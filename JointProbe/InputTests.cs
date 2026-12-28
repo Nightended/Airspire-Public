@@ -116,15 +116,17 @@ internal static class InputTests
         var a = ("a", new byte[] { 1 });
         var b = ("b", new byte[] { 2 });
         var plan = new PatchPlanCache(root, "game", new[] { a, b });
-        var targets = new HashSet<(string,string)> { ("Type", "Run") };
+        var targets = new HashSet<int> { 0x06000001, 0x04000002 };
         var runs = new Dictionary<(Guid,string),string> { [(Guid.Empty,"Test")] = "Scene" };
         plan.Store(targets, runs);
         targets.Clear();
         runs.Clear();
-        if (new PatchPlanCache(root, "game", new[] { b, a }).Load(targets,runs) ||
-            new PatchPlanCache(root, "changed", new[] { a, b }).Load(targets,runs) ||
-            new PatchPlanCache(root, "game", new[] { a, ("b", new byte[] { 3 }) }).Load(targets,runs) ||
-            !plan.Load(targets, runs) || !targets.Contains(("Type","Run")) || runs[(Guid.Empty,"Test")] != "Scene")
+        if (plan.Load(targets, runs, 1, 1) || targets.Count != 0 || runs.Count != 0)
+            throw new Exception("Access plan row outside game metadata");
+        if (new PatchPlanCache(root, "game", new[] { b, a }).Load(targets, runs, 2, 1) ||
+            new PatchPlanCache(root, "changed", new[] { a, b }).Load(targets, runs, 2, 1) ||
+            new PatchPlanCache(root, "game", new[] { a, ("b", new byte[] { 3 }) }).Load(targets, runs, 2, 1) ||
+            !plan.Load(targets, runs, 2, 1) || !targets.SetEquals(new[] { 0x06000001, 0x04000002 }) || runs[(Guid.Empty,"Test")] != "Scene")
             throw new Exception("Patch cache isolation");
         var path = Directory.GetFiles(Path.Combine(root,"AirspirePatchPlans-v1"), "*.plan").Single();
         var bytes = File.ReadAllBytes(path);
@@ -132,10 +134,10 @@ internal static class InputTests
         File.WriteAllBytes(path, bytes);
         targets.Clear();
         runs.Clear();
-        if (plan.Load(targets,runs) || targets.Count != 0 || runs.Count != 0)
+        if (plan.Load(targets, runs, 2, 1) || targets.Count != 0 || runs.Count != 0)
             throw new Exception("Corrupt patch plan");
         plan.Store(targets, runs);
-        if (!plan.Load(targets, runs)) throw new Exception("Empty plan recovery");
+        if (!plan.Load(targets, runs, 2, 1)) throw new Exception("Empty plan recovery");
     }
 
     private static void CheckPortableStartup()
