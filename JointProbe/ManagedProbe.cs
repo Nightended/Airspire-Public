@@ -69,6 +69,7 @@ public partial class ManagedProbe : Control
     {
         _language.Load();
         _modLabState = ReadModLabState();
+        if (ModLab) RestoreEnabledMods();
         var window = GetTree().Root;
         if (OS.HasFeature("ios"))
         {
@@ -439,6 +440,30 @@ public partial class ManagedProbe : Control
     }
 
     private static string ModRecord => ProjectSettings.GlobalizePath("user://Airspire-last-mod-start.txt");
+    private void RestoreEnabledMods()
+    {
+        try
+        {
+            string root = ProjectSettings.GlobalizePath("user://");
+            var names = ModCompatibility.LoadSelection(root, OS.HasFeature("ios"));
+            _launchMod = Array.Find(names, name => name is BaseOnly or DllModAudit.PairName);
+            PortableSelection = Array.FindAll(names, DllModAudit.IsPortable);
+            _textureMods.Clear();
+            foreach (var name in names)
+                if (name != _launchMod && !DllModAudit.IsPortable(name)) _textureMods.Add(name);
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
+        { _modMessage = L("Some Mods are missing."); }
+    }
+
+    private System.Collections.Generic.List<string> SelectedModFiles()
+    {
+        var selected = new System.Collections.Generic.List<string>(_textureMods);
+        if (BaseLibSelected) selected.Add(_launchMod);
+        selected.AddRange(PortableSelection);
+        return selected;
+    }
+
     private string _lastModStage;
     public void RecordModStage(string stage)
     {
@@ -462,9 +487,7 @@ public partial class ManagedProbe : Control
             if (stage == "Starting")
             {
                 _lastModStage = DateTime.UtcNow.ToString("u") + "  " + LaunchModLabel();
-                var selected = new System.Collections.Generic.List<string>(_textureMods);
-                if (BaseLibSelected) selected.Add(_launchMod);
-                selected.AddRange(PortableSelection);
+                var selected = SelectedModFiles();
                 File.WriteAllLines(path + ".selection.tmp", selected);
                 File.Move(path + ".selection.tmp", path + ".selection", true);
             }
@@ -1091,13 +1114,12 @@ public partial class ManagedProbe : Control
                         string.Join(" → ", Array.ConvertAll(lines[1..], line =>
                             line.StartsWith("Mounted ", StringComparison.Ordinal) ? L("Mounted") + line[7..] : L(line))), 14, MutedColor));
                     if (lines[^1] != "Menu reached")
-                        history.AddChild(DashboardLabel(L("Menu not confirmed. Mods are off on restart."), 15, new Color("#efbf84")));
+                        history.AddChild(DashboardLabel(L("Menu not confirmed. Turn off Mods here before retrying."), 15, new Color("#efbf84")));
                 }
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Notify(L("Record unavailable")); }
         Fold("Launch history", history);
-        // Keep the selection in memory only. Reopening the app still starts with Mods off.
         void UpdateSelection()
         {
             var selected = choices.FindAll(item => item.Box.ButtonPressed);
@@ -1108,6 +1130,9 @@ public partial class ManagedProbe : Control
             foreach (var item in selected)
                 if (item.Id != BaseOnly && item.Id != DllModAudit.PairName && !DllModAudit.IsPortable(item.Id))
                     _textureMods.Add(item.Id);
+            try { ModCompatibility.SaveSelection(root, SelectedModFiles()); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            { Notify(L("Could not save Mod selection.")); }
             ShowHomeStatus();
         }
         foreach (var item in choices) item.Box.Toggled += _ => UpdateSelection();
@@ -1602,7 +1627,7 @@ public partial class ManagedProbe : Control
         _bootLog?.Write(error.ToString());
         string message = L("BOOT STOP") + "   " + _language.Detail(error.Message) + "\nAirspire-Boot.txt / Airspire-Code.txt";
         if (_unlockExecuting) message = L("Unlock all failed. Reopen Airspire to check the save backup.") + "\nAirspire-Boot.txt / Airspire-Code.txt";
-        if (ModLab && HasMods) message += "\n" + L("Reopen Mod Lab to start without a Mod.");
+        if (ModLab && HasMods) message += "\n" + L("Reopen Mod Lab and turn off Mods in the Mods tab to play without them.");
         if (_bootStatus != null) _bootStatus.Text = message;
         _status.Text = message;
     }

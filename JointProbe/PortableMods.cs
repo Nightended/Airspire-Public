@@ -150,6 +150,8 @@ internal static partial class DllModAudit
 
     // Desktop-only imports are accepted only for the inspected IL images.
     // Never map a Win32/Linux symbol to an iOS function.
+    internal static bool IsCombatStats(byte[] image) => PlatformImage("CombatStats", image);
+
     private static bool PlatformImage(string name, byte[] bytes) => name switch
     {
         "CombatStats" => Pinned(bytes, "0C86EFB7091BED50C0EC541342E32A80880A93D8DD2CC5DEB2A18F2B9B2459BE"),
@@ -305,6 +307,17 @@ internal static partial class DllModAudit
                 else Directory.Delete(current, true);
             }
             Directory.CreateDirectory(Folder);
+        }
+
+        internal string StageShared(string name, byte[] image)
+        {
+            if (id != Ritsu || !SafePackagePath(name) || name.Contains('/'))
+                throw new InvalidDataException("Invalid shared module.");
+            string folder = Directory.CreateDirectory(Path.Combine(Folder, "shared")).FullName;
+            string path = Path.Combine(folder, name + ".dll");
+            using var output = File.Open(path, FileMode.CreateNew, FileAccess.Write);
+            output.Write(image);
+            return path;
         }
 
         private static bool Mutable(string name) => Path.GetExtension(name).ToLowerInvariant()

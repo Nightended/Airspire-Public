@@ -204,6 +204,7 @@ internal sealed class HarmonyUpdates : IDisposable
         if (_ready) return;
         FlushScenes();
         SceneRuns = null;
+        StatsAssembly = null;
         FlushPackets();
         FinishPortable();
         FinishLoop();
@@ -416,8 +417,13 @@ internal sealed class HarmonyUpdates : IDisposable
     private int _sceneSaved;
     private readonly HashSet<int> _unresolved = new();
 
+    internal Assembly? StatsAssembly { get; set; }
+    private (string Owner, Type Container)? _statsScope;
+
     private void FlushScenes()
     {
+        bool stats = _statsScope != null;
+        _statsScope = null;
         _expectedScene = null;
         _buildingScene = null;
         if (_sceneBatch.Count == 0) return;
@@ -426,8 +432,8 @@ internal sealed class HarmonyUpdates : IDisposable
             var redirects = ResolvePointers(_sceneBatch.ToArray());
             _targets[_game!].Redirect(redirects);
             Progress(redirects.Length);
-            _sceneSaved += redirects.Length - 1;
-            _log?.Invoke($"DLL MOD batch scene methods={redirects.Length} updates=1");
+            if (!stats) _sceneSaved += redirects.Length - 1;
+            _log?.Invoke($"DLL MOD batch {(stats ? "stats" : "scene")} methods={redirects.Length} updates=1");
         }
         catch (Exception ex) { Refusal ??= ex.GetType().Name; throw; }
         finally { _sceneBatch.Clear(); }
@@ -437,8 +443,38 @@ internal sealed class HarmonyUpdates : IDisposable
     // is eligible. Never combine factories, transpilers or multiple owners.
     private void PrepareScene(MethodBase method, object patches)
     {
-        if (SceneRuns == null || SceneRuns.Count == 0) return;
         if (_buildingScene != null) FlushScenes();
+        // CombatStats 0.9.7 registers many targets per class via isolated
+        // processors. Share the bounded redirect queue, never the wrappers.
+        // DeferProcessor flushes before the next processor runs.
+        if (StatsAssembly != null && !_ready && !_flushing && _batches == 0 &&
+            method.Module.Assembly == _game && method is MethodInfo { IsGenericMethod: false } &&
+            method.DeclaringType?.IsGenericType == false)
+        {
+            Array Read(string key) => (Array)patches.GetType().GetField(key)!.GetValue(patches)!;
+            var prefixes = Read("prefixes");
+            var finals = Read("finalizers");
+            if (prefixes.Length == 1 && finals.Length == 1 && Read("postfixes").Length == 0 &&
+                Read("transpilers").Length == 0 && Read("innerprefixes").Length == 0 && Read("innerpostfixes").Length == 0)
+            {
+                var first = prefixes.GetValue(0)!;
+                var last = finals.GetValue(0)!;
+                var ownerField = first.GetType().GetField("owner");
+                var patchMethod = first.GetType().GetProperty("PatchMethod");
+                if (ownerField?.GetValue(first) is string owner && ownerField.GetValue(last) as string == owner &&
+                    patchMethod?.GetValue(first) is MethodInfo { DeclaringType: Type container } &&
+                    container.Assembly == StatsAssembly && (patchMethod.GetValue(last) as MethodInfo)?.DeclaringType == container)
+                {
+                    var original = Original(method).Method;
+                    if (_statsScope != (owner, container) || _sceneBatch.ContainsKey(original)) FlushScenes();
+                    _statsScope = (owner, container);
+                    _buildingScene = original;
+                    return;
+                }
+            }
+        }
+        if (_statsScope != null) FlushScenes();
+        if (SceneRuns == null || SceneRuns.Count == 0) return;
         if (_batches == 0 && !_ready && !_flushing && method.Module.Assembly == _game &&
             method is MethodInfo { Name: "_Ready", IsStatic: false, IsGenericMethod: false } info &&
             info.ReturnType == typeof(void) && info.GetParameters().Length == 0 &&
@@ -660,7 +696,7 @@ internal sealed class HarmonyUpdates : IDisposable
         {
             _buildingScene = null;
             _sceneBatch.Add(original, target);
-            if (_expectedScene == null || _sceneBatch.Count >= 16) FlushScenes();
+            if ((_expectedScene == null && _statsScope == null) || _sceneBatch.Count >= 16) FlushScenes();
             return;
         }
         if (_buildingPacket == original)
@@ -852,6 +888,7 @@ internal sealed class HarmonyUpdates : IDisposable
         _packets.Clear();
         _sceneBatch.Clear();
         SceneRuns = null;
+        StatsAssembly = null;
         _cancelledOwners.Clear();
     }
 }

@@ -562,8 +562,22 @@ internal sealed class DllModLaunch
             ModCompatibility.ForMod(_libraryOwners[name], () => {
                 if (scope.Assemblies.Any(a => string.Equals(a.GetName().Name, name, StringComparison.OrdinalIgnoreCase)))
                     throw new InvalidDataException("Duplicate or conflicting DLL: " + name);
-                using var stream = new MemoryStream(image, false);
-                var dependency = scope.LoadFromStream(stream);
+                Assembly dependency;
+                if (_libraryOwners[name] == "STS2-RitsuLib")
+                {
+                    // RitsuAssetStore resolves ../assets.rpak from Shared.Location.
+                    // A stream load has an empty Location on Mono.
+                    int index = Array.FindIndex(_modules, mod => mod.Id == "STS2-RitsuLib");
+                    string path = _trees[index].StageShared(name, image);
+                    dependency = scope.LoadFromAssemblyPath(path);
+                    if (string.IsNullOrEmpty(dependency.Location))
+                        throw new InvalidDataException("RitsuLib shared module has no location: " + name);
+                }
+                else
+                {
+                    using var stream = new MemoryStream(image, false);
+                    dependency = scope.LoadFromStream(stream);
+                }
                 if (dependency.GetName().Name != name) throw new InvalidDataException("Invalid runtime dependency: " + name);
                 return dependency;
             });
@@ -642,6 +656,10 @@ internal sealed class DllModLaunch
             _modules[i].Id is not ("BaseLib" or "QuickRestart") &&
             (_modules[i].Rule is "models" or "scene" || !audited[i])),
             fastStartup, () => FinishSavedScan(log), grouped);
+        if (fastStartup)
+            for (int i = 0; i < assemblies.Length; ++i)
+                if (_modules[i].Id == "CombatStats" && DllModAudit.IsCombatStats(_modules[i].Image))
+                    _updates.StatsAssembly = assemblies[i];
         if (fastStartup && _sceneRuns != null) _updates.SceneRuns = _sceneRuns;
         _expectSettings = known && extras.Any(m => m.Id == "BonModConfig");
         _expectClone = known && extras.Any(m => m.Id == "FreeLoadout");

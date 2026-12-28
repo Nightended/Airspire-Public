@@ -36,6 +36,35 @@ internal static class ModCompatibility
         finally { if (File.Exists(tmp)) File.Delete(tmp); }
     }
 
+    // The launch journal records attempts, not edits (including an explicit
+    // all-off). Import the old journal only until the first saved preference.
+    internal static void SaveSelection(string root, IEnumerable<string> names) =>
+        Save(Path.Combine(root, "Airspire-enabled-mods.txt"), string.Join("\n", names));
+
+    internal static string[] LoadSelection(string root, bool allowPair)
+    {
+        string path = Path.Combine(root, "Airspire-enabled-mods.txt");
+        if (!File.Exists(path)) path = Path.Combine(root, "Airspire-last-mod-start.txt.selection");
+        var names = Read(path, 32768).Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+        if (names.Length == 0) return names;
+        var installed = new HashSet<string>(LocalMods.Installed(root), StringComparer.Ordinal);
+        installed.UnionWith(DllModAudit.PortableInstalled(root));
+        if (allowPair && File.Exists(DllModAudit.PairPath(root)))
+        {
+            installed.Add("BaseLib");
+            installed.Add(DllModAudit.PairName);
+        }
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string name in names)
+        {
+            string key = name is "BaseLib" or DllModAudit.PairName ? "BaseLib" :
+                DllModAudit.IsPortable(name) ? DllModAudit.PortableId(name) : name;
+            if (!installed.Contains(name) || !seen.Add(key))
+                throw new InvalidDataException("Some Mods are missing.");
+        }
+        return names;
+    }
+
     private static string RulePath(string root, string name)
     {
         if (!DllModAudit.IsPortable(name)) throw new InvalidDataException("Invalid rule target.");

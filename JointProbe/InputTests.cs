@@ -291,6 +291,9 @@ internal static class InputTests
             new Dictionary<string, byte[]> { ["Support"] = Array.Empty<byte>() }));
         Reject(() => DllModAudit.ResolvePortable(helperRoot, new[] { "dll-QuickSL-" + new string('A',64) + ".zip" }, true, true, true));
         var sample = Install("Sample");
+        ModCompatibility.SaveSelection(root, new[] { sample });
+        if (!ModCompatibility.LoadSelection(root, false).SequenceEqual(new[] { sample }))
+            throw new Exception("DLL selection lost");
         string source = Path.Combine(root, "Sample.zip");
         string variant = Path.Combine(root, "variant.zip");
         void Variant(params string[] paths)
@@ -624,6 +627,17 @@ internal static class InputTests
         Make(manifest.Replace("sample", "second"), "images/other.png");
         var second = LocalMods.Install(root, source, _ => { });
         LocalMods.CheckSelection(root, new() { installed, second });
+        string journal = Path.Combine(root, "Airspire-last-mod-start.txt.selection");
+        File.WriteAllText(journal, installed);
+        if (ModCompatibility.LoadSelection(root, false).Single() != installed) throw new Exception("Legacy selection lost");
+        ModCompatibility.SaveSelection(root, new[] { installed, second });
+        if (!ModCompatibility.LoadSelection(root, false).SequenceEqual(new[] { installed, second }))
+            throw new Exception("Texture selection lost");
+        ModCompatibility.SaveSelection(root, Array.Empty<string>());
+        if (ModCompatibility.LoadSelection(root, false).Length != 0) throw new Exception("Disabled Mods restored");
+        ModCompatibility.SaveSelection(root, new[] { installed, "missing" });
+        try { ModCompatibility.LoadSelection(root, false); throw new Exception("Missing Mod accepted"); }
+        catch (InvalidDataException) { }
         Make(manifest.Replace("sample", "third"), target);
         var third = LocalMods.Install(root, source, _ => { });
         foreach (var conflict in new[] { installed, third })
