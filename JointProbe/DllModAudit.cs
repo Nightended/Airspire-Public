@@ -91,16 +91,75 @@ internal static partial class DllModAudit
         return modules.ToArray();
     }
 
-    private static (byte[] Pack, string[] Paths) ReadPairPack(byte[] pack)
+    internal static LocalMods.Manifest ReadVisualPack(ZipArchive archive, Stream? destination)
     {
-        using var stream = new MemoryStream(pack, writable: false);
-        using var reader = new BinaryReader(stream);
-        if (pack.Length < 116 || reader.ReadUInt32() != 0x43504447 || reader.ReadUInt32() != 3 ||
+        var files = ReadEntries(archive, true);
+        var (entry, json) = FindManifest(files.Values);
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        string id = Value(root, "id");
+        string name = Value(root, "pck_name");
+        if (name.Length == 0) name = id;
+        string prefix = entry.FullName[..^entry.Name.Length];
+        if (!Regex.IsMatch(id, @"\A[A-Za-z0-9][A-Za-z0-9_-]{0,39}\z") ||
+            !SafePackagePath(name) || name.Contains('/') ||
+            !root.TryGetProperty("has_pck", out var pck) || pck.ValueKind != JsonValueKind.True ||
+            !root.TryGetProperty("has_dll", out var dll) || dll.ValueKind != JsonValueKind.False ||
+            root.EnumerateObject().Select(f => f.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != root.EnumerateObject().Count() ||
+            (root.TryGetProperty("dependencies", out var deps) && (deps.ValueKind != JsonValueKind.Array || deps.GetArrayLength() != 0)) ||
+            (root.TryGetProperty("affects_gameplay", out var gameplay) && gameplay.ValueKind != JsonValueKind.False) ||
+            !files.TryGetValue(prefix + name + ".pck", out var payload) ||
+            files.Values.Any(f => f != entry && f != payload && Path.GetExtension(f.Name).ToLowerInvariant() is not (".txt" or ".md")))
+            throw new InvalidDataException("Expected a standalone visual PCK and its manifest.");
+        if (ParseVersion(root, "min_game_version") is Version min && min > GameApi ||
+            ParseVersion(root, "max_game_version") is Version max && max < GameApi)
+            throw new InvalidDataException("Visual Mod requires another game version.");
+        // Stream the payload once. Only the directory needs random access.
+        using var source = payload.Open();
+        byte[] header = new byte[40];
+        source.ReadExactly(header);
+        using var reader = new BinaryReader(new MemoryStream(header, false));
+        var (start, index) = PackHeader(reader, payload.Length);
+        if (payload.Length - index > 5 << 20) throw new InvalidDataException("Oversized PCK index.");
+        destination?.Write(header);
+        byte[] buffer = new byte[65536];
+        for (long left = index - 40; left > 0;)
+        {
+            int size = (int)Math.Min(left, buffer.Length);
+            source.ReadExactly(buffer.AsSpan(0, size));
+            destination?.Write(buffer, 0, size);
+            left -= size;
+        }
+        byte[] directory = new byte[(int)(payload.Length - index)];
+        source.ReadExactly(directory);
+        if (source.ReadByte() != -1) throw new InvalidDataException("Oversized PCK.");
+        var (compact, paths) = FilterDirectory(directory, 0, index - start, true);
+        destination?.Write(compact);
+        return new LocalMods.Manifest(id.ToLowerInvariant(), id, new(), payload.Length, paths);
+    }
+
+    private static (long Start, long Index) PackHeader(BinaryReader reader, long length)
+    {
+        if (length < 116 || reader.ReadUInt32() != 0x43504447 || reader.ReadUInt32() != 3 ||
             reader.ReadUInt32() != 4 || reader.ReadUInt32() != 5) throw new InvalidDataException("Unsupported DLL Mod PCK.");
         reader.ReadUInt32(); // Godot 4.5 patch version.
         if (reader.ReadUInt32() != 2) throw new InvalidDataException("Unsupported DLL Mod PCK storage.");
         long start = reader.ReadInt64(), index = reader.ReadInt64();
-        if (start < 112 || index < start || index > pack.Length - 4) throw new InvalidDataException("Invalid DLL Mod PCK index.");
+        if (start < 112 || index < start || index > length - 4) throw new InvalidDataException("Invalid DLL Mod PCK index.");
+        return (start, index);
+    }
+
+    private static (byte[] Pack, string[] Paths) ReadPairPack(byte[] pack)
+    {
+        using var header = new BinaryReader(new MemoryStream(pack, false));
+        var (start, index) = PackHeader(header, pack.Length);
+        return FilterDirectory(pack, (int)index, index - start, false);
+    }
+
+    private static (byte[] Pack, string[] Paths) FilterDirectory(byte[] pack, int index, long dataSize, bool visual)
+    {
+        using var stream = new MemoryStream(pack, false);
+        using var reader = new BinaryReader(stream);
         stream.Position = index;
         int count = reader.ReadInt32();
         if (count is < 1 or > 4096) throw new InvalidDataException("Invalid DLL Mod PCK size.");
@@ -118,7 +177,7 @@ internal static partial class DllModAudit
             string name = utf8.GetString(reader.ReadBytes(length)).TrimEnd('\0');
             long offset = reader.ReadInt64(), size = reader.ReadInt64();
             reader.ReadBytes(16);
-            if (reader.ReadUInt32() != 0 || offset < 0 || offset > index - start || size < 0 || size > index - start - offset ||
+            if (reader.ReadUInt32() != 0 || offset < 0 || offset > dataSize || size < 0 || size > dataSize - offset ||
                 name.Split('/').Any(part => part.Length == 0 || part is "." or ".." || part.Any(char.IsControl)) ||
                 name.Contains(':') || name.Contains('\\') || !all.Add(name) ||
                 Path.GetExtension(name).ToLowerInvariant() is ".gdextension" or ".gdnlib" or ".dll" or ".dylib" or ".so" or ".exe")
@@ -127,6 +186,17 @@ internal static partial class DllModAudit
             // Keep those entries outside the mounted index, leaving payload offsets intact.
             if (name.ToLowerInvariant() is "project.binary" or "project.godot" or "override.cfg" or ".godot/uid_cache.bin" or
                 ".godot/global_script_class_cache.cfg" or ".godot/extension_list.cfg") continue;
+            if (visual)
+            {
+                // Use the game's own scripts. Exported scenes may reference them.
+                string key = name.ToLowerInvariant();
+                if (key is "icon.svg" or "icon.svg.import" || key.EndsWith(".gd.remap") ||
+                    key.EndsWith(".gdc") || key.EndsWith(".gd")) continue;
+                if (Path.GetExtension(key) is not (".import" or ".remap" or ".ctex" or ".res" or ".scn" or
+                    ".spatlas" or ".spskel" or ".gdshader" or ".png" or ".webp" or ".jpg") ||
+                    key.EndsWith(".remap") && !key.EndsWith(".tscn.remap") && !key.EndsWith(".tres.remap"))
+                    throw new InvalidDataException("Unsupported visual PCK resource: " + name);
+            }
             paths.Add(name);
             records.Add((record, (int)stream.Position - record));
         }
@@ -145,7 +215,7 @@ internal static partial class DllModAudit
         return (pack, paths.ToArray());
     }
 
-    private static Dictionary<string, ZipArchiveEntry> ReadEntries(ZipArchive zip, bool portable = false)
+    private static Dictionary<string, ZipArchiveEntry> ReadEntries(ZipArchive zip, bool portable = false, long limit = LocalMods.MaxArchive)
     {
         var entries = new Dictionary<string, ZipArchiveEntry>(StringComparer.OrdinalIgnoreCase);
         var paths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -160,7 +230,7 @@ internal static partial class DllModAudit
                 !(portable ? SafePackagePath(directory ? name[..^1] : name) :
                     PackagePath.IsMatch(directory ? name + "placeholder" : name)) ||
                 name.Split('/').Any(segment => segment is "." or "..") ||
-                entry.Length < 0 || entry.Length > LocalMods.MaxArchive || (bytes += entry.Length) > LocalMods.MaxArchive)
+                entry.Length < 0 || entry.Length > LocalMods.MaxArchive || (bytes += entry.Length) > limit)
                 throw new InvalidDataException("Invalid DLL Mod ZIP layout.");
             if (portable)
             {

@@ -84,6 +84,80 @@ internal static partial class DllModAudit
             ? PackageKind.Pair : PackageKind.Portable;
     }
 
+    // The desktop loader chooses an API variant and loads it from disk.
+    // Materialize just the selected managed graph at import. Never execute
+    // the dispatcher or extract arbitrary paths from its descriptor.
+    private const string Ritsu = "STS2-RitsuLib";
+    private const string FacadeHash = "93E40803659B3D9209957D10E53D756BD8D15E7068E3E551FA0F46A56C000D54";
+    private const string RuntimeHash = "24FE43ECB7ABF84A9CDAB7292E5DB064531C68DA7DAEDDC7ACA8C3E91BD68DA8";
+    private const string UiHash = "E2E10C892BE91E8277546EAF4DFCC719BCCE18BA13C1EA0A28D2122F6FE6FF71";
+    internal static Version SelectVariant(IEnumerable<Version> versions, Version game) =>
+        versions.Where(v => v <= game).OrderByDescending(v => v).FirstOrDefault()
+        ?? throw new InvalidDataException("No compatible Mod runtime for this game version.");
+
+    private static string ProjectVariants(string source, Func<string> temporary)
+    {
+        using var file = LocalMods.Open(source);
+        using var zip = LocalMods.OpenArchive(file);
+        var descriptor = zip.Entries.FirstOrDefault(e => e.Name == "ritsulib-variants.manifest");
+        if (descriptor == null) return source;
+        // Debug symbols and XML docs across all desktop targets exceed 64 MiB.
+        // Bound the index scan separately. The normalized package retains the usual caps.
+        var entries = ReadEntries(zip, true, 96L << 20);
+        var (entry, json) = FindManifest(entries.Values);
+        string prefix = entry.FullName[..^entry.Name.Length];
+        var manifest = ReadManifest(descriptor);
+        using var metadata = JsonDocument.Parse(json);
+        if (Value(metadata.RootElement, "id") != Ritsu || descriptor.FullName != prefix + descriptor.Name ||
+            entries.Keys.Any(k => !k.StartsWith(prefix, StringComparison.Ordinal)) ||
+            !Pinned(manifest, "385F75CD3548EB2193445A7ADF3CE095AD16FD1286ED4EB355ACE28FB1AA6F62"))
+            throw new InvalidDataException("Unsupported RitsuLib variant manifest.");
+        using var doc = JsonDocument.Parse(manifest);
+        var variants = doc.RootElement.GetProperty("variants").EnumerateArray()
+            .ToDictionary(v => Version.Parse(Value(v, "compatTarget")));
+        var target = SelectVariant(variants.Keys, GameApi);
+        string result = temporary();
+        using var output = ZipFile.Open(result, ZipArchiveMode.Create);
+        void Put(string name, byte[] bytes)
+        {
+            var member = output.CreateEntry(name, CompressionLevel.Fastest);
+            member.LastWriteTime = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+            using var stream = member.Open();
+            stream.Write(bytes);
+        }
+        void Copy(string from, string to, string digest)
+        {
+            if (!entries.TryGetValue(prefix + from, out var item))
+                throw new InvalidDataException("Missing runtime file: " + from);
+            var bytes = Read(item, 12 << 20);
+            if (!Pinned(bytes, digest.ToUpperInvariant())) throw new InvalidDataException("Modified runtime file: " + from);
+            Put(to, bytes);
+        }
+        void Group(JsonElement list, string folder)
+        {
+            foreach (var part in list.EnumerateArray())
+            {
+                string name = Value(part, "assembly") + ".dll";
+                Copy(folder + name, name, Value(part, "sha256"));
+            }
+        }
+        Put(Ritsu + ".json", json);
+        Group(doc.RootElement.GetProperty("shared"), "shared/");
+        Group(variants[target].GetProperty("files"), $"compat/{target}/");
+        Copy("assets.rpak", "assets.rpak", "8BB52B7BB4F9FCDE97A151D38315C29E6BDB4BD147A9C6DA854AD85D4C5A83AB");
+        return result;
+    }
+
+    // Desktop-only imports are accepted only for the inspected IL images.
+    // Never map a Win32/Linux symbol to an iOS function.
+    private static bool PlatformImage(string name, byte[] bytes) => name switch
+    {
+        "CombatStats" => Pinned(bytes, "0C86EFB7091BED50C0EC541342E32A80880A93D8DD2CC5DEB2A18F2B9B2459BE"),
+        Ritsu + ".Runtime" => Pinned(bytes, RuntimeHash),
+        Ritsu + ".Ui" => Pinned(bytes, UiHash),
+        _ => false
+    };
+
     internal static string InstallPortable(string root, string source)
     {
         string store = LocalMods.Store(root);
@@ -116,6 +190,7 @@ internal static partial class DllModAudit
             string original = Temp();
             using (var input = LocalMods.Open(source))
             using (var output = new FileStream(original, FileMode.CreateNew)) input.CopyTo(output);
+            original = ProjectVariants(original, Temp);
             using (var file = LocalMods.Open(original))
             using (var zip = LocalMods.OpenArchive(file))
             {
@@ -497,6 +572,11 @@ internal static partial class DllModAudit
                 if (Path.GetExtension(path).ToLowerInvariant() is ".cs" or ".csproj" or ".props" or ".targets" or ".ps1")
                     continue;
             }
+            if (id == Ritsu && path == "assets.rpak")
+            {
+                sidecars.Add(path, Read(file, 8 << 20));
+                continue;
+            }
             if (Path.GetExtension(path).ToLowerInvariant() is not
                 ("" or ".json" or ".txt" or ".md" or ".ini" or ".cfg" or ".toml" or ".yaml" or ".yml" or
                 ".xml" or ".csv" or ".png" or ".webp" or ".jpg" or ".jpeg" or ".ogg" or ".wav" or ".translation"))
@@ -524,7 +604,7 @@ internal static partial class DllModAudit
             throw new InvalidDataException(id + ": managed IL-only DLL required.");
         var md = pe.GetMetadataReader();
         if (!md.IsAssembly || md.GetString(md.GetAssemblyDefinition().Name) != (archiveOnly ? id + ".Bootstrap" : id) ||
-            md.AssemblyFiles.Count != 0 || (!archiveOnly && !jmc &&
+            md.AssemblyFiles.Count != 0 || (!archiveOnly && !jmc && !PlatformImage(id, image) &&
             md.MethodDefinitions.Any(h => (md.GetMethodDefinition(h).Attributes & MethodAttributes.PinvokeImpl) != 0)))
             throw new InvalidDataException(id + ": DLL identity mismatch, extra module or native import.");
         if (headers.CoffHeader.Machine == Machine.Amd64)
@@ -544,7 +624,20 @@ internal static partial class DllModAudit
         else if (headers.CoffHeader.Machine is not (Machine.I386 or Machine.Arm64))
             throw new InvalidDataException(id + ": unsupported architecture.");
         var references = References(md);
-        if (!references.ContainsKey("sts2") && !references.ContainsKey("0Harmony"))
+        if (id == Ritsu)
+        {
+            if (!Pinned(image, FacadeHash) || !privateDlls.TryGetValue(Ritsu + ".Runtime", out var runtimeImage) ||
+                !Pinned(runtimeImage, RuntimeHash) || privateDlls.Count != 4 ||
+                !privateDlls.TryGetValue(Ritsu + ".Ui", out var ui) || !Pinned(ui, UiHash) ||
+                !privateDlls.TryGetValue(Ritsu + ".Shared", out var shared) ||
+                !Pinned(shared, "B36CA97E82DC430362657D38F4FE53296DB89436DDD6318DAB27DE226C88492A") ||
+                !privateDlls.TryGetValue(Ritsu + ".Settings", out var settingsImage) ||
+                !Pinned(settingsImage, "EEE5D878F7317CE2DE9E170812540F7405EC264180F879E3AA82AFCF75E83775") ||
+                !sidecars.TryGetValue("assets.rpak", out var assets) ||
+                !Pinned(assets, "8BB52B7BB4F9FCDE97A151D38315C29E6BDB4BD147A9C6DA854AD85D4C5A83AB"))
+                throw new InvalidDataException("Import the complete RitsuLib 0.6.27 workshop ZIP.");
+        }
+        else if (!references.ContainsKey("sts2") && !references.ContainsKey("0Harmony"))
             throw new InvalidDataException(id + ": no game or Harmony reference.");
         if (!archiveOnly) ValidateLibraries(privateDlls, references);
         bool newer = references.Any(r => r.Key.StartsWith("System.", StringComparison.Ordinal) && r.Value.Major > 9);
@@ -630,7 +723,7 @@ internal static partial class DllModAudit
                 var md = pe.GetMetadataReader();
                 if (!md.IsAssembly || md.GetString(md.GetAssemblyDefinition().Name) != name ||
                     md.GetAssemblyDefinition().Version < minimum || md.AssemblyFiles.Count != 0 ||
-                    md.MethodDefinitions.Any(h => (md.GetMethodDefinition(h).Attributes & MethodAttributes.PinvokeImpl) != 0))
+                    !PlatformImage(name, bytes) && md.MethodDefinitions.Any(h => (md.GetMethodDefinition(h).Attributes & MethodAttributes.PinvokeImpl) != 0))
                     throw new InvalidDataException("Invalid runtime dependency: " + name);
                 if (seen.Add(name)) Visit(References(md));
             }
@@ -686,7 +779,17 @@ internal static partial class DllModAudit
                 if (!resources.TryAdd(path, mod.Id))
                     throw new InvalidDataException($"Duplicate Mod resource: {resources[path]} + {mod.Id} / {path}");
             using var stream = new MemoryStream(mod.Image, false);
-            if (libraries.ContainsKey(mod.Id) || !inventory.TryAdd(mod.Id, Identity(stream).Version))
+            var identity = Identity(stream);
+            if (identity.Name != (mod.Id == Ritsu ? Ritsu + ".Runtime" : mod.Id))
+                throw new InvalidDataException("Unexpected Mod assembly identity: " + mod.Id);
+            if (mod.Id == Ritsu && mod.Libraries != null)
+                foreach (var (key, bytes) in mod.Libraries)
+                {
+                    using var shared = new MemoryStream(bytes, false);
+                    if (libraries.ContainsKey(key) || !inventory.TryAdd(key, Identity(shared).Version))
+                        throw new InvalidDataException("Duplicate RitsuLib dependency: " + key);
+                }
+            if (libraries.ContainsKey(identity.Name) || !inventory.TryAdd(identity.Name, identity.Version))
                 throw new InvalidDataException("Duplicate or conflicting DLL: " + mod.Id);
         }
         var gaps = new SortedSet<string>(StringComparer.Ordinal);
@@ -694,7 +797,7 @@ internal static partial class DllModAudit
         foreach (var mod in modules)
         {
             var available = new Dictionary<string, Version>(inventory, StringComparer.OrdinalIgnoreCase);
-            if (mod.Libraries != null)
+            if (mod.Libraries != null && mod.Id != Ritsu)
             {
                 foreach (var (name, bytes) in mod.Libraries)
                 {
@@ -785,6 +888,12 @@ internal static partial class DllModAudit
             if ((total += item.Image.Length + item.Pack.Length + item.Libraries.Values.Sum(data => data.Length) + item.Sidecars.Values.Sum(data => data.Length)) > LocalMods.MaxArchive)
                 throw new InvalidDataException("Combined DLL Mod limit: 64 MiB.");
         }
+        // Only expose explicitly shared contract libraries. Other helper DLLs
+        // stay private. Direct references also establish initialization order
+        // for consumers whose manifests omit the framework dependency.
+        var sharedOwners = new Dictionary<string, Package>(StringComparer.OrdinalIgnoreCase);
+        if (packages.TryGetValue(Ritsu, out var framework))
+            foreach (var key in framework.Libraries.Keys) sharedOwners.Add(key, framework);
         var versions = new Dictionary<string, Version>(StringComparer.Ordinal);
         if (baseLib) versions.Add("BaseLib", new Version(3, 4, 10));
         if (quick) versions.Add("QuickRestart", new Version(2, 0, 0));
@@ -811,12 +920,25 @@ internal static partial class DllModAudit
                     if (provider.BinaryVersion < version)
                         throw new InvalidDataException(info.Id + ": incompatible dependency " + name);
                 }
+                else if (sharedOwners.TryGetValue(name, out var host) && !ReferenceEquals(host, package))
+                    Visit(host);
                 if (name == "BaseLib" && !baseLib || name == "QuickRestart" && !quick)
                     throw new InvalidDataException(info.Id + " requires " + name);
             }
             visiting.Remove(info.Id);
             versions.Add(info.Id, info.Version);
-            order.Add(new RuntimeModule(info.Id, package.Json, package.Image, package.Pack, package.Paths, package.Sidecars, profiles[info.Id], package.Libraries));
+            var module = new RuntimeModule(info.Id, package.Json, package.Image, package.Pack, package.Paths, package.Sidecars, profiles[info.Id], package.Libraries);
+            // ModManager discovers initializers in the main image. Keep the
+            // forwarding assembly for consumers compiled against its public API.
+            if (info.Id == Ritsu)
+            {
+                var libs = new Dictionary<string, byte[]>(package.Libraries, StringComparer.OrdinalIgnoreCase);
+                var implementation = libs[Ritsu + ".Runtime"];
+                libs.Remove(Ritsu + ".Runtime");
+                libs.Add(Ritsu, package.Image);
+                module = module with { Image = implementation, Libraries = libs };
+            }
+            order.Add(module);
         }
         var providers = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         foreach (var package in packages.Values)

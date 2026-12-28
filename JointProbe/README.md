@@ -363,3 +363,14 @@ python -m JointProbe.menu_report Airspire-Boot.txt Airspire-Memory.txt
 - **65** 同一次初始化复用模组兼容性判断，在同一方法中去重反射解析，按元数据基线复用泛型分发所需的标记。保留原补丁时序。
 
 一次真机回归中记录冷启动至菜单时间、联机进房及地图切换耗时、战斗窗口 FPS 和长帧、第三章最低可用余量。检查 TARGET、WARM、LOAD、LAN reserve 和 ROOM trim，确认回菜单恢复、重新进房及双方校验正常。桌面合成测试无法测定 iPad 的帧率和内存收益。
+
+## M2.19.66–70 创意工坊兼容性
+
+目标为 Windows v0.115.0 与通用 Mod Lab。每个下列原包单独导入，默认关闭。工坊 DLL 拥有应用权限，请只使用来源明确的模组。
+
+- **66** CombatStats 0.9.7 的剪贴板实现带有 Windows 系统调用。兼容规则仅匹配核对过的 IL 文件，保留其平台判断，未给 iOS 增加 Windows 剪贴板支持。未知原生导入仍会被拒绝。
+- **67** 独立视觉模组可使用清单和同目录的 Godot 4.5 PCK。要求明确声明有 PCK、无 DLL、无前置依赖且不改变玩法。按 64 KiB 分块写入，过滤项目设置、全局缓存和随包导出的脚本，保留场景映射与贴图。挂载顺序在性能覆盖层之后。仅用于可信资源，路径过滤不能保证场景安全。
+- **68–69** RitsuLib 0.6.27 的原始 ZIP 需保留 variants 清单、compat、shared 和 assets.rpak。选用不高于游戏版本的最高兼容目标（本次为 0.114.0），验证并仅保留所需文件。由游戏发现 Runtime 中的初始化入口，保留转发程序集和共享库供依赖方使用。参考安卓 port-mod 的 RitsuLibCompatPatches，未照搬旧版测试方法补丁。桌面查看器未打包。其他版本仍需单独核对。
+- **70** 本地回归覆盖三份原包导入、视觉资源挂载、重复导入以及与 JmcModLib、QuickSL、LAN Connect 的依赖解析和入口发现。公开测试只使用合成样本。Mod Lab 构建保留 FileSystem.Watcher、Channels、ZipFile 和互操作签名，供动态加载的 DLL 使用。
+
+真机验收可复用同一 IPA。先验证伤害统计面板和静默猎手选角、战斗、商店及休息处，再启用 RitsuLib 检查日志中是否出现 DLL MOD RitsuLib initialized，最后加入原联机组合。导入成功或发现入口均不能证明 Harmony 补丁已经执行。

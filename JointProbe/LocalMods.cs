@@ -19,13 +19,14 @@ internal static class LocalMods
     private static readonly byte[] PngSignature = { 137, 80, 78, 71, 13, 10, 26, 10 };
     private static readonly byte[] PngHeader = { 0, 0, 0, 13, 73, 72, 68, 82 };
     internal sealed record Texture(ZipArchiveEntry File, int Width, int Height);
-    internal sealed record Manifest(string Id, string Name, List<Texture> Textures);
+    internal sealed record Manifest(string Id, string Name, List<Texture> Textures, long PackLength = 0, string[]? Paths = null);
 
     internal static void CheckSelection(string root, List<string> names)
     {
         var ids = new HashSet<string>(StringComparer.Ordinal);
         var paths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        long bytes = 0, pixels = 0;
+        long bytes = 0, pixels = 0, packed = 0;
+        int pngCount = 0;
         foreach (string name in names)
         {
             using var input = Open(InstalledPath(root, name));
@@ -33,12 +34,18 @@ internal static class LocalMods
             using var archive = OpenArchive(input);
             var manifest = Read(archive);
             if (!ids.Add(manifest.Id)) throw new InvalidDataException("Duplicate Mod: png_" + manifest.Id);
+            if (manifest.PackLength != 0)
+            {
+                if ((packed += manifest.PackLength) > MaxArchive) throw new InvalidDataException("Combined PCK limit: 64 MiB");
+                foreach (string path in manifest.Paths!)
+                    if (!paths.TryAdd(path, manifest.Id)) throw new InvalidDataException("Duplicate Mod resource: " + path);
+            }
             foreach (var texture in manifest.Textures)
             {
                 if (!paths.TryAdd(texture.File.FullName, manifest.Id))
                     throw new InvalidDataException($"Duplicate Mod resource: png_{paths[texture.File.FullName]} + png_{manifest.Id} / {texture.File.FullName}");
                 pixels += (long)texture.Width * texture.Height;
-                if (paths.Count > 32 || pixels > 16 * 1024 * 1024)
+                if (++pngCount > 32 || pixels > 16 * 1024 * 1024)
                     throw new InvalidDataException("Combined limit: 32 textures, 64 MiB decoded");
             }
         }
@@ -141,10 +148,13 @@ internal static class LocalMods
         throw new InvalidDataException("Invalid local Mod package.");
     }
 
-    internal static Manifest Read(ZipArchive archive)
+    internal static Manifest Read(ZipArchive archive, Stream? destination = null)
     {
         if (archive.Entries.Count is < 2 or > 128)
             throw new InvalidDataException("Invalid local Mod package.");
+        foreach (var file in archive.Entries)
+            if (file.Name.EndsWith(".pck", StringComparison.OrdinalIgnoreCase))
+                return DllModAudit.ReadVisualPack(archive, destination);
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var textures = new List<Texture>();
         ZipArchiveEntry? manifest = null;

@@ -999,9 +999,9 @@ public partial class ManagedProbe : Control
         var filters = new System.Collections.Generic.List<Action<string>>();
         bool Library(string key) => dependencies.Contains(key) || key.EndsWith("Lib", StringComparison.OrdinalIgnoreCase)
             || key.EndsWith("API", StringComparison.OrdinalIgnoreCase) || key.Equals("ModConfig", StringComparison.OrdinalIgnoreCase);
-        foreach (string group in new[] { "Libraries", "Content Mods", "Texture Mods" })
+        foreach (string group in new[] { "Libraries", "Content Mods", "Visual Mods" })
         {
-            var members = rows.FindAll(row => (row.Texture ? "Texture Mods" : Library(row.Key) ? "Libraries" : "Content Mods") == group);
+            var members = rows.FindAll(row => (row.Texture ? "Visual Mods" : Library(row.Key) ? "Libraries" : "Content Mods") == group);
             if (members.Count == 0) continue;
             var heading = LauncherButton("");
             heading.Flat = true;

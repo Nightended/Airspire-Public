@@ -34,6 +34,7 @@ internal sealed class DllModLaunch
         if (_delayValidation) _updates!.ValidateTargets();
     }
     private Assembly? _harmony;
+    private Type? _ritsuFramework;
     private int ExpectedQuick => _modules.Any(m => m.Id == "QuickRestart") ? 4 : 0;
     private bool HasBase => _modules[0].Id == "BaseLib";
     private int ExpectedBase => HasBase ? 315 : 0;
@@ -594,6 +595,11 @@ internal sealed class DllModLaunch
                         _ = field.FieldType;
                         log("DLL MOD JmcModLib persistence signature verified");
                     }
+                    if (module.Id == "STS2-RitsuLib")
+                    {
+                        _ritsuFramework = assembly.GetType("STS2RitsuLib.RitsuLibFramework", true)!;
+                        log("DLL MOD RitsuLib runtime=0.114.0 facade=shared");
+                    }
                     return assembly.GetTypes();
                 }
                 catch (ReflectionTypeLoadException ex)
@@ -754,6 +760,17 @@ internal sealed class DllModLaunch
             Trace("registration-failed");
             log("DLL MOD initialization incomplete; loaded=" + string.Join(",", loaded));
             throw new InvalidDataException("DLL Mod initialization incomplete. Restart Mod Lab.");
+        }
+        if (_ritsuFramework != null)
+        {
+            if (_ritsuFramework.GetProperty("IsInitialized", Static)?.GetValue(null) is not true)
+            {
+                var cause = _ritsuFramework.GetProperty("InitializationFailure", Static)?.GetValue(null) as Exception;
+                var failure = new InvalidDataException("STS2-RitsuLib: runtime initializer failed.", cause);
+                failure.Data["Airspire.ModOwner"] = "STS2-RitsuLib";
+                throw failure;
+            }
+            log("DLL MOD RitsuLib initialized");
         }
         _initializersChecked = true;
         Trace("initialized");

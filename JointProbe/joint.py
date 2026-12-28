@@ -42,7 +42,8 @@ MOD_NETWORK = tuple("System.Net." + part for part in (
     "WebSockets", "WebSockets.Client", "Sockets", "NetworkInformation", "NameResolution", "Security",
 ))
 # Imported DLLs can reach these facades and their implementation only at runtime.
-MOD_SUPPORT = ("System.ObjectModel", "System.ComponentModel", "System.Runtime.Serialization.Primitives",
+MOD_SUPPORT = ("System.IO.FileSystem.Watcher", "System.Threading.Channels", "System.IO.Compression.ZipFile",
+               "System.ObjectModel", "System.ComponentModel", "System.Runtime.Serialization.Primitives",
                "System.Runtime.Serialization.Xml", "System.Private.DataContractSerialization",
                "System.Xml.XDocument", "System.Xml.Linq", "System.Xml.ReaderWriter",
                "System.Private.Xml.Linq", "System.Private.Xml")
@@ -233,6 +234,8 @@ def stage_host(work, ios):
                   '<TrimmerRootAssembly Include="mscorlib" />'
                   '<_BundlerEnvironmentVariables Include="DOTNET_MODIFIABLE_ASSEMBLIES" Value="debug" Overwrite="true" />')
         roots += "".join(f'<TrimmerRootAssembly Include="{name}" />' for name in MOD_NETWORK + MOD_SUPPORT + (
+            # Generated interop signatures in imported UI libraries.
+            "System.Runtime.InteropServices",
             # BaseLib.ModConfig registers type converters before applying patches.
             "System.ComponentModel.TypeConverter",
             "System.Reflection.Emit", "System.Reflection.Emit.ILGeneration", "System.Reflection.Emit.Lightweight",

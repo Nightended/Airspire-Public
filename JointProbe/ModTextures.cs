@@ -11,7 +11,10 @@ internal static class ModTextures
 {
     private sealed record Target(LocalMods.Texture Texture, string Resource, string Imported);
 
-    internal static void ValidateTargets(string documents, LocalMods.Manifest mod) => Plan(documents, mod);
+    internal static void ValidateTargets(string documents, LocalMods.Manifest mod)
+    {
+        if (mod.PackLength == 0) Plan(documents, mod);
+    }
 
     private static List<Target> Plan(string documents, LocalMods.Manifest mod)
     {
@@ -68,10 +71,24 @@ internal static class ModTextures
             throw new InvalidDataException("An installed Mod ZIP has changed.");
         input.Position = 0;
         using var archive = LocalMods.OpenArchive(input);
-        var mod = LocalMods.Read(archive);
-        var targets = Plan(documents, mod);
         string output = Path.Combine(LocalMods.Store(root), ".runtime-" + hash + ".pck");
         string partial = output + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        if (archive.Entries.Any(e => e.Name.EndsWith(".pck", StringComparison.OrdinalIgnoreCase)))
+        {
+            yield return "Preparing Mod PCK " + selected[..^21];
+            try
+            {
+                LocalMods.Manifest visual;
+                using (var stream = File.Create(partial)) visual = LocalMods.Read(archive, stream);
+                File.Move(partial, output, overwrite: true);
+                if (!ProjectSettings.LoadResourcePack(output, true)) throw new IOException("Could not mount Mod PCK.");
+                log($"MOD visual PCK mounted id={visual.Id} resources={visual.Paths.Length}");
+            }
+            finally { File.Delete(partial); }
+            yield break;
+        }
+        var mod = LocalMods.Read(archive);
+        var targets = Plan(documents, mod);
         var scratch = Directory.CreateTempSubdirectory("AirspireMod-");
         try
         {

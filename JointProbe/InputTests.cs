@@ -506,6 +506,72 @@ internal static class InputTests
         Reject(() => DllModAudit.ResolvePortable(root, pair, true, false, true));
     }
 
+    private static void CheckWorkshop(string documents)
+    {
+        var game = new Version(0, 115, 0);
+        if (DllModAudit.SelectVariant(new[] { new Version(0,116,0), new Version(0,114,0), new Version(0,107,1) }, game)
+            != new Version(0,114,0)) throw new Exception("Wrong compatibility target");
+        void Reject(Action action)
+        {
+            try { action(); }
+            catch (InvalidDataException) { return; }
+            throw new Exception("Invalid workshop package accepted");
+        }
+        Reject(() => DllModAudit.SelectVariant(new[] { new Version(0,116,0) }, game));
+        string root = Directory.CreateDirectory(Path.Combine(documents, "workshop")).FullName;
+        string source = Path.Combine(documents, "visual.zip");
+        void Make(string resource, bool executable = false)
+        {
+            using var zip = ZipFile.Open(source, ZipArchiveMode.Create);
+            using (var manifest = zip.CreateEntry("bundle/mod_manifest.json").Open())
+                System.Text.Json.JsonSerializer.Serialize(manifest, new { id = "Theme", version = "1.0", has_dll = executable, has_pck = true });
+            using var writer = new BinaryWriter(zip.CreateEntry("bundle/Theme.pck").Open());
+            writer.Write(0x43504447);
+            writer.Write(3); writer.Write(4); writer.Write(5); writer.Write(1); writer.Write(2);
+            writer.Write(112L); writer.Write(116L); writer.Write(new byte[76]);
+            string[] names = { "project.binary", "scenes/helper.gdc", "scenes/helper.gd.remap", resource };
+            writer.Write(names.Length);
+            foreach (string name in names)
+            {
+                var path = System.Text.Encoding.UTF8.GetBytes(name);
+                int padded = (path.Length + 3) & ~3;
+                writer.Write(padded); writer.Write(path); writer.Write(new byte[padded-path.Length]);
+                writer.Write(0L); writer.Write(4L); writer.Write(new byte[20]);
+            }
+        }
+        Make("images/card.png.import");
+        var installed = LocalMods.Install(root, source, _ => { });
+        LocalMods.CheckSelection(root, new() { installed });
+        using (var zip = ZipFile.OpenRead(source))
+        using (var output = new MemoryStream())
+        {
+            var mod = LocalMods.Read(zip, output);
+            if (mod.Id != "theme" || mod.Paths is not ["images/card.png.import"] ||
+                BitConverter.ToInt32(output.ToArray(), 116) != 1 || output.Length >= mod.PackLength)
+                throw new Exception("Visual PCK index was not compacted");
+        }
+        foreach (string name in new[] { "../card.png", "mod.dll", "mod.gdextension", "script.cs.remap", "project.binary" })
+        {
+            File.Delete(source);
+            Make(name);
+            Reject(() => LocalMods.Install(root, source, _ => { }));
+        }
+        File.Delete(source);
+        Make("images/card.png.import", true);
+        Reject(() => LocalMods.Install(root, source, _ => { }));
+        File.Delete(source);
+        using (var zip = ZipFile.Open(source, ZipArchiveMode.Create))
+        {
+            using (var meta = zip.CreateEntry("mod_manifest.json").Open())
+                meta.Write("{\"id\":\"STS2-RitsuLib\",\"has_dll\":true}"u8);
+            using var descriptor = zip.CreateEntry("ritsulib-variants.manifest").Open();
+            descriptor.Write("{}"u8);
+        }
+        Reject(() => DllModAudit.InstallPortable(root, source));
+        if (DllModAudit.PortableInstalled(root).Any() || LocalMods.Installed(root).Count() != 1)
+            throw new Exception("Failed import published an incomplete Mod");
+    }
+
     private static void CheckLocalMods(string documents)
     {
         string root = Directory.CreateDirectory(Path.Combine(documents, "mod-test")).FullName;
@@ -864,6 +930,7 @@ internal static class InputTests
             CheckSaveZip(docs);
             CheckDiagnosticZip(docs);
             CheckLocalMods(docs);
+            CheckWorkshop(docs);
             CheckSlotTransfer(Path.Combine(docs, "transfer-test"));
             CheckPortable(docs);
             CheckSavedProperties();
