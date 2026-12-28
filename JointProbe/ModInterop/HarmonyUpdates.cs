@@ -252,7 +252,9 @@ internal sealed class HarmonyUpdates : IDisposable
     private int _lastGeneration;
     private long _lastDelta;
     private long _start;
-    private Func<long>? _footprint, _available;
+    private Func<long>? _footprint, _available, _metal;
+    private Action? _trimStartup;
+    private long _metalPeak = -1, _managedPeak;
     private Action<string>? _boot;
     private bool _singlePointers;
     internal string? Refusal { get; private set; }
@@ -336,11 +338,13 @@ internal sealed class HarmonyUpdates : IDisposable
         return _scope.LoadFromStream(stream);
     }
 
-    internal void Observe(Func<long> footprint, Func<long> available, Action<string>? boot = null)
+    internal void Observe(Func<long> footprint, Func<long> available, Action<string>? boot = null, Func<long>? metal = null, Action? trim = null)
     {
         _boot = boot;
         _footprint = footprint;
         _available = available;
+        _metal = metal;
+        _trimStartup = trim;
         _start = Environment.TickCount64;
         Trace("registered");
     }
@@ -365,15 +369,23 @@ internal sealed class HarmonyUpdates : IDisposable
         if (phase == "registered") _initialFootprint = footprint;
         _peakFootprint = Math.Max(_peakFootprint, footprint);
         if (available >= 0) _minAvailable = Math.Min(_minAvailable, available);
-        string line = $"DLL MOD phase={phase} ms={Environment.TickCount64 - _start} generated={_generated} generatedBytes={_generatedBytes} pending={_pending.Count + _sceneBatch.Count + _packets.Count} redirects={_redirects} updates={generations} deltaBytes={bytes} managedBytes={GC.GetTotalMemory(false)} allocatedBytes={GC.GetTotalAllocatedBytes(false)} majorGC={GC.CollectionCount(GC.MaxGeneration)} footprintBytes={footprint} availableBytes={available} updatesSince={generations - _lastGeneration} deltaSince={bytes - _lastDelta} footprintGrowth={footprint - _initialFootprint} peakBytes={_peakFootprint} minAvailableBytes={(_minAvailable == long.MaxValue ? -1 : _minAvailable)} bulkSaved={_bulkSaved} directSaved={_directSaved} directFallback={_directFallback}";
+        long heap = GC.GetTotalMemory(false), metal = _metal?.Invoke() ?? -1;
+        _managedPeak = Math.Max(heap, _managedPeak);
+        _metalPeak = Math.Max(metal, _metalPeak);
+        string line = $"DLL MOD phase={phase} ms={Environment.TickCount64 - _start} generated={_generated} generatedBytes={_generatedBytes} pending={_pending.Count + _sceneBatch.Count + _packets.Count} redirects={_redirects} updates={generations} deltaBytes={bytes} managedBytes={heap} managedPeak={_managedPeak} metalBytes={metal} metalPeak={_metalPeak} allocatedBytes={GC.GetTotalAllocatedBytes(false)} majorGC={GC.CollectionCount(GC.MaxGeneration)} footprintBytes={footprint} availableBytes={available} updatesSince={generations - _lastGeneration} deltaSince={bytes - _lastDelta} footprintGrowth={footprint - _initialFootprint} peakBytes={_peakFootprint} minAvailableBytes={(_minAvailable == long.MaxValue ? -1 : _minAvailable)} bulkSaved={_bulkSaved} directSaved={_directSaved} directFallback={_directFallback}";
         _lastGeneration = generations;
         _lastDelta = bytes;
         _log(line);
         _boot?.Invoke(line);
+        // Only after a successful publication or at an outer group boundary.
+        // The host checks memory management settings and rate-limits relief.
+        if (available is >= 0 and < 536870912 && phase is ("bulk-commit" or "direct-end"))
+            _trimStartup?.Invoke();
         if (phase == "verified")
         {
             _boot = null;
-            _footprint = _available = null;
+            _footprint = _available = _metal = null;
+            _trimStartup = null;
         }
     }
 
@@ -449,8 +461,8 @@ internal sealed class HarmonyUpdates : IDisposable
                 !_bulkAllowed.ContainsKey(marker.Assembly)) return;
             if (phase != "direct")
             {
-                if (++_stageCount <= 80 && phase is { Length: > 0 and <= 64 } &&
-                    phase.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
+                if (++_stageCount <= 128 && phase is { Length: > 0 and <= 64 } &&
+                    phase.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '.' or '(' or ')'))
                     Trace((entering ? "init-start-" : "init-end-") + phase);
                 return;
             }
@@ -504,22 +516,32 @@ internal sealed class HarmonyUpdates : IDisposable
         if (method.Module.Assembly != _game || method is not MethodInfo { IsGenericMethod: false } ||
             method.DeclaringType?.IsGenericType != false || _afterModels.Contains(method)) return false;
         Array Read(string key) => (Array)patches.GetType().GetField(key)!.GetValue(patches)!;
-        if (Read("transpilers").Length != 0 || Read("innerprefixes").Length != 0 ||
+        if (Read("innerprefixes").Length != 0 ||
             Read("innerpostfixes").Length != 0) return false;
         string? owner = null;
         bool Accept(Array list)
         {
             if (list.Length == 0) return true;
-            if (list.Length != 1) return false;
-            var patch = list.GetValue(0)!;
-            if (patch.GetType().GetField("owner")?.GetValue(patch) is not string id ||
-                patch.GetType().GetProperty("PatchMethod")?.GetValue(patch) is not MethodInfo hook ||
-                (direct ? hook.DeclaringType?.Assembly != container.Assembly : hook.DeclaringType != container) ||
-                !hook.IsStatic || hook.ContainsGenericParameters ||
-                typeof(MethodBase).IsAssignableFrom(hook.ReturnType)) return false;
-            owner ??= id;
-            return id == owner;
+            if (!direct && list.Length != 1) return false;
+            foreach (var patch in list)
+            {
+                if (patch.GetType().GetField("owner")?.GetValue(patch) is not string id ||
+                    patch.GetType().GetProperty("PatchMethod")?.GetValue(patch) is not MethodInfo hook ||
+                    (direct ? hook.DeclaringType?.Assembly != container.Assembly : hook.DeclaringType != container) ||
+                    !hook.IsStatic || hook.ContainsGenericParameters ||
+                    typeof(MethodBase).IsAssignableFrom(hook.ReturnType)) return false;
+                owner ??= id;
+                if (id != owner) return false;
+            }
+            return true;
         }
+        // Only explicit registration loops can group transpilers. Harmony
+        // still runs the entire chain immediately. Publish finished wrappers
+        // together, never reorder the hooks or combine different owners.
+        // The network bridge owns atomic packet cancellation and rollback.
+        if (direct && method.Name is ("Serialize" or "Deserialize")) return false;
+        var transforms = Read("transpilers");
+        if (transforms.Length != 0 && (!direct || !Accept(transforms))) return false;
         if (!Accept(Read("prefixes")) || !Accept(Read("postfixes")) ||
             !Accept(Read("finalizers")) || owner == null) return false;
         var original = Original(method).Method;
@@ -815,7 +837,7 @@ internal sealed class HarmonyUpdates : IDisposable
         {
             _buildingScene = null;
             _sceneBatch.Add(original, target);
-            if ((_expectedScene == null && _bulkScope == null) || _sceneBatch.Count >= 16) FlushScenes();
+            if ((_expectedScene == null && _bulkScope == null) || _sceneBatch.Count >= (_directBatch ? 32 : 16)) FlushScenes();
             return;
         }
         if (_buildingPacket == original)

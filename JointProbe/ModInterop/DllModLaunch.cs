@@ -96,10 +96,10 @@ internal sealed class DllModLaunch
         }
         log($"DLL MOD dependencies verified modules={modules.Length}");
         var runs = new Dictionary<(Guid, string), string>();
-        var access = PatchGame(images["sts2"], includeQuickRestart, baseLib, extra.Length != 0, modules, log, runs);
+
         log("DLL MOD prepared " + string.Join(",", modules.Select(m => m.Id)));
         // Only the working copy is substituted. Preserve original package
-        // validation, access inference, library identity and save directories.
+        // validation, library identity and save directories. Scan the actual staged IL.
         string companion = Path.Combine(docs, "Airspire-Ritsu.bin");
         int ri = Array.FindIndex(modules, m => m.Id == "STS2-RitsuLib");
         if (ri >= 0 && fastStartup && modules.All(m => m.Rule == "auto"))
@@ -108,10 +108,10 @@ internal sealed class DllModLaunch
             {
                 try
                 {
-                    byte[] image = CodeProbe.Read(companion, 7600128,
-                        "0C3FAF31FBD70C7B4915A540B969C980D0EA5895980F83285BC9A8CDBD7D6698");
+                    byte[] image = CodeProbe.Read(companion, 7605760,
+                        "013A28A087DAF455D8BA6C1FBFBA2A06C397D3086F83ED2BA2EB52BB5ED2548F");
                     modules[ri] = modules[ri] with { Image = image };
-                    log("DLL MOD RitsuLib woven startup, host owns Harmony compatibility");
+                    log("DLL MOD RitsuLib woven startup inline=655 excluded=48 profile=ios-v2");
                 }
                 catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
                 {
@@ -120,6 +120,21 @@ internal sealed class DllModLaunch
             }
             else log("DLL MOD RitsuLib original runtime, no local startup companion");
         }
+        IEnumerable<(string, byte[])> Inputs()
+        {
+            yield return ("game", images["sts2"]);
+            yield return ("harmony", images["0Harmony"]);
+            foreach (var mod in modules)
+            {
+                yield return ("manifest:" + mod.Id, mod.Manifest);
+                yield return ("module:" + mod.Rule, mod.Image);
+                if (mod.Libraries != null)
+                    foreach (var lib in mod.Libraries.OrderBy(p => p.Key, StringComparer.Ordinal))
+                        yield return ("lib:" + lib.Key, lib.Value);
+            }
+        }
+        var cache = fastStartup ? new PatchPlanCache(Path.Combine(root, "cache"), Lab.Label, Inputs()) : null;
+        var access = PatchGame(images["sts2"], includeQuickRestart, baseLib, extra.Length != 0, modules, log, runs, cache);
         var launch = Stage(modules, root);
         launch._sceneRuns = runs;
         launch._access = access;
@@ -169,7 +184,7 @@ internal sealed class DllModLaunch
     // The caller holds the verified v0.115.0 image after Airspire's normal iOS edits.
     internal static (int Members, int Overrides) PatchGame(byte[] image, bool includeQuickRestart = true, bool baseLib = true, bool portable = false,
         DllModAudit.RuntimeModule[]? selected = null, Action<string>? log = null,
-        Dictionary<(Guid, string), string>? runs = null)
+        Dictionary<(Guid, string), string>? runs = null, PatchPlanCache? cache = null)
     {
         if (includeQuickRestart && !baseLib) throw new InvalidDataException("QuickRestart requires BaseLib.");
         using (var pe = new PEReader(new MemoryStream(image, false)))
@@ -187,7 +202,7 @@ internal sealed class DllModLaunch
         Replace(image, 0x10ad64, "7eed160004252d0326162a28e15000062a", "172a00000000000000000000000000002a");
         // Mod loading is local; replace the optional Workshop query with Task.CompletedTask.
         Replace(image, 0x430355, "28b5500006", "28fd0d000a");
-        return AllowGeneratedCalls(image, baseLib, includeQuickRestart, portable || !baseLib, selected, log, runs);
+        return AllowGeneratedCalls(image, baseLib, includeQuickRestart, portable || !baseLib, selected, log, runs, cache);
     }
 
     private static int Row(PEReader pe, MetadataReader md, TableIndex table, int id)
@@ -199,7 +214,7 @@ internal sealed class DllModLaunch
     // Mono 9 checks Family even for Cecil wrappers with IgnoresAccessChecksTo.
     // Include the pinned pair's direct fields, generated wrappers and overrides.
     private static (int Members, int Overrides) AllowGeneratedCalls(byte[] image, bool baseLib, bool includeQuickRestart, bool portable,
-        DllModAudit.RuntimeModule[]? selected, Action<string>? log, Dictionary<(Guid, string), string>? runs)
+        DllModAudit.RuntimeModule[]? selected, Action<string>? log, Dictionary<(Guid, string), string>? runs, PatchPlanCache? cache)
     {
         using var pe = new PEReader(new MemoryStream(image, false));
         var md = pe.GetMetadataReader();
@@ -299,7 +314,7 @@ internal sealed class DllModLaunch
         if (selected == null) return default;
         slots.Clear();
         int added = 0;
-        foreach (var member in WrapperReferences(pe, md, selected, runs).Distinct())
+        foreach (var member in WrapperReferences(pe, md, selected, runs, cache, log).Distinct())
         {
             var table = member.Kind == HandleKind.FieldDefinition ? TableIndex.Field : TableIndex.MethodDef;
             int id = MetadataTokens.GetRowNumber(member);
@@ -403,43 +418,49 @@ internal sealed class DllModLaunch
     // exact game tokens from unambiguous attributes or AccessTools lookups.
     // No attribute construction, method execution or name-only overload guesses.
     private static IEnumerable<EntityHandle> WrapperReferences(PEReader pe, MetadataReader game,
-        DllModAudit.RuntimeModule[] selected, Dictionary<(Guid, string), string>? runs)
+        DllModAudit.RuntimeModule[] selected, Dictionary<(Guid, string), string>? runs, PatchPlanCache? cache, Action<string>? log)
     {
         var targets = new HashSet<(string Owner, string Name)>();
-        string identity = game.GetAssemblyDefinition().GetAssemblyName().FullName;
-        foreach (var mod in selected)
+        bool hit = runs != null && cache?.Load(targets, runs) == true;
+        if (!hit)
         {
-            if (mod.Id is "BaseLib" or "QuickRestart" || PortableStartup.Audited(mod.Id, mod.Image)) continue;
-            using var source = new PEReader(new MemoryStream(mod.Image, false));
-            var md = source.GetMetadataReader();
-            if (!md.AssemblyReferences.Any(r => md.GetAssemblyReference(r).GetAssemblyName().FullName == identity))
-                continue;
-            ProgrammaticTargets(source, md, identity, targets, mod.Rule == "auto" ? runs : null);
-            foreach (var handle in md.CustomAttributes)
+            string identity = game.GetAssemblyDefinition().GetAssemblyName().FullName;
+            foreach (var mod in selected)
             {
-                var attr = md.GetCustomAttribute(handle);
-                if (attr.Parent.Kind is not (HandleKind.TypeDefinition or HandleKind.MethodDefinition) ||
-                    attr.Constructor.Kind != HandleKind.MemberReference) continue;
-                var ctor = md.GetMemberReference((MemberReferenceHandle)attr.Constructor);
-                if (ctor.Parent.Kind != HandleKind.TypeReference) continue;
-                var type = md.GetTypeReference((TypeReferenceHandle)ctor.Parent);
-                if (!md.StringComparer.Equals(type.Name, "HarmonyPatch") ||
-                    !md.StringComparer.Equals(type.Namespace, "HarmonyLib") ||
-                    type.ResolutionScope.Kind != HandleKind.AssemblyReference ||
-                    md.GetString(md.GetAssemblyReference((AssemblyReferenceHandle)type.ResolutionScope).Name) != "0Harmony") continue;
-                var sig = md.GetBlobReader(ctor.Signature);
-                if (sig.ReadByte() != 0x20 || sig.ReadCompressedInteger() != 2 || sig.ReadByte() != 1 ||
-                    sig.ReadByte() != 0x12) continue;
-                var arg = sig.ReadTypeHandle();
-                if (arg.Kind != HandleKind.TypeReference || sig.ReadByte() != 0x0e || sig.RemainingBytes != 0) continue;
-                var first = md.GetTypeReference((TypeReferenceHandle)arg);
-                if (md.GetString(first.Namespace) != "System" || md.GetString(first.Name) != "Type") continue;
-                var data = md.GetBlobReader(attr.Value);
-                if (data.ReadUInt16() != 1 || data.ReadSerializedString() is not string owner ||
-                    data.ReadSerializedString() is not string name || !owner.EndsWith(", " + identity, StringComparison.Ordinal)) continue;
-                targets.Add((owner[..^(identity.Length + 2)], name));
+                if (mod.Id is "BaseLib" or "QuickRestart" || PortableStartup.Audited(mod.Id, mod.Image)) continue;
+                using var source = new PEReader(new MemoryStream(mod.Image, false));
+                var md = source.GetMetadataReader();
+                if (!md.AssemblyReferences.Any(r => md.GetAssemblyReference(r).GetAssemblyName().FullName == identity))
+                    continue;
+                ProgrammaticTargets(source, md, identity, targets, mod.Rule == "auto" ? runs : null);
+                foreach (var handle in md.CustomAttributes)
+                {
+                    var attr = md.GetCustomAttribute(handle);
+                    if (attr.Parent.Kind is not (HandleKind.TypeDefinition or HandleKind.MethodDefinition) ||
+                        attr.Constructor.Kind != HandleKind.MemberReference) continue;
+                    var ctor = md.GetMemberReference((MemberReferenceHandle)attr.Constructor);
+                    if (ctor.Parent.Kind != HandleKind.TypeReference) continue;
+                    var type = md.GetTypeReference((TypeReferenceHandle)ctor.Parent);
+                    if (!md.StringComparer.Equals(type.Name, "HarmonyPatch") ||
+                        !md.StringComparer.Equals(type.Namespace, "HarmonyLib") ||
+                        type.ResolutionScope.Kind != HandleKind.AssemblyReference ||
+                        md.GetString(md.GetAssemblyReference((AssemblyReferenceHandle)type.ResolutionScope).Name) != "0Harmony") continue;
+                    var sig = md.GetBlobReader(ctor.Signature);
+                    if (sig.ReadByte() != 0x20 || sig.ReadCompressedInteger() != 2 || sig.ReadByte() != 1 ||
+                        sig.ReadByte() != 0x12) continue;
+                    var arg = sig.ReadTypeHandle();
+                    if (arg.Kind != HandleKind.TypeReference || sig.ReadByte() != 0x0e || sig.RemainingBytes != 0) continue;
+                    var first = md.GetTypeReference((TypeReferenceHandle)arg);
+                    if (md.GetString(first.Namespace) != "System" || md.GetString(first.Name) != "Type") continue;
+                    var data = md.GetBlobReader(attr.Value);
+                    if (data.ReadUInt16() != 1 || data.ReadSerializedString() is not string owner ||
+                        data.ReadSerializedString() is not string name || !owner.EndsWith(", " + identity, StringComparison.Ordinal)) continue;
+                    targets.Add((owner[..^(identity.Length + 2)], name));
+                }
             }
+            if (runs != null) cache?.Store(targets, runs);
         }
+        log?.Invoke($"DLL MOD discovery cache={(cache == null ? "off" : hit ? "hit" : "miss")} targets={targets.Count} scenes={runs?.Count}");
         if (targets.Count == 0) yield break;
         var owners = targets.ToLookup(t => t.Owner, t => t.Name);
         foreach (var handle in game.TypeDefinitions)
@@ -739,11 +760,11 @@ internal sealed class DllModLaunch
     }
 
     private (int Members, int Overrides)? _access;
-    internal void Observe(Func<long> footprint, Func<long> available, Action<string>? boot = null)
+    internal void Observe(Func<long> footprint, Func<long> available, Action<string>? boot = null, Func<long>? metal = null, Action? trim = null)
     {
         if (_access is { } access)
             boot?.Invoke($"DLL MOD preflight xml=verified inferred={access.Members} overrides={access.Overrides}");
-        _updates!.Observe(footprint, available, boot);
+        _updates!.Observe(footprint, available, boot, metal, trim);
     }
 
     internal void CheckRegistration(string? id, Action<string> log)

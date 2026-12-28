@@ -41,8 +41,8 @@ internal sealed class RoomPolicy
         windowUs += Math.Min(gap, 125000UL);
         windowFrames++;
         if (windowUs < 2000000) return;
-        slowWindows = (ulong)windowFrames * 1000000 < 23 * windowUs ? slowWindows + 1 : 0;
-        SlowCombat = slowWindows >= 2;
+        slowWindows = (ulong)windowFrames * 1000000 < 26 * windowUs ? slowWindows + 1 : 0;
+        SlowCombat = slowWindows >= 3;
         windowUs = 0;
         windowFrames = 0;
     }

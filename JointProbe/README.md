@@ -397,7 +397,7 @@ DOCUMENTS 指含游戏 DLL、AirspireDeps.zip 和新桥接的本地目录，BUND
 
 沿用 M2.20 第一批的 Harmony 桥接。低内存设备启用房间内存管理后，单个 DLL 也可触发按需字体、渲染预算和战斗空闲回收。空闲地图等安全窗口在第一章余量低于 200 MiB 时也可降低渲染目标，余量低于 96 MiB 时避免新建表面。推测性房间预热要求开始时至少剩余 512 MiB。
 
-只有经过核对的同步注册循环才可主动声明批次。每组最多 16 个目标，遇到多所有者、泛型、转译器等情况转为同步处理。查看 `directSaved`、`directFallback`、`allocatedBytes` 和 `majorGC`，其中 allocatedBytes 为进程累计托管分配量。阶段采样有次数限制。
+只有经过核对的同步注册循环才可主动声明批次。自 M2.20.9 起，直接注册循环最多合并 32 个目标，普通批处理仍为 16 个。多所有者、泛型和网络序列化保留原路径。查看 `directSaved`、`directFallback`、`allocatedBytes` 和 `majorGC`，其中 allocatedBytes 为进程累计托管分配量。阶段采样有次数限制。
 
 本地试验仅支持 RitsuLib 0.6.27 包内 compat/0.114.0 的运行库。保持原包安装，在应用文稿目录的 Airspire-Harmony.bin 旁放置本地生成的 Airspire-Ritsu.bin，开启模组启动加速并使用自动规则。该副本为静态和动态注册循环增加边界，记录初始化阶段，跳过四处针对 Harmony 自身的兼容补丁安装。检查日志中的 `RitsuLib woven startup`。缺失、校验失败、关闭加速或使用非自动规则时走原运行库。启动中途失败请退出进程再切换。不要提交或分发生成的副本。
 
@@ -407,3 +407,12 @@ python JointProbe/Regression/bulk_pressure.py Airspire-Harmony.bin GodotSharp.dl
 ```
 
 第三个测试参数启用织入对照。直接写入目标方法的实验仅覆盖合成程序集内无分支、正常返回的整数方法。真实游戏继续走动态补丁路径，以保留所有者、顺序和卸载语义。
+
+## M2.20.8～9d · iOS 注册适配与缓存
+
+按 [v0.6.27 注册入口](https://github.com/BAKAOLC/STS2-RitsuLib/blob/v0.6.27/src/RitsuLibFramework.PatcherSetup.cs) 和 [泛型扩展方法](https://github.com/BAKAOLC/STS2-RitsuLib/blob/v0.6.27/src/Patching/Core/ModPatcherExtensions.cs) 核对调用顺序。参考安卓 port-mod 对可选目标的处理。只处理已固定摘要的本地运行库副本。按上一节命令重新生成并替换 Airspire-Ritsu.bin，继续使用 r45 桥接。检查日志中的 `profile=ios-v2`，旧副本将回退到原始运行库，可能重现 r46 内存耗尽。
+
+- 在 655 处展开单补丁注册，保留目标发现、批次提交和外部模组的动态路径。保留所有者和卸载语义的职责仍在 Harmony。只在明确的注册边界中合并同一所有者的重定向，转译器仍按原顺序执行。
+- 跳过 42 处可选性能注册，另跳过 Steam 输入与工坊回调、异常诊断和空钩子优化共 6 处。保留原版遍历、模型身份与卡牌语义。此模式可能失去部分桌面性能收益。未关闭整个框架的失败检查。
+- 仅缓存目标发现结果和场景注册关系。应用版本、游戏与桥接内容、模组清单、顺序、规则、运行库和依赖决定缓存键。最多保留 8 份，每份不超过 1 MiB。损坏时重新扫描。未缓存运行时指针或执行过的补丁。相同配置第二次启动检查 `discovery cache=hit`。
+- 比较相同阶段的托管堆、生成程序集字节数、元数据增量、Metal 最近采样值与进程占用。各项可能重叠，不能相加。低余量下在批次提交后尝试归还空闲分配页，沿用 3 秒冷却。连续三个 2 秒战斗窗口低于 26 FPS 才触发慢帧条件，降档仍需满足内存和空闲检查。

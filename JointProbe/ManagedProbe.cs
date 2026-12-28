@@ -126,6 +126,7 @@ public partial class ManagedProbe : Control
                 _diagnostics.AddChild(nativeControls);
                 var engine = NativeLibrary.Load("@executable_path/Frameworks/AirspireEngine.framework/AirspireEngine");
                 _footprint = NativeLibrary.GetExport(engine, "airspire_footprint");
+                NativeLibrary.TryGetExport(engine, "airspire_metal_bytes", out _metalBytes);
                 NativeLibrary.TryGetExport(engine, "airspire_available_memory", out _available);
                 if (OS.GetName() == "iOS" && NativeLibrary.TryLoad("/usr/lib/libSystem.B.dylib", out var system))
                     NativeLibrary.TryGetExport(system, "malloc_zone_pressure_relief", out _relief);
@@ -186,7 +187,7 @@ public partial class ManagedProbe : Control
     }
 
     private Node _nativeLab;
-    private IntPtr _footprint, _available, _sampleBoot;
+    private IntPtr _footprint, _available, _metalBytes, _sampleBoot;
     private unsafe long ReadFootprint() => ((delegate* unmanaged<long>)_footprint)();
 
     private void EnableAssets()
@@ -2056,6 +2057,7 @@ public partial class ManagedProbe : Control
 
     public bool BootMemoryWarning { get; private set; }
     public long BootFootprint() => _footprint == IntPtr.Zero ? 0 : ReadFootprint();
+    public unsafe long BootMetal() => _metalBytes == IntPtr.Zero ? -1 : ((delegate* unmanaged<long>)_metalBytes)();
     public unsafe long BootAvailable() => _available == IntPtr.Zero ? -1 : ((delegate* unmanaged<long>)_available)();
     public void BootTrace(string message) => _bootLog.Write(message);
     public void LogPreload(string message) => _bootLog.Preload(message);

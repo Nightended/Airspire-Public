@@ -45,6 +45,12 @@ static int read_vm(task_vm_info_data_t *info) {
            count >= TASK_VM_INFO_REV1_COUNT;
 }
 
+// Read the sampler's latest value without allocating a device per trace.
+static int64_t sampled_metal_bytes = -1;
+API int64_t airspire_metal_bytes(void) {
+    return __atomic_load_n(&sampled_metal_bytes, __ATOMIC_RELAXED);
+}
+
 API int64_t airspire_footprint(void) {
     task_vm_info_data_t info = {0};
     return read_vm(&info) ? (int64_t)info.phys_footprint : 0;
@@ -104,6 +110,7 @@ API void airspire_sample_boot_memory(void) {
                 // Missing counters stay unknown. The driver and audio figures can
                 // overlap physical footprint and must not be added to it.
                 long long metal = device ? (long long)device.currentAllocatedSize : -1;
+                __atomic_store_n(&sampled_metal_bytes, metal, __ATOMIC_RELAXED);
                 int audio = -1, high = -1;
                 if (!stats || stats(&audio, &high, 0) != 0) audio = high = -1;
                 if (n >= 0) n = dprintf(fd, "ENGINE %.3f %lld %d %d\n", stamp, metal, audio, high);

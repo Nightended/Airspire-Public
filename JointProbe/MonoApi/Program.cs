@@ -171,6 +171,7 @@ static void WeaveStartup(string input, string output, string[] references)
     }
     else
     {
+        AdaptRegistration(module);
         var patcher = module.GetType("STS2RitsuLib.Patching.Core.ModPatcher");
         foreach (var name in new[] { "ApplyStaticPatchGroups", "ApplyDynamicPatchGroups" })
             Wrap(patcher.Methods.Single(m => m.Name == name), "direct");
@@ -193,4 +194,70 @@ static void WeaveStartup(string input, string output, string[] references)
     }
     using var file = new FileStream(output, FileMode.CreateNew, FileAccess.Write);
     module.Write(file, new WriterParameters { Timestamp = 0 });
+}
+
+
+// v0.6.27 RitsuLibFramework.PatcherSetup and ModPatcherExtensions are
+// the contract. Only rewrite the pinned copy, never an extension mod.
+static void AdaptRegistration(ModuleDefinition module)
+{
+    var framework = module.GetType("STS2RitsuLib.RitsuLibFramework");
+    var ext = module.GetType("STS2RitsuLib.Patching.Core.ModPatcherExtensions");
+    var helper = ext.Methods.Single(m => m.Name == "RegisterPatch");
+    var template = helper.Body.Instructions;
+    if (template.Count != 7 || template[0].Operand is not GenericInstanceMethod create ||
+        create.Name != "CreatePatchInfos" || template[4].Operand is not MethodReference convert ||
+        convert.Name != "op_Implicit" || template[5].Operand is not MethodReference register ||
+        register.Name != "RegisterPatches")
+        throw new InvalidDataException("Unknown registration contract");
+
+    var platform = new HashSet<string> {
+        "RitsuSteamInputManifestInstallPatch", "RitsuSteamInputBackendProcessPatch",
+        "SteamWorkshopRuntimeInstallCallbackPatch", "GodotExceptionDiagnosticsPatch",
+        "EmptyModelHookDispatchPatch", "EmptyModelHookDetourPatch"
+    };
+    int optional = 0, inlined = 0;
+    foreach (var method in framework.Methods.Where(m => m.Name.StartsWith("Register", StringComparison.Ordinal)
+        && m.Name.EndsWith("Patches", StringComparison.Ordinal) && m.HasBody))
+    {
+        method.Body.SimplifyMacros();
+        var il = method.Body.GetILProcessor();
+        foreach (var site in method.Body.Instructions.ToArray())
+        {
+            if (site.OpCode != OpCodes.Call || site.Operand is not GenericInstanceMethod call ||
+                call.DeclaringType != ext || call.Name is not ("RegisterPatch" or "RegisterOptionalPatch")) continue;
+            var type = call.GenericArguments.Single();
+            // The index producers, consumers and invalidators form one unit.
+            // Retain vanilla iteration instead of publishing a partial index.
+            bool performance = method.Name == "RegisterPerformancePatches";
+            if (performance || platform.Remove(type.Name))
+            {
+                var critical = type.Resolve().Methods.Single(m => m.Name == "get_IsCritical");
+                if (critical.Body.Instructions.Count != 2 || critical.Body.Instructions[0].OpCode != OpCodes.Ldc_I4_0 ||
+                    critical.Body.Instructions[1].OpCode != OpCodes.Ret || call.Parameters.Count != 1)
+                    throw new InvalidDataException("Cannot exclude " + type.FullName);
+                site.OpCode = OpCodes.Pop;
+                site.Operand = null;
+                if (call.ReturnType.MetadataType == MetadataType.Boolean)
+                    il.InsertAfter(site, il.Create(OpCodes.Ldc_I4_0));
+                else if (call.ReturnType.MetadataType != MetadataType.Void) throw new InvalidDataException(type.FullName);
+                optional++;
+                continue;
+            }
+            if (call.ElementMethod != helper) continue;
+            // Stack already holds the patcher. Keep CreatePatchInfos, the
+            // span conversion and RegisterPatches in the original order.
+            var make = new GenericInstanceMethod(create.ElementMethod);
+            make.GenericArguments.Add(type);
+            site.Operand = make;
+            var span = il.Create(OpCodes.Call, convert);
+            il.InsertAfter(site, span);
+            il.InsertAfter(span, il.Create(OpCodes.Callvirt, register));
+            inlined++;
+        }
+        method.Body.OptimizeMacros();
+    }
+    if (platform.Count != 0 || optional != 48 || inlined != 655)
+        throw new InvalidDataException($"Registration mismatch optional={optional} inline={inlined}");
+    Console.WriteLine($"Airspire registration inline={inlined} optional={optional}");
 }

@@ -64,7 +64,7 @@ if (args[0] is "direct" or "throw")
 }
 else applied = h.CreateClassProcessor(typeof(Scope)).Patch().Count;
 int count = Targets.All.Length;
-int expected = fast ? (count + 15) / 16 : count;
+int expected = args[0] == "direct" ? (count + 31) / 32 : fast ? (count + 15) / 16 : count;
 if (updates.Generation != expected || applied != count)
     throw new Exception($"expected {expected} updates, got {updates.Generation}, methods={applied}");
 for (int i = 0; i < count; i++)
@@ -107,11 +107,13 @@ public static class WithCleanup {
     static void Cleanup() {}
 }
 public static class DirectLoop {
+    public static IEnumerable<CodeInstruction> Identity(IEnumerable<CodeInstruction> instructions) => instructions;
     public static int Run(Harmony h, bool fail) {
+        var transformer = new HarmonyMethod(typeof(DirectLoop).GetMethod("Identity")!);
         var prefix = new HarmonyMethod(typeof(Scope).GetMethod("Prefix")!);
         var final = new HarmonyMethod(typeof(Scope).GetMethod("Finalizer")!);
         foreach (var target in Targets.All) {
-            h.Patch(target, prefix, null, null, final);
+            h.Patch(target, prefix, null, transformer, final);
             if (fail) throw new InvalidOperationException("intentional");
         }
         return Targets.All.Length;

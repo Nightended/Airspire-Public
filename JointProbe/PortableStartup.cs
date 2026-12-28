@@ -1,3 +1,6 @@
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
 using System;
 using System.Security.Cryptography;
 
@@ -69,5 +72,98 @@ internal sealed class PortableStartup
         index = 0;
         run = Runs.Length;
         return flush;
+    }
+}
+
+
+// Cache discovery data only. Never share process pointers, Harmony owners,
+// generated IL, or already-granted access bits across launches.
+internal sealed class PatchPlanCache
+{
+    private readonly string folder, path;
+    private readonly byte[] key;
+    private const int Limit = 1024 * 1024;
+    internal PatchPlanCache(string root, string game, IEnumerable<(string Name, byte[] Image)> inputs)
+    {
+        folder = Path.Combine(root, "AirspirePatchPlans-v1");
+        using var data = new MemoryStream();
+        using var writer = new BinaryWriter(data, Encoding.UTF8, true);
+        writer.Write(game);
+        foreach (var item in inputs)
+        {
+            writer.Write(item.Name);
+            writer.Write(SHA256.HashData(item.Image));
+        }
+        key = SHA256.HashData(data.ToArray());
+        path = Path.Combine(folder, Convert.ToHexString(key) + ".plan");
+    }
+
+    internal bool Load(HashSet<(string, string)> targets, Dictionary<(Guid, string), string> runs)
+    {
+        if (targets.Count != 0 || runs.Count != 0 || !File.Exists(path)) return false;
+        try
+        {
+            using var file = File.OpenRead(path);
+            if (file.Length is < 72 or > Limit) return false;
+            var bytes = new byte[(int)file.Length];
+            file.ReadExactly(bytes);
+            int size = bytes.Length - 32;
+            if (!bytes.AsSpan(0, 32).SequenceEqual(key) ||
+                !SHA256.HashData(bytes.AsSpan(0, size)).AsSpan().SequenceEqual(bytes.AsSpan(size))) return false;
+            using var input = new MemoryStream(bytes, 32, size - 32, false);
+            using var reader = new BinaryReader(input, new UTF8Encoding(false, true));
+            int Count()
+            {
+                int n = reader.ReadInt32();
+                return n is >= 0 and <= 8192 ? n : throw new InvalidDataException();
+            }
+            var found = new HashSet<(string, string)>();
+            var scenes = new Dictionary<(Guid, string), string>();
+            for (int i = Count(); i > 0; i--)
+                if (!found.Add((reader.ReadString(), reader.ReadString()))) return false;
+            for (int i = Count(); i > 0; i--)
+                scenes.Add((new Guid(reader.ReadBytes(16)), reader.ReadString()), reader.ReadString());
+            if (input.Position != input.Length) return false;
+            targets.UnionWith(found);
+            foreach (var pair in scenes) runs.Add(pair.Key, pair.Value);
+            return true;
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException
+            or ArgumentException or FormatException) { return false; }
+    }
+
+    internal void Store(HashSet<(string, string)> targets, Dictionary<(Guid, string), string> runs)
+    {
+        if (targets.Count > 8192 || runs.Count > 8192) return;
+        try
+        {
+            using var data = new MemoryStream();
+            using var writer = new BinaryWriter(data, Encoding.UTF8, true);
+            writer.Write(key);
+            writer.Write(targets.Count);
+            foreach (var (owner, name) in targets) { writer.Write(owner); writer.Write(name); }
+            writer.Write(runs.Count);
+            foreach (var pair in runs)
+            {
+                writer.Write(pair.Key.Item1.ToByteArray());
+                writer.Write(pair.Key.Item2);
+                writer.Write(pair.Value);
+            }
+            if (data.Length + 32 > Limit) return;
+            writer.Write(SHA256.HashData(data.GetBuffer().AsSpan(0, (int)data.Length)));
+            Directory.CreateDirectory(folder);
+            string temp = path + "." + Guid.NewGuid().ToString("N");
+            try
+            {
+                File.WriteAllBytes(temp, data.ToArray());
+                File.Move(temp, path, true);
+            }
+            finally { File.Delete(temp); }
+            var files = new DirectoryInfo(folder).GetFiles("*.plan");
+            Array.Sort(files, (a,b) => b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc));
+            for (int i = 8; i < files.Length; i++)
+                if (files[i].Name.Length == 69 && files[i].Name != Path.GetFileName(path)) files[i].Delete();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 }

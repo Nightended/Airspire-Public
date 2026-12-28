@@ -144,7 +144,7 @@ internal static partial class CodeProbe
         if (parent.HasDllMods) parent.RecordModStage("DLL selection staged");
 #if AIRSPIRE_HARMONY_PROOF
         Baseline("prepared");
-        dllModLaunch?.Observe(parent.BootFootprint, parent.BootAvailable, parent.BootTrace);
+        dllModLaunch?.Observe(parent.BootFootprint, parent.BootAvailable, parent.BootTrace, parent.BootMetal, parent.TrimModStartup);
 #endif
         GD.Print("Airspire startup: PrewarmJit " + (interpreterBoot ? "skipped (verified)" : "unchanged"));
         var steamActive = CheckOffline(game,log);

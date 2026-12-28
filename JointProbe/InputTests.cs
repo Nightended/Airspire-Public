@@ -51,6 +51,33 @@ internal static class InputTests
         catch (InvalidDataException) { }
     }
 
+    private static void CheckPlans(string root)
+    {
+        var a = ("a", new byte[] { 1 });
+        var b = ("b", new byte[] { 2 });
+        var plan = new PatchPlanCache(root, "game", new[] { a, b });
+        var targets = new HashSet<(string,string)> { ("Type", "Run") };
+        var runs = new Dictionary<(Guid,string),string> { [(Guid.Empty,"Test")] = "Scene" };
+        plan.Store(targets, runs);
+        targets.Clear();
+        runs.Clear();
+        if (new PatchPlanCache(root, "game", new[] { b, a }).Load(targets,runs) ||
+            new PatchPlanCache(root, "changed", new[] { a, b }).Load(targets,runs) ||
+            new PatchPlanCache(root, "game", new[] { a, ("b", new byte[] { 3 }) }).Load(targets,runs) ||
+            !plan.Load(targets, runs) || !targets.Contains(("Type","Run")) || runs[(Guid.Empty,"Test")] != "Scene")
+            throw new Exception("Patch cache isolation");
+        var path = Directory.GetFiles(Path.Combine(root,"AirspirePatchPlans-v1"), "*.plan").Single();
+        var bytes = File.ReadAllBytes(path);
+        bytes[40] ^= 1;
+        File.WriteAllBytes(path, bytes);
+        targets.Clear();
+        runs.Clear();
+        if (plan.Load(targets,runs) || targets.Count != 0 || runs.Count != 0)
+            throw new Exception("Corrupt patch plan");
+        plan.Store(targets, runs);
+        if (!plan.Load(targets, runs)) throw new Exception("Empty plan recovery");
+    }
+
     private static void CheckPortableStartup()
     {
         if (PortableStartup.Audited("BonModConfig", Array.Empty<byte>()) ||
@@ -108,13 +135,19 @@ internal static class InputTests
         for (ulong i = 1; i <= 130; i++) adaptive.Frame(i*34000, true);
         adaptive.Frame(16000000, true);
         if (adaptive.SlowCombat || adaptive.ScaleDown(2, 300*mb, false, false)) throw new Exception("Transient slowdown");
-        for (ulong i = 1; i <= 60; i++) adaptive.Frame(16000000+i*75000, true);
+        for (ulong i = 1; i <= 90; i++) adaptive.Frame(16000000+i*75000, true);
         if (!adaptive.ScaleDown(1, 450*mb, false, true) || adaptive.ScaleDown(1, 450*mb, false, false) ||
             adaptive.ScaleDown(2, -1, true, true)) throw new Exception("Idle scale decision");
         adaptive.ResetRun();
         if (adaptive.SlowCombat || !RoomPolicy.MayWarm(400*mb,-1,50,50) ||
             RoomPolicy.MayWarm(400*mb,424*mb,50,50) || RoomPolicy.MayWarm(500*mb,-1,49,50) ||
             RoomPolicy.MayWarm(-1,-1,50,50)) throw new Exception("Warm budget or reset");
+        var sustained = new RoomPolicy();
+        for (ulong i = 1; i <= 110; i++) sustained.Frame(i * 40000, true);
+        if (sustained.SlowCombat) throw new Exception("Short combat dip");
+        for (ulong i = 111; i <= 160; i++) sustained.Frame(i * 40000, true);
+        if (!sustained.SlowCombat || sustained.ScaleDown(1, 400*mb, false, false))
+            throw new Exception("Sustained combat budget");
         var travel = new RoomPolicy();
         travel.Observe(100, 112*mb, 126*mb, 2, true, false, false);
         travel.RoomExited(4000);
@@ -971,6 +1004,7 @@ internal static class InputTests
             CheckWorkshop(docs);
             CheckSlotTransfer(Path.Combine(docs, "transfer-test"));
             CheckPortable(docs);
+            CheckPlans(docs);
             CheckSavedProperties();
         CheckRooms();
         CheckModelDiscovery();
