@@ -248,7 +248,18 @@ internal sealed class MethodDetour : IDisposable
         var root = new MetadataRootBuilder(metadata, suppressValidation: true);
         var delta = new BlobBuilder();
         root.Serialize(delta, methodBodyStreamRva: 0, mappedFieldDataStreamRva: 0);
-        MetadataUpdater.ApplyUpdate(_assembly, delta.ToArray(), il.ToArray(), ReadOnlySpan<byte>.Empty);
+        // ApplyUpdate consumes the spans synchronously. Avoid flattening an
+        // already contiguous delta (especially the growing GUID heap).
+        static ReadOnlySpan<byte> Data(BlobBuilder builder)
+        {
+            foreach (var blob in builder.GetBlobs())
+            {
+                if (blob.Length == builder.Count) return blob.GetBytes().AsSpan();
+                if (blob.Length != 0) break;
+            }
+            return builder.ToArray();
+        }
+        MetadataUpdater.ApplyUpdate(_assembly, Data(delta), Data(il), ReadOnlySpan<byte>.Empty);
 
         foreach (var entry in staged) _dispatch[entry.Token] = entry.Plan;
         _generation = generation;

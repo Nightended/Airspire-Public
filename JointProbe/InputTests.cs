@@ -258,7 +258,7 @@ internal static class InputTests
         }
         // Synthetic assembly metadata only. Never load user code to test import.
         string helperRoot = Directory.CreateDirectory(Path.Combine(root, "helpers")).FullName;
-        string Helper(string id, string api = "PrivateApi", string actual = "PrivateApi")
+        string Helper(string id, string api = "PrivateApi", string actual = "PrivateApi", string? contract = null)
         {
             string path = Path.Combine(helperRoot, id + ".zip");
             using (var archive = ZipFile.Open(path, ZipArchiveMode.Create))
@@ -270,7 +270,8 @@ internal static class InputTests
                 }
                 Dll(id + ".dll", FakeDll(id, Machine.I386, "sts2", api));
                 Dll("libs/" + api + ".dll", FakeDll(actual, Machine.I386, "Support"));
-                Dll("lib/Support.dll", FakeDll("Support", Machine.I386));
+                Dll("lib/Support.dll", FakeDll("Support", Machine.I386,
+                    contract == null ? Array.Empty<string>() : new[] { contract }));
                 using var json = archive.CreateEntry(id + ".json").Open();
                 System.Text.Json.JsonSerializer.Serialize(json, new { id, version = "1.0", has_dll = true });
             }
@@ -281,7 +282,23 @@ internal static class InputTests
         var isolated = DllModAudit.ResolvePortable(helperRoot, new[] { helpers }, false, false, true);
         if (isolated.Single().Libraries?.Count != 2) throw new Exception("Private library chain lost");
         var gameOnly = new Dictionary<string, Version> { ["sts2"] = new Version(1,0,0,0) };
-        DllModAudit.CheckRuntime(isolated, gameOnly, helperRoot);
+        var capabilities = new List<string>();
+        DllModAudit.CheckRuntime(isolated, gameOnly, helperRoot, capabilities.Add);
+        if (!capabilities.Any(line => line.Contains("id=WithHelpers helpers=2")))
+            throw new Exception("Dependency capabilities missing");
+        var module = isolated.Single();
+        var tree = new DllModAudit.WorkingTree(helperRoot, module);
+        if (!module.Libraries!.Keys.SequenceEqual(new[] { "Support", "PrivateApi" }))
+            throw new Exception("Private DLL order");
+        foreach (var (name, bytes) in module.Libraries)
+        {
+            string expected = Path.Combine(tree.Folder, name == "Support" ? "lib" : "libs", name + ".dll");
+            if (tree.StageLibrary(module, name) != expected || !File.ReadAllBytes(expected).SequenceEqual(bytes))
+                throw new Exception("Private DLL layout lost");
+        }
+        foreach (string bad in new[] { "../Support.dll", "lib/../Support.dll", "lib/Other.dll", @"lib\Support.dll" })
+            Reject(() => tree.StageLibrary(module with { LibraryPaths = new() { ["Support"] = bad } }, "Support"));
+        tree.Publish();
         if (gameOnly.Count != 1) throw new Exception("Private libraries escaped into the game inventory");
         Reject(() => Helper("Shadow", "System.Linq", "System.Linq"));
         Reject(() => Helper("Mismatch", "Alias"));
@@ -290,6 +307,13 @@ internal static class InputTests
         Reject(() => DllModAudit.ResolvePortable(helperRoot, new[] { helpers }, false, false, true,
             new Dictionary<string, byte[]> { ["Support"] = Array.Empty<byte>() }));
         Reject(() => DllModAudit.ResolvePortable(helperRoot, new[] { "dll-QuickSL-" + new string('A',64) + ".zip" }, true, true, true));
+        string dependentMod = Helper("Consumer", contract: "Provider");
+        string provider = Install("Provider");
+        DllModAudit.InstallPortable(helperRoot, Path.Combine(root, "Provider.zip"));
+        DllModAudit.RemoveVersion(root, provider);
+        var chain = DllModAudit.ResolvePortable(helperRoot, new[] { dependentMod, provider }, false, false, true);
+        if (chain[0].Id != "Provider" || chain[1].Id != "Consumer") throw new Exception("Transitive Mod order");
+        DllModAudit.CheckRuntime(chain, gameOnly, helperRoot);
         var sample = Install("Sample");
         ModCompatibility.SaveSelection(root, new[] { sample });
         if (!ModCompatibility.LoadSelection(root, false).SequenceEqual(new[] { sample }))

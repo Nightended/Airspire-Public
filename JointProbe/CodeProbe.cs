@@ -56,7 +56,7 @@ internal static partial class CodeProbe
             throw new InvalidDataException("Restart Mod Lab before the Harmony proof.");
         // Only the deterministic output of the pinned NuGet Harmony rewriter.
         byte[] harmony;
-        try { harmony = Read(Path.Combine(documents, DllModLaunch.HarmonyName), 2331136, DllModLaunch.HarmonySha); }
+        try { harmony = Read(Path.Combine(documents, DllModLaunch.HarmonyName), DllModAudit.HarmonySize, DllModLaunch.HarmonySha); }
         catch (InvalidDataException e) when (e.Message == "HASH " + DllModLaunch.HarmonyName ||
                                              e.Message == "SIZE " + DllModLaunch.HarmonyName)
         {

@@ -71,6 +71,39 @@ internal static class HarmonyRewrite
         guard.InsertBefore(entryPoint, guard.Create(OpCodes.Ldnull));
         guard.InsertBefore(entryPoint, guard.Create(OpCodes.Ret));
 
+        // Scope the multi-target jobs only. Harmony still selects targets,
+        // processes each job and returns the complete replacement list.
+        var bulk = processor.DeclaringType.Methods.Single(m => m.Name == "BulkPatch" &&
+            m.Parameters.Count == 3 && m.Parameters[2].ParameterType.FullName == "System.Boolean");
+        var bulkType = open.MakeGenericInstanceType(module.TypeSystem.Object, module.TypeSystem.Boolean);
+        var boundary = new FieldDefinition("BulkBoundary", FieldAttributes.Public | FieldAttributes.Static, bulkType);
+        host.Fields.Add(boundary);
+        var notify = new MethodReference("Invoke", module.TypeSystem.Void, bulkType) { HasThis = true };
+        foreach (var arg in open.GenericParameters) notify.Parameters.Add(new ParameterDefinition(arg));
+        var jobs = bulk.Body.GetILProcessor();
+        var firstJob = bulk.Body.Instructions[0];
+        var result = new VariableDefinition(bulk.ReturnType);
+        bulk.Body.Variables.Add(result);
+        var bulkFinish = jobs.Create(OpCodes.Ldloc, result);
+        var finalizer = jobs.Create(OpCodes.Ldsfld, boundary);
+        var exitJob = bulk.Body.Instructions.Single(i => i.OpCode == OpCodes.Ret);
+        exitJob.OpCode = OpCodes.Stloc;
+        exitJob.Operand = result;
+        jobs.Append(jobs.Create(OpCodes.Leave, bulkFinish));
+        jobs.Append(finalizer);
+        jobs.Emit(OpCodes.Ldnull);
+        jobs.Emit(OpCodes.Ldc_I4_0);
+        jobs.Emit(OpCodes.Callvirt, notify);
+        jobs.Emit(OpCodes.Endfinally);
+        jobs.Append(bulkFinish);
+        jobs.Emit(OpCodes.Ret);
+        bulk.Body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Finally) {
+            TryStart = firstJob, TryEnd = finalizer, HandlerStart = finalizer, HandlerEnd = bulkFinish
+        });
+        foreach (var i in new[] { jobs.Create(OpCodes.Ldsfld, boundary), jobs.Create(OpCodes.Ldarg_0),
+            jobs.Create(OpCodes.Ldarg_3), jobs.Create(OpCodes.Callvirt, notify) })
+            jobs.InsertBefore(firstJob, i);
+
         var reader = func.MakeGenericInstanceType(methodBase, methodBody);
         var body = new FieldDefinition("Body", FieldAttributes.Public | FieldAttributes.Static, reader);
         host.Fields.Add(body);

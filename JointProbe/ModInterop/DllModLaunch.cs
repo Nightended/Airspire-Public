@@ -25,8 +25,7 @@ internal sealed class DllModLaunch
     private readonly DllModAudit.WorkingTree[] _trees;
     private HarmonyUpdates? _updates;
     private Dictionary<(Guid, string), string>? _sceneRuns;
-    private readonly Dictionary<string, string> _libraryOwners = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, byte[]> _libraries = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (string Owner, string Path, byte[] Digest)> _libraries = new(StringComparer.OrdinalIgnoreCase);
     private SavedPropertyFilter? _savedFilter;
     private bool _delayValidation, _expectSettings, _expectClone, _settingsPatched, _clonePatched;
     internal void ValidateTargets()
@@ -67,7 +66,7 @@ internal sealed class DllModLaunch
         if (!Host.ModLabEnabled || !MetadataUpdater.IsSupported || System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled ||
             !File.Exists(ProofFile) || File.ReadAllText(ProofFile) != ProofIdentity)
             throw new InvalidDataException("Harmony verification failed. Check Airspire-Code.txt.");
-        images["0Harmony"] = CodeProbe.Read(Path.Combine(docs, HarmonyName), 2331136, HarmonySha);
+        images["0Harmony"] = CodeProbe.Read(Path.Combine(docs, HarmonyName), DllModAudit.HarmonySize, HarmonySha);
         string root = ProjectSettings.GlobalizePath("user://");
         if (includeQuickRestart && !baseLib) throw new InvalidDataException("QuickRestart requires BaseLib.");
         var pair = baseLib ? DllModAudit.ReadPair(DllModAudit.PairPath(root), includeQuickRestart)
@@ -127,10 +126,20 @@ internal sealed class DllModLaunch
             if (mod.Pack.Length != 0) File.WriteAllBytes(Path.Combine(folder, mod.Id + ".pck"), mod.Pack);
         }
         var launch = new DllModLaunch(modules.Select(mod => new StagedModule(mod.Id, mod.Image, mod.Rule)).ToArray(), trees.ToArray());
-        foreach (var module in modules)
-            if (module.Libraries != null)
-                foreach (var (name, bytes) in module.Libraries)
-                    if (launch._libraries.TryAdd(name, bytes)) launch._libraryOwners.Add(name, module.Id);
+        for (int i = 0; i < modules.Length; i++)
+        {
+            var module = modules[i];
+            if (module.Libraries == null) continue;
+            foreach (var (name, image) in module.Libraries)
+            {
+                var digest = System.Security.Cryptography.SHA256.HashData(image);
+                if (launch._libraries.TryGetValue(name, out var existing) && !existing.Digest.AsSpan().SequenceEqual(digest))
+                    throw new InvalidDataException($"Conflicting dependency {name}: {existing.Owner} / {module.Id}");
+                string path = trees[i].StageLibrary(module, name);
+                // Identical copies retain both layouts but have one identity in the game context.
+                launch._libraries.TryAdd(name, (module.Id, path, digest));
+            }
+        }
         return launch;
     }
 
@@ -557,34 +566,23 @@ internal sealed class DllModLaunch
         _harmony = scope.LoadFromAssemblyName(new AssemblyName("0Harmony"));
         // Preload verified helpers into the same game context before type
         // discovery. Shared game/Harmony/Godot identities cannot be replaced.
-        foreach (var (name, image) in _libraries)
+        foreach (var (name, library) in _libraries)
         {
-            ModCompatibility.ForMod(_libraryOwners[name], () => {
+            ModCompatibility.ForMod(library.Owner, () => {
                 if (scope.Assemblies.Any(a => string.Equals(a.GetName().Name, name, StringComparison.OrdinalIgnoreCase)))
                     throw new InvalidDataException("Duplicate or conflicting DLL: " + name);
-                Assembly dependency;
-                if (_libraryOwners[name] == "STS2-RitsuLib")
-                {
-                    // RitsuAssetStore resolves ../assets.rpak from Shared.Location.
-                    // A stream load has an empty Location on Mono.
-                    int index = Array.FindIndex(_modules, mod => mod.Id == "STS2-RitsuLib");
-                    string path = _trees[index].StageShared(name, image);
-                    dependency = scope.LoadFromAssemblyPath(path);
-                    if (string.IsNullOrEmpty(dependency.Location))
-                        throw new InvalidDataException("RitsuLib shared module has no location: " + name);
-                }
-                else
-                {
-                    using var stream = new MemoryStream(image, false);
-                    dependency = scope.LoadFromStream(stream);
-                }
+                using var file = LocalMods.Open(library.Path);
+                if (!System.Security.Cryptography.SHA256.HashData(file).AsSpan().SequenceEqual(library.Digest))
+                    throw new InvalidDataException("Changed runtime dependency: " + name);
+                var dependency = scope.LoadFromAssemblyPath(library.Path);
+                if (string.IsNullOrEmpty(dependency.Location))
+                    throw new InvalidDataException("Missing dependency location: " + name);
                 if (dependency.GetName().Name != name) throw new InvalidDataException("Invalid runtime dependency: " + name);
                 return dependency;
             });
         }
         log($"DLL MOD private libraries={_libraries.Count}");
         _libraries.Clear();
-        _libraryOwners.Clear();
         var assemblies = _modules.Select((mod, index) => ModCompatibility.ForMod(mod.Id, () =>
             scope.LoadFromAssemblyPath(Path.Combine(_trees[index].Folder, mod.Id + ".dll")))).ToArray();
         // Discover concrete models without instantiation or computing IDs. A Mod
@@ -658,8 +656,9 @@ internal sealed class DllModLaunch
             fastStartup, () => FinishSavedScan(log), grouped);
         if (fastStartup)
             for (int i = 0; i < assemblies.Length; ++i)
-                if (_modules[i].Id == "CombatStats" && DllModAudit.IsCombatStats(_modules[i].Image))
-                    _updates.StatsAssembly = assemblies[i];
+                if (_modules[i].Id is not ("BaseLib" or "QuickRestart"))
+                    _updates.EnableBulk(assemblies[i], _modules[i].Id == "CombatStats" &&
+                        DllModAudit.IsCombatStats(_modules[i].Image));
         if (fastStartup && _sceneRuns != null) _updates.SceneRuns = _sceneRuns;
         _expectSettings = known && extras.Any(m => m.Id == "BonModConfig");
         _expectClone = known && extras.Any(m => m.Id == "FreeLoadout");

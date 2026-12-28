@@ -12,7 +12,8 @@ using System.Text.RegularExpressions;
 // Validate the pinned pair and share archive and metadata checks with portable DLL imports.
 internal static partial class DllModAudit
 {
-    internal const string HarmonySha = "882788a645a8e8f91e21ae0cc46bae9f7e0102fc1c365bd472af35db1b27473d";
+    internal const int HarmonySize = 2331648;
+    internal const string HarmonySha = "26dd43c9ff06dc4f481c7389907d2ff140ee9f546845c001b356100de4099506";
     internal const string PairName = "Airspire-DLL-Mod-Pair.zip";
     internal const string PairTitle = "BaseLib 3.4.10 + QuickRestart 2.0.0";
     private static readonly string[] Candidates = { "BaseLib", "QuickRestart" };
@@ -21,7 +22,8 @@ internal static partial class DllModAudit
     private sealed record Manifest(string Id, Version Version, Version? MinGame, Version? MaxGame,
         bool NeedsPack, List<Dependency> Dependencies);
     internal sealed record RuntimeModule(string Id, byte[] Manifest, byte[] Image, byte[] Pack, string[] Resources,
-        Dictionary<string, byte[]>? Sidecars = null, string Rule = "auto", Dictionary<string, byte[]>? Libraries = null);
+        Dictionary<string, byte[]>? Sidecars = null, string Rule = "auto", Dictionary<string, byte[]>? Libraries = null,
+        Dictionary<string, string>? LibraryPaths = null);
 
     internal static string PairPath(string root) => Path.Combine(LocalMods.Store(root), PairName);
 

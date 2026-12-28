@@ -116,7 +116,7 @@ QuickRestart/QuickRestart.pck
 
 已核对的 DLL 是 BaseLib 3.4.10 发布 DLL（SHA-256 `584832b77ca07ddd103dddae0030faec793df8504c4c0e43932ead6210c91487`），以及上述 QuickRestart 2.0.0 本地编译 DLL（SHA-256 `6ceeb0e389c79b136c0fcdb188da16076a17af61f25319284765e3d3f24a84af`）。预检入口仍可检查其他候选版本。
 
-将匹配的 `Airspire-Harmony.bin` 放入 Mod Lab 应用目录。在 **本地 Mod** 选择 **BaseLib 3.4.10 + QuickRestart 2.0.0**，返回首页启动游戏。原版 ModManager 会处理两份清单和资源，再依次初始化 BaseLib 和 QuickRestart。成功时 `Airspire-Code.txt` 应出现 `DLL MOD ready BaseLib targets=316 QuickRestart targets=4`。失败后重开应用可回到默认的「关闭」。
+将匹配的 `Airspire-Harmony.bin` 放入 Mod Lab 应用目录。在 **本地 Mod** 选择 **BaseLib 3.4.10 + QuickRestart 2.0.0**，返回首页启动游戏。原版 ModManager 会处理两份清单和资源，再依次初始化 BaseLib 和 QuickRestart。成功时 `Airspire-Code.txt` 应出现 `DLL MOD ready BaseLib targets=316 QuickRestart targets=4`。失败后重开应用，在「模组」页手动关闭模组。
 
 M2.19.5 在 Mod Lab 的已校验副本中为 Harmony 生成的方法调整受保护成员的可见性，保留原版启动路径。更新游戏或 Mod 时需重新核对生成方法的成员引用和同程序集重写链。模型注册完成后应看到 `DLL MOD scroll setup complete`，随后检查 BaseLib 初始 315 个目标、模型初始化追加的 `NRewardButton._Ready` 和 QuickRestart 的 4 个目标。房间重载仍需单独实测。
 
@@ -152,7 +152,7 @@ Build 16.1 的 Release 宿主关闭了元数据更新。重复复制 Harmony 文
 参考 Android [暂停菜单重载](https://github.com/ModinMobileSTS/sts2-android-compat/blob/0e0fe31d9c6921148444fd933a1447fbc2172e85/STS2AndroidPortCompat/Patches/QuickRestartPatches.cs)与[延迟队列](https://github.com/ModinMobileSTS/sts2-android-compat/blob/0e0fe31d9c6921148444fd933a1447fbc2172e85/STS2AndroidPortCompat/Patches/DeferredModPatchQueue.cs)的设计。iOS 通过暂停菜单节点接入游戏自身的存档接口，内置功能不依赖 Harmony。
 
 - 设置 → 操作 → 内置快速重启默认开启。只在单人可续档的暂停菜单中提供，读取本局最近自动存档，放弃保存点之后的操作。开启外部 QuickRestart 时只使用外部按钮。
-- 使用原组合 ZIP，两个 DLL 仍在导入时一起校验。新构建首次启动 DLL 时自动验证 Harmony。选择 QuickRestart 会勾选 BaseLib，取消 BaseLib 会取消 QuickRestart。开关即时更新本次选择。重开默认关闭，允许手动勾选上次组合。
+- 使用原组合 ZIP，两个 DLL 仍在导入时一起校验。新构建首次启动 DLL 时自动验证 Harmony。选择 QuickRestart 会勾选 BaseLib，取消 BaseLib 会取消 QuickRestart。开关即时保存，重开恢复上次选择。关闭后也会保持关闭。
 - 模型就绪后按顺序执行 BaseLib 滚动选择初始化和已登记的暂停菜单方法替换。重复方法保留最后一次替换。队列异常或缺少预期目标会阻止进入游戏。日志应出现一次 `DLL MOD deferred complete`，BaseLib 单开预期为 316 和 0，组合预期为 316 和 4。第三方 DLL 的支持范围见下节。
 - 设置 → 系统 → 记录帧率与性能默认关闭，可与右上角 HUD 独立使用。两个新开关均可存入启动预设。保持画质和帧率上限一致，分三次冷启动，关闭纹理模组，分别选择关闭、仅 BaseLib、完整组合。比较相同战斗的多个稳定窗口，并验证重载前后的房间坐标与血量。
 - 在日志查看器「帧率与性能」或导出的 `boot.tsv` 查看 `frames`。每约 5 秒记录主循环帧间隔，切换战斗状态或挂起时提前结算，排除后台时间。比较 `combat=True` 的完整窗口。P95/P99、最大间隔单位为微秒，`slow50` 为至少 50 毫秒的帧数，GC 各代计数是窗口增量，内存单位为字节。该采样不测 GPU 呈现时间，不能直接推断单个补丁耗时。
@@ -165,7 +165,7 @@ Build 16.1 的 Release 宿主关闭了元数据更新。重复复制 Harmony 文
 
 1. 准备好对应的 Harmony 桥接文件。原组合包和 Harmony 输入格式不变。
 2. 打开「模组」→「导入 MOD」。每包包含同名的 `Example.json`、`Example.dll`，按清单可附 `Example.pck`，放在根目录或同一层子目录。清单 id 和程序集名都须为 `Example`。导入只读取文件和元数据。第三方 DLL 在启用后拥有应用权限，可能修改或删除存档。请先导出存档，只使用可信代码。
-3. 勾选需要的模组及依赖，返回首页启动游戏。依赖 BaseLib 时一并勾选原组合包中的 BaseLib。最多同时选择 8 个额外 DLL，单 DLL 上限 12 MiB，额外 DLL 与 PCK 合计上限 64 MiB。启动时再次校验 ZIP 摘要、依赖顺序及资源冲突。重开默认关闭。
+3. 勾选需要的模组及依赖，返回首页启动游戏。依赖 BaseLib 时一并勾选原组合包中的 BaseLib。最多同时选择 8 个额外 DLL，单 DLL 上限 12 MiB，额外 DLL 与 PCK 合计上限 64 MiB。启动时再次校验 ZIP 摘要、依赖顺序及资源冲突。重开恢复已保存的组合。
 4. 优先测试针对当前游戏版本的工具类 Mod。暂不保证自定义角色、额外 Godot 脚本、泛型方法、跨第三方程序集补丁可用。单包多 DLL、原生插件和自带 Harmony 不支持。原版加载器报告错误或组合包缺少预期补丁时中止启动。
 
 仅合并已核对的 BaseLib 3.4.10 序列化与章节补丁，顺序变化时立即提交已收集的方法。记录 `DLL MOD phase` 中的累计时间、更新次数、重定向数和内存。选择「性能诊断」预设同时记录帧率，导出日志后查看 `boot.tsv` 的 `harmony` 和 `frames`。在同一设备、相同预热缓存和画质下对照关闭 Mod、单开 BaseLib、组合包三次启动，分别检查首个房间、快速重启、同一战斗持续帧率和内存警告。桌面测试的更新次数不代表 iOS 实测性能。
@@ -272,7 +272,7 @@ v0.115.0 的 iOS 解释器启动时校验内存副本，刷新卡牌时重新向
 
 对照安卓 [CoreClrModImages](https://github.com/ModinMobileSTS/sts2-android-compat/blob/0e0fe31d9c6921148444fd933a1447fbc2172e85/STS2AndroidPortCompat/Patches/CoreClrModImages.cs) 的做法，保留游戏扫描、初始化顺序和程序集身份。iOS 只调整当前启动副本。导入和预检只读取元数据，不执行用户 DLL。
 
-- 模组可在清单目录、`lib/` 或 `libs/` 携带最多 8 个托管依赖，合计上限 16 MiB。沿程序集引用检查间接依赖、版本和文件名。禁止覆盖游戏、Godot、Harmony 和框架程序集。
+- 模组可在清单目录、`lib/`、`libs/` 或 `shared/` 携带最多 8 个托管依赖，合计上限 16 MiB。沿程序集引用检查间接依赖、版本和文件名。禁止覆盖游戏、Godot、Harmony 和框架程序集。
 - 预检分别计算各包的依赖。启动时在同一个游戏加载上下文预载，避免跨上下文的类型不一致。同名同内容复用，同名不同内容拒绝共同启用。不提供进程隔离或同名多版本并行加载。按字符串动态查找且未被引用的 DLL 仍不支持。
 - JmcModLib 1.10.0 只对匹配的引导器、运行库、配置入口及 Newtonsoft.Json 组合加载实际运行库。桌面引导器、构建脚本和项目源码留在 ZIP 内。Windows 注册表调用仅在核对过的版本中视为平台可选项。没有移植桌面原生接口。
 - QuickSL 1.9.0 仅对已核对摘要的 DLL 在内存中调整 7 个 .NET 10 框架引用。其余较新版本仍按运行库要求拦截。原包不变。选中 QuickSL 后关闭内置重启，不能同时选 QuickRestart。
@@ -374,3 +374,21 @@ python -m JointProbe.menu_report Airspire-Boot.txt Airspire-Memory.txt
 - **70** 本地回归覆盖三份原包导入、视觉资源挂载、重复导入以及与 JmcModLib、QuickSL、LAN Connect 的依赖解析和入口发现。公开测试只使用合成样本。Mod Lab 构建保留 FileSystem.Watcher、Channels、ZipFile 和互操作签名，供动态加载的 DLL 使用。
 
 真机验收可复用同一 IPA。先验证伤害统计面板和静默猎手选角、战斗、商店及休息处，再启用 RitsuLib 检查日志中是否出现 DLL MOD RitsuLib initialized，最后加入原联机组合。导入成功或发现入口均不能证明 Harmony 补丁已经执行。
+
+## M2.20 第一批 · 本地模组兼容与补丁压力测试
+
+升级此版本必须替换应用目录中的 `Airspire-Harmony.bin`，旧版没有 BulkBoundary 回调。使用上文的 .NET 9 Harmony 2.4.2 重写命令生成，输出应为 2,331,648 字节，SHA-256 为 `26dd43c9ff06dc4f481c7389907d2ff140ee9f546845c001b356100de4099506`。原模组 ZIP 和存档可以保留。
+
+托管依赖在当前模组工作目录按相对路径存放，并按引用关系预加载。共享游戏加载上下文中，同名同内容的依赖只加载一次，Location 指向首个提供者。同名不同内容会在执行前报告冲突，不提供多版本隔离。能力报告来自元数据引用计数，不能证明这些 API 一定会被调用或能正常运行。
+
+加速模式只在初始化期间合并同一多目标补丁类、单一所有者、同一游戏程序集的普通非泛型方法，每批至多 16 项。多个所有者、转译器、清理回调和未经核对的 Prepare 等走原路径。离开 BulkPatch 时同步提交剩余方法。关闭模组启动加速可对照测试。已提交的重定向在后续补丁失败时不会自动撤销，失败后重开应用再切换配置。
+
+在仓库根目录运行以下离线检查。第一项使用合成数据。第二项只读取本机提供的实际包，验证依赖、工作目录和资源写入，不执行模组入口。第三项在两个独立的 .NET 9 桌面进程中对比 385 个合成方法，需要提供本地重写的 Harmony 和 GodotSharp。
+
+```text
+dotnet run --project JointProbe/Regression -c Release
+dotnet run --project JointProbe/Regression -c Release -- --local DOCUMENTS BUNDLE MOD1.zip MOD2.zip
+python JointProbe/Regression/bulk_pressure.py Airspire-Harmony.bin GodotSharp.dll
+```
+
+DOCUMENTS 指含游戏 DLL、AirspireDeps.zip 和新桥接的本地目录，BUNDLE 指解包后的宿主程序集目录。私有输入和输出请留在仓库之外。实机对比相同组合、画质和缓存下的 `DLL MOD phase=`，查看 `bulkSaved`、`updates`、`deltaBytes`、`peakBytes` 和 `minAvailableBytes`。峰值和低水位只覆盖采样时刻。桌面进程私有内存与 iOS 进程内存口径不同。

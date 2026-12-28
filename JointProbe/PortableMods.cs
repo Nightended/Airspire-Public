@@ -18,7 +18,7 @@ internal static partial class DllModAudit
     private static readonly Regex PortableFile = new(@"\Adll-(?:(?<blocked>!desktop!|!newer!))?([A-Za-z0-9_][A-Za-z0-9_.-]{0,62})-([A-F0-9]{64})\.zip\z");
     private static readonly Version GameApi = Version.Parse(InputCheck.GameVersion[1..]);
     private sealed record Package(Manifest Info, byte[] Json, byte[] Image, byte[] Pack, string[] Paths,
-        Version BinaryVersion, Dictionary<string, Version> References, Dictionary<string, byte[]> Sidecars, Dictionary<string, byte[]> Libraries, string Hold = "");
+        Version BinaryVersion, Dictionary<string, Version> References, Dictionary<string, byte[]> Sidecars, Dictionary<string, byte[]> Libraries, Dictionary<string, string> LibraryPaths, string Hold = "");
 
     internal static string HoldReason(string name) => PortableFile.Match(name).Groups["blocked"].Value switch
     {
@@ -309,12 +309,21 @@ internal static partial class DllModAudit
             Directory.CreateDirectory(Folder);
         }
 
-        internal string StageShared(string name, byte[] image)
+        // Only materialize already verified managed dependencies, never ZIP paths
+        // supplied by the caller. Use the original relative layout for Location.
+        internal string StageLibrary(RuntimeModule module, string name)
         {
-            if (id != Ritsu || !SafePackagePath(name) || name.Contains('/'))
-                throw new InvalidDataException("Invalid shared module.");
-            string folder = Directory.CreateDirectory(Path.Combine(Folder, "shared")).FullName;
-            string path = Path.Combine(folder, name + ".dll");
+            if (module.Id != id || module.Libraries == null || !module.Libraries.TryGetValue(name, out var image))
+                throw new InvalidDataException("Unknown dependency: " + name);
+            string relative = module.LibraryPaths?.GetValueOrDefault(name) ?? name + ".dll";
+            string leaf = Path.GetFileName(relative);
+            if (!SafePackagePath(relative) || relative[..^leaf.Length] is not ("" or "lib/" or "libs/" or "shared/") ||
+                !leaf.Equals(name + ".dll", StringComparison.OrdinalIgnoreCase) ||
+                relative.Equals(id + ".dll", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Invalid dependency path: " + name);
+            string path = Path.GetFullPath(Path.Combine(Folder, relative));
+            CheckPath(Folder);
+            CheckPath(Directory.CreateDirectory(Path.GetDirectoryName(path)!).FullName);
             using var output = File.Open(path, FileMode.CreateNew, FileAccess.Write);
             output.Write(image);
             return path;
@@ -518,6 +527,7 @@ internal static partial class DllModAudit
         var libraries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string runtime = "";
         bool mainInitializer = false;
+        var libraryPaths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var privateDlls = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         byte[]? implementation = null;
         if (archiveOnly)
@@ -557,9 +567,10 @@ internal static partial class DllModAudit
             if (!archiveOnly && path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
             {
                 string directory = path[..^file.Name.Length];
-                if (directory is not ("" or "lib/" or "libs/") || privateDlls.Count >= 8 ||
+                if (directory is not ("" or "lib/" or "libs/" or "shared/") || privateDlls.Count >= 8 ||
                     !privateDlls.TryAdd(Path.GetFileNameWithoutExtension(path), Read(file, 12 << 20)))
                     throw new InvalidDataException("Invalid runtime dependency: " + path);
+                libraryPaths.Add(Path.GetFileNameWithoutExtension(path), path);
                 continue;
             }
             if (archiveOnly)
@@ -652,12 +663,12 @@ internal static partial class DllModAudit
         }
         else if (!references.ContainsKey("sts2") && !references.ContainsKey("0Harmony"))
             throw new InvalidDataException(id + ": no game or Harmony reference.");
-        if (!archiveOnly) ValidateLibraries(privateDlls, references);
+        if (!archiveOnly) ValidateLibraries(privateDlls, references, id);
         bool newer = references.Any(r => r.Key.StartsWith("System.", StringComparison.Ordinal) && r.Value.Major > 9);
         if (newer && !importing) throw new InvalidDataException("Stored only (requires newer .NET): " + id);
         var (pack, paths) = info.NeedsPack ? ReadPairPack(Read(packEntry!, LocalMods.MaxArchive))
             : (Array.Empty<byte>(), Array.Empty<string>());
-        return new Package(info, json, image, pack, paths, md.GetAssemblyDefinition().Version, references, sidecars, privateDlls,
+        return new Package(info, json, image, pack, paths, md.GetAssemblyDefinition().Version, references, sidecars, privateDlls, libraryPaths,
             archiveOnly ? "!desktop!" : newer ? "!newer!" : "");
     }
 
@@ -712,17 +723,25 @@ internal static partial class DllModAudit
 
     // Only resolve private helpers declared by the selected, hash-checked package.
     // No directory probing, framework shadowing or unrelated DLL auto-loading.
-    private static void ValidateLibraries(Dictionary<string, byte[]> files, Dictionary<string, Version> owner)
+    private static void ValidateLibraries(Dictionary<string, byte[]> files, Dictionary<string, Version> owner, string ownerId)
     {
         if (files.Count == 0) return;
         if (files.Count > 8 || files.Values.Sum(b => (long)b.Length) > 16 << 20)
             throw new InvalidDataException("Mod DLL dependencies exceed the limit.");
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Resolve transitive contracts before building the Mod initialization
+        // order. Keep private DLLs local even if another Mod references the name.
+        var ordered = new List<string>();
+        var external = new Dictionary<string, Version>(StringComparer.OrdinalIgnoreCase);
         void Visit(Dictionary<string, Version> refs)
         {
             foreach (var (name, minimum) in refs)
             {
-                if (!files.TryGetValue(name, out var bytes)) continue;
+                if (!files.TryGetValue(name, out var bytes))
+                {
+                    if (!external.TryGetValue(name, out var prior) || prior < minimum) external[name] = minimum;
+                    continue;
+                }
                 using var pe = new PEReader(new MemoryStream(bytes, false));
                 var headers = pe.PEHeaders;
                 if (!Regex.IsMatch(name, @"\A[A-Za-z0-9_][A-Za-z0-9_.-]{0,100}\z") ||
@@ -738,11 +757,21 @@ internal static partial class DllModAudit
                     md.GetAssemblyDefinition().Version < minimum || md.AssemblyFiles.Count != 0 ||
                     !PlatformImage(name, bytes) && md.MethodDefinitions.Any(h => (md.GetMethodDefinition(h).Attributes & MethodAttributes.PinvokeImpl) != 0))
                     throw new InvalidDataException("Invalid runtime dependency: " + name);
-                if (seen.Add(name)) Visit(References(md));
+                if (seen.Add(name))
+                {
+                    Visit(References(md));
+                    ordered.Add(name);
+                }
             }
         }
         Visit(owner);
         if (seen.Count != files.Count) throw new InvalidDataException("Unreferenced DLL in Mod package.");
+        foreach (var (name, required) in external)
+            if (!name.Equals(ownerId, StringComparison.OrdinalIgnoreCase) &&
+                (!owner.TryGetValue(name, out var prior) || prior < required)) owner[name] = required;
+        var images = ordered.Select(name => files[name]).ToArray();
+        files.Clear();
+        for (int i = 0; i < ordered.Count; i++) files.Add(ordered[i], images[i]);
     }
 
     // The file can be present and have the right version but be missing types
@@ -819,12 +848,31 @@ internal static partial class DllModAudit
                         throw new InvalidDataException("Duplicate or conflicting DLL: " + name);
                 }
             }
+            int hooks = 0, native = 0, locations = 0, generators = 0;
             CheckImage(mod.Image);
             if (mod.Libraries != null) foreach (var bytes in mod.Libraries.Values) CheckImage(bytes);
+            report?.Invoke($"DLL MOD capabilities id={mod.Id} helpers={mod.Libraries?.Count ?? 0} data={mod.Sidecars?.Count ?? 0} " +
+                $"harmonyRefs={hooks} locationRefs={locations} emitRefs={generators} pinvoke={native} rule={mod.Rule}");
             void CheckImage(byte[] image)
             {
                 using var pe = new PEReader(new MemoryStream(image, false));
                 var reader = pe.GetMetadataReader();
+                if (report != null)
+                {
+                    foreach (var h in reader.MethodDefinitions)
+                        if ((reader.GetMethodDefinition(h).Attributes & MethodAttributes.PinvokeImpl) != 0) native++;
+                    foreach (var h in reader.MemberReferences)
+                    {
+                        var member = reader.GetMemberReference(h);
+                        if (member.Parent.Kind != HandleKind.TypeReference) continue;
+                        var type = reader.GetTypeReference((TypeReferenceHandle)member.Parent);
+                        if (reader.StringComparer.Equals(type.Namespace, "HarmonyLib")) hooks++;
+                        if (reader.StringComparer.Equals(type.Namespace, "System.Reflection.Emit")) generators++;
+                        if (reader.StringComparer.Equals(type.Namespace, "System.Reflection") &&
+                            reader.StringComparer.Equals(type.Name, "Assembly") &&
+                            reader.StringComparer.Equals(member.Name, "get_Location")) locations++;
+                    }
+                }
                 foreach (var handle in reader.TypeReferences)
                 {
                     var type = reader.GetTypeReference(handle);
@@ -940,7 +988,7 @@ internal static partial class DllModAudit
             }
             visiting.Remove(info.Id);
             versions.Add(info.Id, info.Version);
-            var module = new RuntimeModule(info.Id, package.Json, package.Image, package.Pack, package.Paths, package.Sidecars, profiles[info.Id], package.Libraries);
+            var module = new RuntimeModule(info.Id, package.Json, package.Image, package.Pack, package.Paths, package.Sidecars, profiles[info.Id], package.Libraries, package.LibraryPaths);
             // ModManager discovers initializers in the main image. Keep the
             // forwarding assembly for consumers compiled against its public API.
             if (info.Id == Ritsu)
@@ -949,18 +997,20 @@ internal static partial class DllModAudit
                 var implementation = libs[Ritsu + ".Runtime"];
                 libs.Remove(Ritsu + ".Runtime");
                 libs.Add(Ritsu, package.Image);
-                module = module with { Image = implementation, Libraries = libs };
+                module = module with { Image = implementation, Libraries = libs,
+                    LibraryPaths = libs.Keys.ToDictionary(k => k, k => "shared/" + k + ".dll", StringComparer.OrdinalIgnoreCase) };
             }
             order.Add(module);
         }
-        var providers = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        var providers = new Dictionary<string, (string Owner, byte[] Image)>(StringComparer.OrdinalIgnoreCase);
         foreach (var package in packages.Values)
         foreach (var (name, data) in package.Libraries)
         {
-            if (packages.ContainsKey(name) || game?.Keys.Contains(name, StringComparer.OrdinalIgnoreCase) == true ||
-                (providers.TryGetValue(name, out var existing) && !existing.AsSpan().SequenceEqual(data)))
-                throw new InvalidDataException("Duplicate or conflicting DLL: " + name);
-            providers[name] = data;
+            if (packages.ContainsKey(name) || game?.Keys.Contains(name, StringComparer.OrdinalIgnoreCase) == true)
+                throw new InvalidDataException($"Duplicate or conflicting DLL: {name} ({package.Info.Id} / game or Mod)");
+            if (providers.TryGetValue(name, out var existing) && !existing.Image.AsSpan().SequenceEqual(data))
+                throw new InvalidDataException($"Duplicate or conflicting DLL: {name} ({existing.Owner} / {package.Info.Id})");
+            providers[name] = (package.Info.Id, data);
         }
         foreach (var name in names) Visit(packages[PortableId(name)]);
         return order.ToArray();
