@@ -121,7 +121,7 @@ internal static class LocalMods
         finally { File.Delete(pending); }
     }
 
-    internal static ZipArchive OpenArchive(Stream input)
+    internal static ZipArchive OpenArchive(Stream input, bool allowSingle = false)
     {
         // Only small, single-disk ZIP files are expected. Check the directory
         // size before ZipArchive allocates one object per directory entry.
@@ -137,7 +137,7 @@ internal static class LocalMods
             int count = BinaryPrimitives.ReadUInt16LittleEndian(end[10..]);
             uint size = BinaryPrimitives.ReadUInt32LittleEndian(end[12..]);
             uint start = BinaryPrimitives.ReadUInt32LittleEndian(end[16..]);
-            if (count is < 2 or > 128 || size > 256 * 1024 ||
+            if (count < (allowSingle ? 1 : 2) || count > 128 || size > 256 * 1024 ||
                 BinaryPrimitives.ReadUInt32LittleEndian(end[4..]) != 0 ||
                 BinaryPrimitives.ReadUInt16LittleEndian(end[8..]) != count ||
                 (long)start + size != origin + offset)

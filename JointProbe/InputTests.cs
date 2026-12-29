@@ -602,6 +602,37 @@ internal static class InputTests
         Reject(() => DllModAudit.InstallBundle(batchRoot, batchRoot, mixed, _ => { }));
         if (DllModAudit.PortableInstalled(batchRoot).Any() || Directory.EnumerateDirectories(batchRoot, ".bundle-*").Any())
             throw new Exception("Partial mixed bundle published");
+        string wrapperRoot = Path.Combine(batchRoot, "wrapper-test");
+        void Wrap(params (string Inner, string Path)[] members)
+        {
+            File.Delete(mixed);
+            using var zip = ZipFile.Open(mixed, ZipArchiveMode.Create);
+            foreach (var (inner, path) in members)
+                if (inner.Length == 0) zip.CreateEntry(path);
+                else zip.CreateEntryFromFile(Path.Combine(root, inner + ".zip"), path);
+        }
+        int ImportWrapper()
+        {
+            if (DllModAudit.DetectPackage(mixed) != DllModAudit.PackageKind.Bundle)
+                throw new Exception("Wrapper routed to texture installer");
+            return DllModAudit.InstallBundle(wrapperRoot, batchRoot, mixed, _ => { });
+        }
+        Wrap(("Sample", "Mod/Sample.zip"), ("Sample", "renamed.zip"));
+        Reject(() => ImportWrapper());
+        Wrap(("Sample", "Mod/Sample.zip"), ("Provider", "other/unknown.bin"));
+        Reject(() => ImportWrapper());
+        Wrap(("Sample", "Mod/Sample.zip"), ("Provider", "other/tool.exe"));
+        Reject(() => ImportWrapper());
+        if (DllModAudit.PortableInstalled(wrapperRoot).Any()) throw new Exception("Failed wrapper leaked files");
+        Wrap(("Sample", "single.ZIP"));
+        if (ImportWrapper() != 1) throw new Exception("Single wrapped package failed");
+        foreach (var prefix in new[] { "", "Mod/", "AirspireMods-v1/", "我的 模组/组合包/" })
+        {
+            Wrap(("", "Mod/"), ("Sample", prefix + "包.ZIP"), ("Provider", prefix + "前置/包.zip"),
+                ("Sample", "__MACOSX/._sample.zip"), ("", ".DS_Store"), ("", "使用说明.txt"));
+            if (ImportWrapper() != 2 || DllModAudit.PortableInstalled(wrapperRoot).Count() != 2)
+                throw new Exception("Wrapper layout or repeat import failed: " + prefix);
+        }
         Collection(broken: true);
         Reject(() => DllModAudit.InstallPortable(batchRoot, batch));
         Collection(duplicate: true);

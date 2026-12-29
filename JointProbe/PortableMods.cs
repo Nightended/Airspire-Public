@@ -76,8 +76,10 @@ internal static partial class DllModAudit
     internal static PackageKind DetectPackage(string source)
     {
         using var file = LocalMods.Open(source, BundleLimit);
-        using var zip = LocalMods.OpenArchive(file);
-        if (zip.Entries.Any(e => e.FullName.StartsWith(BundlePrefix, StringComparison.Ordinal)))
+        using var zip = LocalMods.OpenArchive(file, allowSingle: true);
+        // File picker names and wrapper folders are arbitrary. Inspect each
+        // candidate again with its normal installer before publishing anything.
+        if (zip.Entries.Any(e => !IgnoredWrapperFile(e) && IsArchive(e)))
             return PackageKind.Bundle;
         if (!zip.Entries.Any(entry => entry.Name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)))
             return PackageKind.Texture;
@@ -85,8 +87,16 @@ internal static partial class DllModAudit
             ? PackageKind.Pair : PackageKind.Portable;
     }
 
-    // The desktop loader chooses an API variant and loads it from disk.
-    private const string BundlePrefix = "AirspireMods-v1/";
+    private static bool IsArchive(ZipArchiveEntry entry) =>
+        entry.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IgnoredWrapperFile(ZipArchiveEntry entry) =>
+        entry.FullName.Split('/').Contains("__MACOSX", StringComparer.OrdinalIgnoreCase) ||
+        entry.Name.StartsWith("._", StringComparison.Ordinal) ||
+        entry.Name is ".DS_Store" or "Thumbs.db" ||
+        entry.Name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase) ||
+        entry.Name.EndsWith(".md", StringComparison.OrdinalIgnoreCase);
+
     private const int BundleLimit = 128 << 20;
     internal const string RitsuCompanionHash = "013A28A087DAF455D8BA6C1FBFBA2A06C397D3086F83ED2BA2EB52BB5ED2548F";
 
@@ -94,24 +104,23 @@ internal static partial class DllModAudit
     internal static int InstallBundle(string root, string documents, string source, Action<LocalMods.Manifest> validate)
     {
         using var file = LocalMods.Open(source, BundleLimit);
-        using var zip = LocalMods.OpenArchive(file);
+        using var zip = LocalMods.OpenArchive(file, allowSingle: true);
+        // Validate paths, sizes, links and collisions even for ignored metadata.
+        var entries = ReadEntries(zip, portable: true, limit: BundleLimit).Values
+            .Where(e => !IgnoredWrapperFile(e)).ToArray();
+        if (entries.Length is < 1 or > 18 || entries.Any(e => e.Length == 0 ||
+            (!IsArchive(e) && !e.Name.EndsWith(".bin", StringComparison.OrdinalIgnoreCase))))
+            throw new InvalidDataException("Invalid Mod bundle member.");
         string stage = Directory.CreateDirectory(Path.Combine(root, ".bundle-" + Guid.NewGuid().ToString("N"))).FullName;
         var added = new List<string>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var textures = new List<string>();
         string? companion = null;
         bool library = false;
-        long total = 0;
         try
         {
-            foreach (var entry in zip.Entries)
+            foreach (var entry in entries)
             {
-                if (Regex.IsMatch(entry.FullName, @"\ANotices/[A-Za-z0-9_.-]+\.txt\z")) continue;
-                if (!entry.FullName.StartsWith(BundlePrefix, StringComparison.Ordinal) ||
-                    !Regex.IsMatch(entry.FullName[BundlePrefix.Length..], @"\A[A-Za-z0-9_.-]{1,160}\.zip\z|\AAirspire-Ritsu\.bin\z") ||
-                    !seen.Add(entry.Name) || seen.Count > 18 || entry.Length is <= 0 or > LocalMods.MaxArchive ||
-                    (total += entry.Length) > BundleLimit)
-                    throw new InvalidDataException("Invalid Mod bundle member.");
                 string tmp = Path.Combine(stage, Guid.NewGuid().ToString("N"));
                 using (var input = entry.Open())
                 using (var output = File.Create(tmp))
@@ -125,10 +134,10 @@ internal static partial class DllModAudit
                     }
                     if (output.Length != entry.Length) throw new InvalidDataException("Incomplete Mod.");
                 }
-                if (entry.Name == "Airspire-Ritsu.bin")
+                if (!IsArchive(entry))
                 {
                     using var image = LocalMods.Open(tmp);
-                    if (Convert.ToHexString(SHA256.HashData(image)) != RitsuCompanionHash)
+                    if (companion != null || Convert.ToHexString(SHA256.HashData(image)) != RitsuCompanionHash)
                         throw new InvalidDataException("Invalid RitsuLib companion.");
                     companion = tmp;
                     continue;
@@ -140,7 +149,7 @@ internal static partial class DllModAudit
                         library = true;
                         break;
                     case PackageKind.Portable:
-                        InstallPortable(stage, tmp);
+                        InstallPortable(stage, tmp, ids);
                         break;
                     case PackageKind.Texture:
                         textures.Add(LocalMods.Install(stage, tmp, validate));
@@ -151,7 +160,7 @@ internal static partial class DllModAudit
             }
             var names = PortableInstalled(stage).ToArray();
             int installed = names.Length + textures.Count + (library ? 1 : 0);
-            if (installed < 2 || companion != null && !names.Any(n => PortableId(n) == Ritsu))
+            if (installed == 0 || companion != null && !names.Any(n => PortableId(n) == Ritsu))
                 throw new InvalidDataException("Incomplete Mod bundle.");
             LocalMods.CheckSelection(stage, textures);
             ResolvePortable(stage, names, library, false, true);
@@ -264,13 +273,13 @@ internal static partial class DllModAudit
         _ => false
     };
 
-    internal static string InstallPortable(string root, string source)
+    internal static string InstallPortable(string root, string source, HashSet<string>? bundleIds = null)
     {
         string store = LocalMods.Store(root);
         var temporary = new List<string>();
         var staged = new List<(string Path, string Destination, string Digest)>();
         var published = new List<string>();
-        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var ids = bundleIds ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var labels = new List<string>();
         string Temp()
         {
