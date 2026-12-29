@@ -207,7 +207,7 @@ public partial class ManagedProbe
     }
 
     private bool GuardModMemory => DllCount >= 2 || (_constrained && DllCount > 0);
-    private int DllCount => PortableSelection.Length + (BaseLibSelected ? 1 : 0) + (DllModPairSelected ? 1 : 0);
+    private int DllCount => PortableSelection.Length + (BaseLibSelected ? 1 : 0);
     public bool GuardRoomShaders => _displayOptions.RoomMemory && GuardModMemory;
     public bool TightModStartup => _displayOptions.RoomMemory && DllCount > 0 &&
         (_constrained || RoomPolicy.DeferAtlases(DllCount, BootAvailable()));

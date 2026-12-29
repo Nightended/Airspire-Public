@@ -15,7 +15,6 @@ internal static partial class DllModAudit
     internal const int HarmonySize = 2331648;
     internal const string HarmonySha = "26dd43c9ff06dc4f481c7389907d2ff140ee9f546845c001b356100de4099506";
     internal const string PairName = "Airspire-DLL-Mod-Pair.zip";
-    internal const string PairTitle = "BaseLib 3.4.10 + QuickRestart 2.0.0";
     private static readonly string[] Candidates = { "BaseLib", "QuickRestart" };
     private static readonly Regex PackagePath = new(@"\A(?:[A-Za-z0-9_-]+/)?[A-Za-z0-9_.-]+\z");
     private sealed record Dependency(string Id, Version? Minimum);
@@ -32,9 +31,20 @@ internal static partial class DllModAudit
         string path = PairPath(root), pending = path + "." + Guid.NewGuid().ToString("N");
         try
         {
+            // Accept legacy pairs but only publish the BaseLib files.
             using (var input = LocalMods.Open(source))
-            using (var output = new FileStream(pending, FileMode.CreateNew, FileAccess.Write)) input.CopyTo(output);
-            ReadPair(pending);
+            using (var zip = LocalMods.OpenArchive(input))
+            using (var output = ZipFile.Open(pending, ZipArchiveMode.Create))
+            {
+                foreach (var entry in ReadEntries(zip).Values)
+                {
+                    if (entry.Name is not ("BaseLib.json" or "BaseLib.dll" or "BaseLib.pck")) continue;
+                    using var from = entry.Open();
+                    using var to = output.CreateEntry(entry.Name).Open();
+                    from.CopyTo(to);
+                }
+            }
+            ReadPair(pending, false);
             if (File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidDataException("Invalid DLL Mod ZIP layout.");
             File.Move(pending, path, overwrite: true);
@@ -47,7 +57,7 @@ internal static partial class DllModAudit
         using var file = LocalMods.Open(path);
         using var zip = LocalMods.OpenArchive(file);
         var entries = ReadEntries(zip);
-        if (entries.Count != 6) throw new InvalidDataException("The DLL pair ZIP needs both manifests, DLLs and PCKs.");
+        if (entries.Count != 6 && (includeQuickRestart || entries.Count != 3)) throw new InvalidDataException("The DLL pair ZIP needs both manifests, DLLs and PCKs.");
         var version = Version.Parse(InputCheck.GameVersion[1..]);
         var modules = new List<RuntimeModule>();
         var resources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

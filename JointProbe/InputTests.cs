@@ -592,6 +592,16 @@ internal static class InputTests
         if (DllModAudit.DetectPackage(candidate) != DllModAudit.PackageKind.Pair) throw new Exception("Pair classification");
         Reject(() => DllModAudit.InstallPair(batchRoot, candidate));
         if (File.Exists(DllModAudit.PairPath(batchRoot))) throw new Exception("Invalid pair published");
+        string mixed = Path.Combine(batchRoot, "mixed.zip");
+        using (var zip = ZipFile.Open(mixed, ZipArchiveMode.Create))
+        {
+            zip.CreateEntryFromFile(Path.Combine(root, "Tools.zip"), "AirspireMods-v1/Tools.zip");
+            zip.CreateEntryFromFile(Path.Combine(root, "Library.zip"), "AirspireMods-v1/../Library.zip");
+        }
+        if (DllModAudit.DetectPackage(mixed) != DllModAudit.PackageKind.Bundle) throw new Exception("Mixed bundle detection");
+        Reject(() => DllModAudit.InstallBundle(batchRoot, batchRoot, mixed, _ => { }));
+        if (DllModAudit.PortableInstalled(batchRoot).Any() || Directory.EnumerateDirectories(batchRoot, ".bundle-*").Any())
+            throw new Exception("Partial mixed bundle published");
         Collection(broken: true);
         Reject(() => DllModAudit.InstallPortable(batchRoot, batch));
         Collection(duplicate: true);
@@ -1173,6 +1183,16 @@ internal static class InputTests
             var missing = InputCheck.InputIssues(docs);
             if (missing.Count != 1 || missing[0] != "Missing " + InputCheck.DependenciesFile)
                 throw new Exception("Incomplete dependency status");
+            string runtime = Directory.CreateDirectory(Path.Combine(docs, "runtime-test")).FullName;
+            string? previousRuntime = Environment.GetEnvironmentVariable("AIRSPIRE_RUNTIME");
+            try
+            {
+                File.WriteAllText(Path.Combine(runtime, InputCheck.DependenciesFile), "bundled");
+                Environment.SetEnvironmentVariable("AIRSPIRE_RUNTIME", runtime);
+                if (InputCheck.InputIssues(docs).Count != 0 || InputCheck.RuntimeFolder(docs) != runtime)
+                    throw new Exception("Bundled runtime not detected");
+            }
+            finally { Environment.SetEnvironmentVariable("AIRSPIRE_RUNTIME", previousRuntime); }
             File.WriteAllText(Path.Combine(docs, InputCheck.DependenciesFile), "synthetic");
             if (InputCheck.InputIssues(docs).Count != 0) throw new Exception("Present files reported missing");
             string old = InputCheck.GameBackupPrefix + Guid.NewGuid().ToString("N");

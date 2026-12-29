@@ -71,20 +71,124 @@ internal static partial class DllModAudit
         return info.Version.ToString();
     }
 
-    internal enum PackageKind { Texture, Pair, Portable }
+    internal enum PackageKind { Texture, Pair, Portable, Bundle }
 
     internal static PackageKind DetectPackage(string source)
     {
-        using var file = LocalMods.Open(source);
+        using var file = LocalMods.Open(source, BundleLimit);
         using var zip = LocalMods.OpenArchive(file);
+        if (zip.Entries.Any(e => e.FullName.StartsWith(BundlePrefix, StringComparison.Ordinal)))
+            return PackageKind.Bundle;
         if (!zip.Entries.Any(entry => entry.Name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)))
             return PackageKind.Texture;
-        // Only select the installer here. InstallPair still validates all six files and pinned hashes.
-        return Candidates.All(id => zip.Entries.Any(entry => entry.Name == id + ".json"))
+        return zip.Entries.Any(entry => entry.Name == "BaseLib.json")
             ? PackageKind.Pair : PackageKind.Portable;
     }
 
     // The desktop loader chooses an API variant and loads it from disk.
+    private const string BundlePrefix = "AirspireMods-v1/";
+    private const int BundleLimit = 128 << 20;
+    internal const string RitsuCompanionHash = "013A28A087DAF455D8BA6C1FBFBA2A06C397D3086F83ED2BA2EB52BB5ED2548F";
+
+    // Bundle members are independent local packages. Never extract a supplied path.
+    internal static int InstallBundle(string root, string documents, string source, Action<LocalMods.Manifest> validate)
+    {
+        using var file = LocalMods.Open(source, BundleLimit);
+        using var zip = LocalMods.OpenArchive(file);
+        string stage = Directory.CreateDirectory(Path.Combine(root, ".bundle-" + Guid.NewGuid().ToString("N"))).FullName;
+        var added = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var textures = new List<string>();
+        string? companion = null;
+        bool library = false;
+        long total = 0;
+        try
+        {
+            foreach (var entry in zip.Entries)
+            {
+                if (Regex.IsMatch(entry.FullName, @"\ANotices/[A-Za-z0-9_.-]+\.txt\z")) continue;
+                if (!entry.FullName.StartsWith(BundlePrefix, StringComparison.Ordinal) ||
+                    !Regex.IsMatch(entry.FullName[BundlePrefix.Length..], @"\A[A-Za-z0-9_.-]{1,160}\.zip\z|\AAirspire-Ritsu\.bin\z") ||
+                    !seen.Add(entry.Name) || seen.Count > 18 || entry.Length is <= 0 or > LocalMods.MaxArchive ||
+                    (total += entry.Length) > BundleLimit)
+                    throw new InvalidDataException("Invalid Mod bundle member.");
+                string tmp = Path.Combine(stage, Guid.NewGuid().ToString("N"));
+                using (var input = entry.Open())
+                using (var output = File.Create(tmp))
+                {
+                    var buffer = new byte[81920];
+                    int count;
+                    while ((count = input.Read(buffer)) > 0)
+                    {
+                        if (output.Length + count > entry.Length) throw new InvalidDataException("Oversized Mod.");
+                        output.Write(buffer, 0, count);
+                    }
+                    if (output.Length != entry.Length) throw new InvalidDataException("Incomplete Mod.");
+                }
+                if (entry.Name == "Airspire-Ritsu.bin")
+                {
+                    using var image = LocalMods.Open(tmp);
+                    if (Convert.ToHexString(SHA256.HashData(image)) != RitsuCompanionHash)
+                        throw new InvalidDataException("Invalid RitsuLib companion.");
+                    companion = tmp;
+                    continue;
+                }
+                switch (DetectPackage(tmp))
+                {
+                    case PackageKind.Pair when !library:
+                        InstallPair(stage, tmp);
+                        library = true;
+                        break;
+                    case PackageKind.Portable:
+                        InstallPortable(stage, tmp);
+                        break;
+                    case PackageKind.Texture:
+                        textures.Add(LocalMods.Install(stage, tmp, validate));
+                        break;
+                    default: throw new InvalidDataException("Nested bundle or duplicate BaseLib.");
+                }
+                File.Delete(tmp);
+            }
+            var names = PortableInstalled(stage).ToArray();
+            int installed = names.Length + textures.Count + (library ? 1 : 0);
+            if (installed < 2 || companion != null && !names.Any(n => PortableId(n) == Ritsu))
+                throw new InvalidDataException("Incomplete Mod bundle.");
+            LocalMods.CheckSelection(stage, textures);
+            ResolvePortable(stage, names, library, false, true);
+
+            void Publish(string from, string to)
+            {
+                if (File.Exists(to))
+                {
+                    using var old = LocalMods.Open(to);
+                    using var fresh = LocalMods.Open(from);
+                    if (!SHA256.HashData(old).SequenceEqual(SHA256.HashData(fresh)))
+                        throw new InvalidDataException("Existing file differs: " + Path.GetFileName(to));
+                    return;
+                }
+                File.Move(from, to);
+                added.Add(to);
+            }
+            foreach (string name in names.Concat(textures))
+                Publish(Path.Combine(LocalMods.Store(stage), name), Path.Combine(LocalMods.Store(root), name));
+            if (library)
+            {
+                // A legacy pair already includes the pinned BaseLib. Preserve the user's archive.
+                if (File.Exists(PairPath(root))) ReadPair(PairPath(root), false);
+                else Publish(PairPath(stage), PairPath(root));
+            }
+            if (companion != null) Publish(companion, Path.Combine(documents, "Airspire-Ritsu.bin"));
+            return installed;
+        }
+        catch
+        {
+            foreach (string path in added) File.Delete(path);
+            throw;
+        }
+        finally { Directory.Delete(stage, recursive: true); }
+    }
+
+
     // Materialize just the selected managed graph at import. Never execute
     // the dispatcher or extract arbitrary paths from its descriptor.
     private const string Ritsu = "STS2-RitsuLib";
@@ -686,7 +790,7 @@ internal static partial class DllModAudit
         var result = new Dictionary<string, Version>(StringComparer.OrdinalIgnoreCase);
         using (var game = InputCheck.OpenPinnedGameAssembly(documents))
             result.Add("sts2", Identity(game).Version);
-        using (var file = LocalMods.Open(Path.Combine(documents, InputCheck.DependenciesFile)))
+        using (var file = LocalMods.Open(Path.Combine(InputCheck.RuntimeFolder(documents), InputCheck.DependenciesFile)))
         {
             if (file.Length != 4813952 || !Convert.ToHexString(SHA256.HashData(file)).Equals(
                 "3cbd15185fffae90d464c9c6f1faad564869ac498c56b36978ac211d456b2cd4", StringComparison.OrdinalIgnoreCase))
@@ -700,7 +804,7 @@ internal static partial class DllModAudit
                 result.Add(assembly.Name, assembly.Version);
             }
         }
-        string harmony = Path.Combine(documents, "Airspire-Harmony.bin");
+        string harmony = Path.Combine(InputCheck.RuntimeFolder(documents), "Airspire-Harmony.bin");
         if (!File.Exists(harmony)) throw new InvalidDataException("Place Airspire-Harmony.bin in the Mod Lab folder.");
         using var bridge = LocalMods.Open(harmony);
         if (!Convert.ToHexString(SHA256.HashData(bridge)).Equals(HarmonySha, StringComparison.OrdinalIgnoreCase))

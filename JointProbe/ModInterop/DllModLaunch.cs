@@ -67,7 +67,7 @@ internal sealed class DllModLaunch
         if (!Host.ModLabEnabled || !MetadataUpdater.IsSupported || System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled ||
             !File.Exists(ProofFile) || File.ReadAllText(ProofFile) != ProofIdentity)
             throw new InvalidDataException("Harmony verification failed. Check Airspire-Code.txt.");
-        images["0Harmony"] = CodeProbe.Read(Path.Combine(docs, HarmonyName), DllModAudit.HarmonySize, HarmonySha);
+        images["0Harmony"] = CodeProbe.Read(Path.Combine(InputCheck.RuntimeFolder(docs), HarmonyName), DllModAudit.HarmonySize, HarmonySha);
         string root = ProjectSettings.GlobalizePath("user://");
         if (includeQuickRestart && !baseLib) throw new InvalidDataException("QuickRestart requires BaseLib.");
         var pair = baseLib ? DllModAudit.ReadPair(DllModAudit.PairPath(root), includeQuickRestart)
@@ -109,7 +109,7 @@ internal sealed class DllModLaunch
                 try
                 {
                     byte[] image = CodeProbe.Read(companion, 7605760,
-                        "013A28A087DAF455D8BA6C1FBFBA2A06C397D3086F83ED2BA2EB52BB5ED2548F");
+                        DllModAudit.RitsuCompanionHash);
                     modules[ri] = modules[ri] with { Image = image };
                     log("DLL MOD RitsuLib woven startup inline=655 excluded=48 profile=ios-v2");
                 }

@@ -130,7 +130,7 @@ internal static partial class CodeProbe
             string line = $"RUNTIME phase={phase} version={System.Environment.Version.ToString(3)} " +
                 $"compiled={System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled} " +
                 $"updates={System.Reflection.Metadata.MetadataUpdater.IsSupported} " +
-                $"mods={parent.PortableSelection.Length + (parent.BaseLibSelected ? 1 : 0) + (parent.DllModPairSelected ? 1 : 0)} " +
+                $"mods={parent.PortableSelection.Length + (parent.BaseLibSelected ? 1 : 0)} " +
                 $"ms={elapsed} managed={GC.GetTotalMemory(false)} footprint={parent.BootFootprint()} available={parent.BootAvailable()}";
             parent.BootTrace(line);
             log(line);
@@ -140,7 +140,7 @@ internal static partial class CodeProbe
         bool interpreterBoot = OS.HasFeature("ios");
         int ordinaryLimit = parent.PreloadRequestLimit;
         if (parent.HasDllMods) parent.RecordModStage("Checking DLL selection");
-        var game = Identity(docs,sdk,log,interpreterBoot,ordinaryLimit,parent.HasDllMods,parent.DllModPairSelected,parent.BaseLibSelected,parent.PortableSelection,parent.FastModStartup,parent.GuardRoomShaders).Assembly;
+        var game = Identity(docs,sdk,log,interpreterBoot,ordinaryLimit,parent.HasDllMods,false,parent.BaseLibSelected,parent.PortableSelection,parent.FastModStartup,parent.GuardRoomShaders).Assembly;
         if (parent.HasDllMods) parent.RecordModStage("DLL selection staged");
 #if AIRSPIRE_HARMONY_PROOF
         Baseline("prepared");

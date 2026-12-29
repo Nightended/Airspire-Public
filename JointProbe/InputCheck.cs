@@ -14,6 +14,8 @@ internal static class InputCheck
     internal const string ImportFolder = "Game Import";
     internal const string PickedImportPrefix = ".Airspire-import-";
     internal const string DependenciesFile = "AirspireDeps.zip";
+    internal static string RuntimeFolder(string documents) =>
+        Environment.GetEnvironmentVariable("AIRSPIRE_RUNTIME") ?? documents;
     private const string ActiveFolder = "Game";
     internal const string GameBackupPrefix = "Game Backup ";
     internal const string PackDigest = "ece1c4fc499c23d9cec69daa54d91be70392bdb3508aaebdb4585e1a8b2d6b8c";
@@ -100,7 +102,7 @@ internal static class InputCheck
         }
         foreach (string name in Names)
             Check(Path.Combine(documents, ActiveFolder), name);
-        Check(documents, DependenciesFile);
+        Check(RuntimeFolder(documents), DependenciesFile);
         return issues;
 
         void Check(string root, string name)

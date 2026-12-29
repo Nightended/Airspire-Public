@@ -56,7 +56,7 @@ internal static partial class CodeProbe
             throw new InvalidDataException("Restart Mod Lab before the Harmony proof.");
         // Only the deterministic output of the pinned NuGet Harmony rewriter.
         byte[] harmony;
-        try { harmony = Read(Path.Combine(documents, DllModLaunch.HarmonyName), DllModAudit.HarmonySize, DllModLaunch.HarmonySha); }
+        try { harmony = Read(Path.Combine(InputCheck.RuntimeFolder(documents), DllModLaunch.HarmonyName), DllModAudit.HarmonySize, DllModLaunch.HarmonySha); }
         catch (InvalidDataException e) when (e.Message == "HASH " + DllModLaunch.HarmonyName ||
                                              e.Message == "SIZE " + DllModLaunch.HarmonyName)
         {
@@ -282,7 +282,7 @@ internal static partial class CodeProbe
         Inspect(folder, true);
         var inputs = new Dictionary<string,byte[]>(StringComparer.OrdinalIgnoreCase);
         inputs.Add(Api, Read(sdk, 5613568, ApiHash));
-        var archive = Read(Path.Combine(docs, Deps), 4813952, ArchiveHash);
+        var archive = Read(Path.Combine(Environment.GetEnvironmentVariable("AIRSPIRE_RUNTIME") ?? docs, Deps), 4813952, ArchiveHash);
         using var zip = new ZipArchive(new MemoryStream(archive,false),ZipArchiveMode.Read);
         if (zip.Entries.Count != 12) throw new InvalidDataException("DEPENDENCY COUNT");
         foreach (var entry in zip.Entries)

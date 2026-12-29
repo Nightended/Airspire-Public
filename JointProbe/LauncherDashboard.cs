@@ -491,7 +491,7 @@ public partial class ManagedProbe
         _performanceHudToggle = Flag(basic, "Perf HUD", "Frame performance",
             "Show available process memory and frames per second during play.");
         Toggle(basic, "Built-in quick restart", "Controls", o => o.BuiltinRestart, (o,b) => o with { BuiltinRestart = b },
-            "Single-player pause menu. External QuickRestart takes priority.");
+            "Single-player pause menu. QuickSL takes priority.");
 
         var preload = Flag(general, "Preload and warm up", "Sparkle", "Switch both off or restore your last combination.");
         GridContainer options = null;
@@ -559,7 +559,7 @@ public partial class ManagedProbe
         var body = LauncherColumn();
         body.AddChild(DashboardLabel(InputCheck.CurrentVersion(OS.GetEnvironment("AIRSPIRE_DOCUMENTS")), 16, AccentColor));
         if (!HasMods) body.AddChild(DashboardLabel(L("Off"), 16));
-        if (BaseLibSelected) body.AddChild(DashboardLabel(DllModPairSelected ? DllModAudit.PairTitle : "BaseLib 3.4.10", 16));
+        if (BaseLibSelected) body.AddChild(DashboardLabel("BaseLib 3.4.10", 16));
         string root = ProjectSettings.GlobalizePath("user://");
         foreach (string file in PortableSelection)
         {
@@ -924,7 +924,7 @@ public partial class ManagedProbe
             (o,i) => o with { HoldMs = i }, o => o.TouchAssist && o.CardGestures);
         Picker("Reader", "Text", new[] { 100, 120, 140 }, "%", o => o.ReaderScale,
             (o,i) => o with { ReaderScale = i }, o => o.TouchAssist);
-        Toggle(controls, "Built-in quick restart", "Single-player pause menu. External QuickRestart takes priority.",
+        Toggle(controls, "Built-in quick restart", "Single-player pause menu. QuickSL takes priority.",
             "System", o => o.BuiltinRestart, (o,b) => o with { BuiltinRestart = b });
         AddPresetLink(controls);
     }

@@ -88,7 +88,23 @@ def write_ipa(source, candidate, app, additions, frameworks, lan_test=False):
             merged.writestr(member, data)
 
 
-def repack(artifact_path, donor_path, output, artifact_sha, donor_sha, expected_ipa_sha=None, *, lan_test=False):
+def runtime_files(folder):
+    # Only the two pinned runtime inputs. The optional external diagnostics stay separate.
+    files = {}
+    for name, size, digest in (
+        ("AirspireDeps.zip", 4813952, "3cbd15185fffae90d464c9c6f1faad564869ac498c56b36978ac211d456b2cd4"),
+        ("Airspire-Harmony.bin", 2331648, "26dd43c9ff06dc4f481c7389907d2ff140ee9f546845c001b356100de4099506"),
+    ):
+        path = folder / name
+        require(path.stat().st_size == size, "wrong size: " + name)
+        data = path.read_bytes()
+        require(sha(data) == digest, "wrong SHA-256: " + name)
+        files["AirspireRuntime/" + name] = data
+    return files
+
+
+def repack(artifact_path, donor_path, output, artifact_sha, donor_sha, expected_ipa_sha=None, *,
+           lan_test=False, runtime_dir=None):
     output = output.parent.resolve(strict=True) / output.name
     require(not output.exists(), "output directory already exists")
     with (artifact_path.open("rb") as artifact_file, donor_path.open("rb") as donor_file,
@@ -117,6 +133,12 @@ def repack(artifact_path, donor_path, output, artifact_sha, donor_sha, expected_
             native_lab.verify(donor, app, native_pack=native_pack)
             frameworks = {f"Frameworks/{name}.framework/{name}" for _, name, _ in native_lab.TARGETS.values()} | {joint.ASTC}
             additions = {name: donor.read(app + name) for name in ("Native.pck", "NativeNotices.txt", "AstcLicense.txt")}
+            if runtime_dir is not None:
+                require(target == "modlab", "bundled runtime requires Mod Lab")
+                additions.update(runtime_files(runtime_dir))
+                for name in artifact.namelist():
+                    if re.fullmatch(r"licenses/[A-Za-z0-9_.-]+\.txt", name):
+                        additions["AirspireNotices/" + name.split("/")[1]] = artifact.read(name)
             for binary in frameworks:
                 additions[binary] = donor.read(app + binary)
                 plist_name = str(PurePosixPath(binary).parent / "Info.plist")
@@ -161,6 +183,7 @@ def repack(artifact_path, donor_path, output, artifact_sha, donor_sha, expected_
                 (notices / name).write_bytes(additions[name])
             (delivery / "SHA256SUMS").write_text(f"{result_sha}  {candidate.name}\n{joint_check['lab_sha256'].lower()}  {joint.NAME}\n", encoding="ascii")
             (delivery / "local-verification.json").write_text(json.dumps({
+                "bundled_runtime": {n: sha(b) for n, b in additions.items() if n.startswith("AirspireRuntime/")},
                 "local_lan_test": lan_test,
                 "public_artifact_sha256": artifact_sha,
                 "public_ipa_sha256": report["ipa_sha256"],
@@ -189,9 +212,10 @@ def main():
     parser.add_argument("--donor-sha256", required=True, type=checksum)
     parser.add_argument("--expected-ipa-sha256", type=checksum)
     parser.add_argument("--lan-test", action="store_true", help="Mod Lab only: allow HTTP app-wide on this local test copy")
+    parser.add_argument("--runtime-dir", type=Path, help="local Mod Lab runtime inputs, excluding game and Mods")
     args = parser.parse_args()
     try:
-        label, digest = repack(args.artifact, args.donor, args.output, args.artifact_sha256, args.donor_sha256, args.expected_ipa_sha256, lan_test=args.lan_test)
+        label, digest = repack(args.artifact, args.donor, args.output, args.artifact_sha256, args.donor_sha256, args.expected_ipa_sha256, lan_test=args.lan_test, runtime_dir=args.runtime_dir)
     except (OSError, ValueError, KeyError, plistlib.InvalidFileException, zipfile.BadZipFile) as exc:
         parser.exit(1, f"Repack failed: {exc}\n")
     print(label)

@@ -271,8 +271,8 @@ static NSString *copy_import_zip(NSURL *source, NSURL *target, BOOL mod) {
         NSDictionary *values = [readable resourceValuesForKeys:@[NSURLFileSizeKey] error:NULL];
         NSNumber *size = values[NSURLFileSizeKey];
         if (!size) return;
-        if (size.unsignedLongLongValue > ((mod ? 64ULL : 272ULL) << 20)) {
-            failure = mod ? @"Local Mod ZIP exceeds 64 MiB." : @"Save ZIP is too large";
+        if (size.unsignedLongLongValue > ((mod ? 128ULL : 272ULL) << 20)) {
+            failure = mod ? @"Local Mod ZIP exceeds 128 MiB." : @"Save ZIP is too large";
             return;
         }
         if ([NSFileManager.defaultManager copyItemAtURL:readable toURL:target error:NULL]) failure = nil;

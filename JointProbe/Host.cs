@@ -38,6 +38,10 @@ internal static class Host
         using var pool = new NSAutoreleasePool();
         Trace("Mono ready / loading Godot");
         string folder = NSBundle.MainBundle.BundlePath;
+        // Local repacks may carry a complete, read-only runtime. Never mirror
+        // it into Documents or let an older external copy shadow this build.
+        string runtime = Path.Combine(folder, "AirspireRuntime");
+        Environment.SetEnvironmentVariable("AIRSPIRE_RUNTIME", Directory.Exists(runtime) ? runtime : null);
         try { MonoEntry.Install(folder, Trace); }
         catch (Exception ex) { Trace("MONO install failed " + ex); return 1; }
         var engine = NativeLibrary.Load(Path.Combine(folder, "Frameworks/AirspireEngine.framework/AirspireEngine"));

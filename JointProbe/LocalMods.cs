@@ -76,14 +76,14 @@ internal static class LocalMods
         InstalledName.IsMatch(name) ? Path.Combine(Store(root), name) :
             throw new InvalidDataException("Invalid local Mod package name.");
 
-    internal static FileStream Open(string path)
+    internal static FileStream Open(string path, int limit = MaxArchive)
     {
         if ((File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Device | FileAttributes.Directory)) != 0)
             throw new InvalidDataException("Invalid local Mod package.");
         var input = File.OpenRead(path);
-        if (input.Length is > 0 and <= MaxArchive) return input;
+        if (input.Length > 0 && input.Length <= limit) return input;
         input.Dispose();
-        throw new InvalidDataException("Local Mod ZIP exceeds 64 MiB.");
+        throw new InvalidDataException($"Local Mod ZIP exceeds {limit >> 20} MiB.");
     }
 
     internal static string Install(string root, string source, Action<Manifest> validateTargets)

@@ -243,7 +243,7 @@ public partial class ManagedProbe : Control
         string root = ProjectSettings.GlobalizePath("user://");
         string bundle = Path.GetDirectoryName(OS.GetExecutablePath());
         string documents = OS.GetEnvironment("AIRSPIRE_DOCUMENTS");
-        bool library = BaseLibSelected, quick = DllModPairSelected;
+        bool library = BaseLibSelected, quick = false;
         var extra = PortableSelection;
         var textures = new System.Collections.Generic.List<string>(_textureMods);
         foreach (string name in extra)
@@ -340,13 +340,12 @@ public partial class ManagedProbe : Control
     public bool HasDllMods => BaseLibSelected || PortableSelection.Length > 0;
     private bool HasMods => HasDllMods || _textureMods.Count != 0;
     private const string BaseOnly = "BaseLib";
-    public bool DllModPairSelected => ModLab && _launchMod == DllModAudit.PairName;
-    public bool BaseLibSelected => ModLab && (_launchMod == BaseOnly || DllModPairSelected);
+    public bool BaseLibSelected => ModLab && _launchMod == BaseOnly;
     public bool RecordSceneCosts => _displayOptions.RecordFrames && BaseLibSelected;
     public string FailedRegistration => _bootLog?.FailedRegistration;
     public bool PatchAccessFailed => _bootLog?.PatchAccessFailed == true;
     public bool FastModStartup => _displayOptions.FastModStartup;
-    public bool BuiltinRestart => _displayOptions.BuiltinRestart && !DllModPairSelected &&
+    public bool BuiltinRestart => _displayOptions.BuiltinRestart &&
         !Array.Exists(PortableSelection, name => DllModAudit.PortableId(name) == "QuickSL");
     public bool ChineseRestart => _language.IsChinese;
     public void RestartTrace(string message)
@@ -442,7 +441,7 @@ public partial class ManagedProbe : Control
     {
         if (!HasMods) return L("Off");
         var labels = _textureMods.ConvertAll(name => name[..^21]);
-        if (BaseLibSelected) labels.Insert(0, DllModPairSelected ? DllModAudit.PairTitle : "BaseLib 3.4.10");
+        if (BaseLibSelected) labels.Insert(0, "BaseLib 3.4.10");
         foreach (string name in PortableSelection) labels.Add(DllModAudit.PortableId(name));
         return string.Join(" + ", labels);
     }
@@ -454,11 +453,11 @@ public partial class ManagedProbe : Control
         {
             string root = ProjectSettings.GlobalizePath("user://");
             var names = ModCompatibility.LoadSelection(root, OS.HasFeature("ios"));
-            _launchMod = Array.Find(names, name => name is BaseOnly or DllModAudit.PairName);
+            _launchMod = Array.Exists(names, name => name is BaseOnly or DllModAudit.PairName) ? BaseOnly : null;
             PortableSelection = Array.FindAll(names, DllModAudit.IsPortable);
             _textureMods.Clear();
             foreach (var name in names)
-                if (name != _launchMod && !DllModAudit.IsPortable(name)) _textureMods.Add(name);
+                if (name != DllModAudit.PairName && name != _launchMod && !DllModAudit.IsPortable(name)) _textureMods.Add(name);
         }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
         { _modMessage = L("Some Mods are missing."); }
@@ -481,7 +480,7 @@ public partial class ManagedProbe : Control
         {
             var path = ModRecord;
             string root = Path.GetDirectoryName(path);
-            if (stage == "Starting") ModCompatibility.Begin(root, BaseLibSelected, DllModPairSelected, PortableSelection, _textureMods);
+            if (stage == "Starting") ModCompatibility.Begin(root, BaseLibSelected, false, PortableSelection, _textureMods);
             else if (stage.EndsWith(" protocol rollback", StringComparison.Ordinal))
                 ModCompatibility.ProtocolRollback(root, stage[..^" protocol rollback".Length]);
             else if (stage.EndsWith(" not loaded", StringComparison.Ordinal))
@@ -936,11 +935,7 @@ public partial class ManagedProbe : Control
         {
             if (OS.HasFeature("ios") && System.IO.File.Exists(DllModAudit.PairPath(root)))
             {
-                var library = Choice(BaseOnly, "BaseLib", "BaseLib", "v3.4.10", BaseLibSelected);
-                var restart = Choice(DllModAudit.PairName, "QuickRestart", "QuickRestart", "v2.0.0", DllModPairSelected,
-                    L("QuickRestart requires BaseLib."));
-                library.Toggled += on => { if (!on) restart.ButtonPressed = false; };
-                restart.Toggled += on => { if (on) library.ButtonPressed = true; };
+                Choice(BaseOnly, "BaseLib", "BaseLib", "v3.4.10", BaseLibSelected);
                 dependencies.Add("BaseLib");
             }
             if (OS.HasFeature("ios"))
@@ -1131,8 +1126,7 @@ public partial class ManagedProbe : Control
         void UpdateSelection()
         {
             var selected = choices.FindAll(item => item.Box.ButtonPressed);
-            _launchMod = selected.Exists(item => item.Id == DllModAudit.PairName) ? DllModAudit.PairName :
-                selected.Exists(item => item.Id == BaseOnly) ? BaseOnly : null;
+            _launchMod = selected.Exists(item => item.Id == BaseOnly) ? BaseOnly : null;
             PortableSelection = selected.FindAll(item => DllModAudit.IsPortable(item.Id)).ConvertAll(item => item.Id).ToArray();
             _textureMods.Clear();
             foreach (var item in selected)
@@ -1193,9 +1187,12 @@ public partial class ManagedProbe : Control
                 {
                     switch (DllModAudit.DetectPackage(path))
                     {
+                        case DllModAudit.PackageKind.Bundle:
+                            return "Mod bundle verified and installed\n" + DllModAudit.InstallBundle(root, documents, path,
+                                mod => ModTextures.ValidateTargets(documents, mod));
                         case DllModAudit.PackageKind.Pair:
                             DllModAudit.InstallPair(root, path);
-                            return "BaseLib and QuickRestart imported (off).";
+                            return "BaseLib imported.";
                         case DllModAudit.PackageKind.Portable:
                             return "DLL imported (off)\n" + DllModAudit.InstallPortable(root, path);
                     }
@@ -2329,7 +2326,7 @@ public partial class ManagedProbe : Control
                     UpdatePower();
                     if (_displayOptions.RecordFrames)
                     {
-                        string mode = DllModPairSelected ? "pair" : BaseLibSelected ? "base" : "off";
+                        string mode = BaseLibSelected ? "base" : "off";
                         if (PortableSelection.Length != 0) mode += "+dll";
                         if (_textureMods.Count > 0) mode += "+textures";
                         _frames = new FrameRecorder(mode, _bootLog.Play, BootFootprint, BootAvailable,
